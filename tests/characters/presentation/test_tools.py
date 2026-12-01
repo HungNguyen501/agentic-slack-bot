@@ -16,7 +16,7 @@ def service():
 
 
 def overview(name="a", problems=(), unknown_skills=(), **overrides):
-    character = make_character(name, song="Song", artist="Artist", updated_at=datetime(2026, 11, 18, 3, 0, tzinfo=UTC), **overrides)
+    character = make_character(name, updated_at=datetime(2026, 11, 18, 3, 0, tzinfo=UTC), **overrides)
     return CharacterOverview(character, problems, unknown_skills)
 
 
@@ -26,13 +26,13 @@ def test_list_says_when_nothing_is_stored(service):
     assert "No characters are stored yet" in tools.dispatch_character_tool("list_characters", {}, service)
 
 
-def test_list_shows_each_character_with_its_song_bindings_and_update_time(service):
+def test_list_shows_each_character_with_its_bindings_and_update_time(service):
     service.list_characters.return_value = [overview("a", bindings=("feature:pr_reminder", "skill:core"))]
 
     reply = tools.dispatch_character_tool("list_characters", {}, service)
 
     assert "1 character(s), 1 in use" in reply
-    assert "`a` (Song by Artist): bound to feature:pr_reminder, skill:core, updated 2026-11-18 03:00 UTC" in reply
+    assert "`a` (A): bound to feature:pr_reminder, skill:core, updated 2026-11-18 03:00 UTC" in reply
 
 
 def test_list_marks_disabled_and_invalid_characters_and_gives_the_reasons(service):
@@ -68,8 +68,6 @@ def test_list_shows_a_character_without_bindings(service):
 ARGS = {
     "name": "anna",
     "display_name": "Anna",
-    "song": "A Song",
-    "artist": "An Artist",
     "icon_emoji": ":star:",
     "bindings": ["feature:pr_reminder", "skill:metadata"],
     "persona": "Speak like Anna.",
@@ -92,7 +90,7 @@ def test_add_builds_the_character_from_the_arguments_and_reports_it(service):
     reply = add(service)
 
     stored = service.add.call_args.args[0]
-    assert (stored.name, stored.display_name, stored.song, stored.artist) == ("anna", "Anna", "A Song", "An Artist")
+    assert (stored.name, stored.display_name) == ("anna", "Anna")
     assert (stored.icon_emoji, stored.icon_url, stored.enabled) == (":star:", None, True)
     assert stored.bindings == ("feature:pr_reminder", "skill:metadata")
     assert (stored.persona, dict(stored.voices)) == ("Speak like Anna.", {"pr_reminder": {"headers": ["{who} {subject}"]}})
@@ -106,7 +104,7 @@ def test_add_needs_only_a_name_a_display_name_and_a_binding(service):
 
     stored = service.add.call_args.args[0]
     assert (stored.name, stored.display_name, stored.bindings, stored.persona, dict(stored.voices), stored.enabled) == ("min", "Min", ("skill:core",), "", {}, True)
-    assert (stored.icon_emoji, stored.icon_url, stored.song, stored.artist) == (None, None, "", "")
+    assert (stored.icon_emoji, stored.icon_url) == (None, None)
     assert service.add.call_args.kwargs == {"dry_run": False}
 
 
@@ -395,7 +393,7 @@ def stored_character(service):
     return overview
 
 
-@pytest.mark.parametrize("key", ["enabled", "dry_run", "voices", "song", "artist", "icon_emoji", "icon_url", "persona"])
+@pytest.mark.parametrize("key", ["enabled", "dry_run", "voices", "icon_emoji", "icon_url", "persona"])
 def test_add_gives_the_service_the_same_character_for_a_null_argument_as_for_a_missing_one(service, stored_character, key):
     add(service, **{key: KEEP_OUT})
     expected = service.add.call_args

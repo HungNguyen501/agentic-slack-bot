@@ -15,8 +15,6 @@ def _row_to_character(row: dict) -> Character:
         bindings=tuple(row["bindings"] or ()),
         persona=row["persona"],
         voices=row["voices"] or {},
-        song=row["song"],
-        artist=row["artist"],
         enabled=row["enabled"],
         icon_emoji=row["icon_emoji"],
         icon_url=row["icon_url"],
@@ -28,8 +26,6 @@ def _values(character: Character) -> tuple:
     """The character's fields as query parameters, in `_FIELD_COLUMNS` order."""
     return (
         character.display_name,
-        character.song,
-        character.artist,
         character.enabled,
         list(character.bindings),
         character.icon_emoji,

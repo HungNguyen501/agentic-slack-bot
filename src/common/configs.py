@@ -523,7 +523,7 @@ class AgentConfigs:
         AgentTool(
             name="list_characters",
             description=(
-                "List the characters (voices) the bot can speak in: name, song and artist, whether it is enabled, what it is bound to "
+                "List the characters (voices) the bot can speak in: name, sender name, whether it is enabled, what it is bound to "
                 "(features and skills), whether its row is valid, and when it was last changed. Admin-only. Use when an admin asks "
                 "which characters, personas or voices exist, or why one is not being used."
             ),
@@ -536,7 +536,7 @@ class AgentConfigs:
                 "Add a new character (voice) to the characters table. Admin-only. It only adds: a name that already exists is "
                 "refused and nothing is changed. Name, display_name and at least one binding are required. First collect every "
                 "required value from the admin, asking for what is missing. Then call with dry_run true to validate it, fix any problem "
-                "with the admin, show the full definition (including the Vietnamese text), and only after a clear yes call again with "
+                "with the admin, show the full definition (including its wording), and only after a clear yes call again with "
                 "dry_run false. Voice text may use only the placeholders listed for each field and must not contain < or >, "
                 "@channel, @here or @everyone."
             ),
@@ -546,10 +546,8 @@ class AgentConfigs:
                     "name": {"type": "string", "description": "Lower-case slug, letters, digits, - or _, up to 64 characters, e.g. 'em-gai-mua'."},
                     "display_name": {
                         "type": "string",
-                        "description": "Sender name shown on Slack, up to 80 characters. Defaults to name. Use the song title, not an artist's name.",
+                        "description": "Sender name shown on Slack, up to 80 characters. Defaults to name.",
                     },
-                    "song": {"type": "string", "description": "The song this character follows, if any."},
-                    "artist": {"type": "string", "description": "The song's artist, for credit only."},
                     "icon_emoji": {"type": "string", "description": "Standard Slack emoji shown as the avatar, e.g. ':cloud_with_rain:'."},
                     "icon_url": {"type": "string", "description": "https image URL shown as the avatar. An icon_emoji wins when both are given."},
                     "bindings": {
@@ -592,8 +590,6 @@ class AgentConfigs:
                 "properties": {
                     "name": {"type": "string", "description": "Name of the stored character, as list_characters shows it."},
                     "display_name": {"type": "string", "description": "New sender name shown on Slack."},
-                    "song": {"type": "string"},
-                    "artist": {"type": "string"},
                     "icon_emoji": {"type": "string", "description": "New avatar emoji, e.g. ':star:'. An empty text clears it."},
                     "icon_url": {"type": "string", "description": "New avatar https URL. An empty text clears it."},
                     "persona": {"type": "string", "description": "New persona text, up to 1500 characters. Replaces the old one."},
@@ -639,7 +635,7 @@ class AgentConfigs:
 class ReminderMessages:
     """The parts of a PR reminder's wording that no character can change (`agent/pr_reminders/message.py`).
 
-    Vietnamese. The rest of the wording (headers, quips, the author-court lines, the footer and the closing notes) is the
+    English. The rest of the wording (headers, quips, the author-court lines, the footer and the closing notes) is the
     voice of a reminder: `DEFAULT_VOICE` in message.py holds the default one and a character can replace any of it.
     `{placeholders}` are filled in by message.py.
     """
@@ -647,12 +643,12 @@ class ReminderMessages:
     # The header rotates every HEADER_ROTATION_SECONDS so a recurring reminder doesn't repeat itself word for word.
     HEADER_ROTATION_SECONDS: int = 30 * 60
 
-    # How long a PR has waited, e.g. "20 phút", and the line it appears in.
-    AGE_MINUTES: str = "{n} phút"
-    AGE_HOURS: str = "{n} giờ"
-    AGE_DAYS: str = "{n} ngày"
+    # How long a PR has waited, e.g. "20 minutes", and the line it appears in.
+    AGE_MINUTES: str = "{n} min"
+    AGE_HOURS: str = "{n} h"
+    AGE_DAYS: str = "{n} d"
     AGE_UNKNOWN: str = "?"
-    WAITING_LINE: str = "chờ {age}{flair}"
+    WAITING_LINE: str = "waiting {age}{flair}"
 
     # When the quip after the age applies: fresh PRs sparkle, forgotten ones gather dust. Nothing in between. The quips
     # themselves are part of the voice.

@@ -163,9 +163,9 @@ def test_check_and_remind_posts_one_message_per_thread_with_a_waiting_pr(bot, sl
 
     slack.post_message.assert_called_once_with(
         "C1",
-        "<@U1> <@U2> :eyes: Ủa alo, 2 cái PR này đang chờ review nè bà con ơi! :pepe-pray:\n"
-        "• <https://github.com/org/repo/pull/1|org/repo#1 Fix it> — chờ 3 ngày :cricket: dế gáy rồi nha\n"
-        "• <https://github.com/org/repo/pull/2|org/repo#2 Two> — chờ 3 ngày :cricket: dế gáy rồi nha",
+        "<@U1> <@U2> :eyes: Hey folks, these 2 PRs are waiting for review! :pepe-pray:\n"
+        "• <https://github.com/org/repo/pull/1|org/repo#1 Fix it> — waiting 3 d :cricket: crickets by now\n"
+        "• <https://github.com/org/repo/pull/2|org/repo#2 Two> — waiting 3 d :cricket: crickets by now",
         "1.0",
         token="xoxb-test",
     )
@@ -649,7 +649,7 @@ def test_check_and_remind_shows_the_schedule_id_in_the_message(bot, slack, githu
 
     service.check_and_remind(bot, [link(PR1, "1.0")], mentions=MENTIONS, schedule_id="3f2a", now=NOW)
 
-    assert "Lịch nhắc `3f2a`" in slack.post_message.call_args.args[1]
+    assert "Reminder `3f2a`" in slack.post_message.call_args.args[1]
 
 
 # --- run_reminder ----------------------------------------------------------------------------------
@@ -728,7 +728,7 @@ def test_run_reminder_expires_a_reminder_past_its_time_limit_and_says_so_in_the_
 
     set_status.assert_called_once_with("s1", "expired")
     assert slack.post_message.call_args.args[:3] == ("C9", slack.post_message.call_args.args[1], "9.0")
-    assert "đã hết hạn" in slack.post_message.call_args.args[1]
+    assert "reached the time limit" in slack.post_message.call_args.args[1]
     collect.assert_not_called()
 
 
@@ -876,7 +876,7 @@ def test_check_and_remind_posts_each_thread_in_its_characters_voice_and_identity
     service.check_and_remind(bot, [link(PR1, "1.0")], mentions=MENTIONS, schedule_id="3f2a", now=NOW, characters=characters)
 
     args, kwargs = slack.post_message.call_args
-    assert args[1].splitlines()[0] == "<@U1> <@U2> ANNA says cái PR này"
+    assert args[1].splitlines()[0] == "<@U1> <@U2> ANNA says this PR is"
     assert args[1].splitlines()[-1] == "ANNA footer 3f2a"
     assert kwargs == {"token": "xoxb-test", "username": "Anna", "icon_emoji": ":star:"}
     characters.character_for_feature.assert_called_once_with("pr_reminder", "C1", "1.0", characters.usable_characters.return_value)
@@ -959,5 +959,5 @@ def test_run_reminder_without_characters_posts_the_default_wording_with_no_ident
 
     service.run_reminder(bot, "s1", IN_HOURS)
 
-    assert "đã hết hạn" in slack.post_message.call_args.args[1]
+    assert "reached the time limit" in slack.post_message.call_args.args[1]
     assert slack.post_message.call_args.kwargs == {"token": "xoxb-test"}

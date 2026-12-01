@@ -209,25 +209,25 @@ Every reminder message that lists a PR waiting for review starts with the mentio
 
 ## Reminder Message
 
-Waiting PRs are grouped by target thread, and each thread gets one message, rendered by `agent/pr_reminders/message.py` and split with `slack.split_message`. The default wording is `DEFAULT_VOICE` in that module (the four rotating headers, the quips, the footer and the closing notes), and a character can replace any of it (see [characters.md](characters.md)). The age units, the waiting line and the age thresholds that pick a quip are the `ReminderMessages` config class in `common/configs.py`. The thread already shows the link, so the message stays short. It is written in Vietnamese, in a cheerful, comedic voice (a light nod to Vietnamese stage comedy, with common catchphrases, no quotes from anyone and no names), and it matches the bot's `:pepe-pray:` thinking animation:
+Waiting PRs are grouped by target thread, and each thread gets one message, rendered by `agent/pr_reminders/message.py` and split with `slack.split_message`. The default wording is `DEFAULT_VOICE` in that module (the four rotating headers, the quips, the footer and the closing notes), and a character can replace any of it (see [characters.md](characters.md)). The age units, the waiting line and the age thresholds that pick a quip are the `ReminderMessages` config class in `common/configs.py`. The thread already shows the link, so the message stays short. It is written in English, in a cheerful, comedic voice (no quotes from anyone and no names), and it matches the bot's `:pepe-pray:` thinking animation:
 
 ```
-<@U0123ABC> <@U0456DEF> :eyes: Ủa alo, 3 cái PR này đang chờ review nè bà con ơi! :pepe-pray:
-• <https://github.com/org/repo/pull/123|org/repo#123 Fix retry logic> — chờ 20 phút :sparkles: mới tinh
-• <https://github.com/org/repo/pull/130|org/repo#130 Add metric view> — chờ 6 giờ
-• <https://github.com/org/repo/pull/98|org/repo#98 Refactor loader> — chờ 4 ngày :cricket: dế gáy rồi nha
+<@U0123ABC> <@U0456DEF> :eyes: Hey folks, these 3 PRs are waiting for review! :pepe-pray:
+• <https://github.com/org/repo/pull/123|org/repo#123 Fix retry logic> — waiting 20 min :sparkles: brand new
+• <https://github.com/org/repo/pull/130|org/repo#130 Add metric view> — waiting 6 h
+• <https://github.com/org/repo/pull/98|org/repo#98 Refactor loader> — waiting 4 d :cricket: crickets by now
 ```
 
-- **Rotating header.** The first line rotates through four phrasings every 30 minutes, so a recurring reminder doesn't repeat itself word for word: `:eyes:` "Ủa alo, … đang chờ review nè bà con ơi!", `:bell:` "Dạ thưa quý vị, … chờ review lâu quá trời quá đất luôn rồi nha!", `:wave:` "Cốc cốc cốc! Có ai ở nhà không? … đang đứng đợi review nè!", `:mag:` "Trời ơi tin được không? … vẫn chưa ai review luôn á!". It is chosen from the clock, not at random, so a given half hour always reads the same. It says "cái PR này" for one PR and "N cái PR này" for several, and capitalises the PR phrase where it starts a sentence.
-- **Age.** Each PR line says how long it has waited ("chờ 20 phút", "6 giờ", "4 ngày") with a quip: `:sparkles: mới tinh` under an hour, nothing up to three days, `:cricket: dế gáy rồi nha` from three days, `:spider_web: nhện giăng tơ luôn rồi` from a week.
-- **Author's court.** A PR waiting on the author is listed without a ping under "Bóng đang ở sân tác giả (cần sửa lại) :tennis:", or under ":tennis: PR này bị yêu cầu sửa lại, bóng đang ở sân tác giả nha" when it is the only news in the thread.
-- **Footer.** A recurring reminder ends with one line: `Lịch nhắc 3f2a…c9 — nhắn "xoá lịch nhắc 3f2a…c9" để tui hết làm phiền nha.` That id is the only thing about the schedule shown in a PR thread; there is no "Scheduled question" header and no summary. The `schedules` skill tells the agent that "xoá lịch nhắc <id>" means `remove_schedule`.
+- **Rotating header.** The first line rotates through four phrasings every 30 minutes, so a recurring reminder doesn't repeat itself word for word: `:eyes:` "Hey folks, … waiting for review!", `:bell:` "Ladies and gentlemen, … still waiting for a review after all this time!", `:wave:` "Knock knock! Anybody home? … standing by for a review!", `:mag:` "Can you believe it? … still without a single review!". It is chosen from the clock, not at random, so a given half hour always reads the same. It says "this PR is" for one PR and "these N PRs are" for several, and capitalises the PR phrase where it starts a sentence.
+- **Age.** Each PR line says how long it has waited ("waiting 20 min", "6 h", "4 d") with a quip: `:sparkles: brand new` under an hour, nothing up to three days, `:cricket: crickets by now` from three days, `:spider_web: cobwebs everywhere` from a week.
+- **Author's court.** A PR waiting on the author is listed without a ping under "The ball is in the author's court (changes requested) :tennis:", or under ":tennis: Changes were requested on this PR, the ball is in the author's court" when it is the only news in the thread.
+- **Footer.** A recurring reminder ends with one line: `Reminder 3f2a…c9 — say "remove reminder 3f2a…c9" and I'll stop nagging.` That id is the only thing about the schedule shown in a PR thread; there is no "Scheduled question" header and no summary. The `schedules` skill tells the agent that "remove reminder <id>" means `remove_schedule`.
 
 The notes posted in the origin thread share the voice:
-- expired (only for a reminder created with a time limit): `:hourglass: Lịch nhắc 3f2a…c9 đã hết hạn như cả nhà đặt, tui xin phép nghỉ ngơi nha. Cần nhắc tiếp thì kêu tui lập lịch mới!`
-- unreadable channel: `:warning: Ủa, tui không thấy channel của lịch nhắc 3f2a…c9 nữa (lỗi Slack: not_in_channel), nên tui treo giày nghỉ nhắc luôn. Kiểm tra giúp tui coi tui còn ở trong channel và có quyền đọc lịch sử (history scopes) không nha.`
+- expired (only for a reminder created with a time limit): `:hourglass: Reminder 3f2a…c9 has reached the time limit you set, so I'm signing off. Ask me to set up a new reminder if you need more!`
+- unreadable channel: `:warning: I can no longer see the channel of reminder 3f2a…c9 (Slack error: not_in_channel), so I'm hanging up my boots and stopping it. Please check that I'm still in the channel and have the history scopes.`
 
-Only what the code posts to Slack is Vietnamese. The tool descriptions, the summaries returned to the agent and the skill files stay in English; the agent replies in the language the user wrote in. The language is fixed for every bot; a per-bot setting would be the next step if a bot serves a team that doesn't read Vietnamese.
+The default wording the code posts to Slack is English. The tool descriptions, the summaries returned to the agent and the skill files are English too; the agent replies in the language the user wrote in. Characters (see [characters.md](characters.md)) can still speak in their own voice and language, and the seed characters' wording is Vietnamese. The default language is fixed for every bot; a per-bot setting would be the next step.
 
 When nothing is waiting, the one-off tool says so in its summary ("Nothing is waiting for review :white_check_mark:"), which the agent relays, and a recurring reminder simply stays quiet and keeps watching. PRs that get approved simply stop appearing in their thread's reminders, so each thread goes quiet as soon as its PRs are done.
 

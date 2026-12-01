@@ -31,11 +31,11 @@ def status(number=1, title="Fix retry logic", age=timedelta(days=2), bucket=Buck
 @pytest.mark.parametrize(
     "age, expected",
     [
-        (timedelta(minutes=5), "5 phút"),
-        (timedelta(minutes=59), "59 phút"),
-        (timedelta(hours=6, minutes=30), "6 giờ"),
-        (timedelta(days=2, hours=5), "2 ngày"),
-        (timedelta(minutes=-3), "0 phút"),
+        (timedelta(minutes=5), "5 min"),
+        (timedelta(minutes=59), "59 min"),
+        (timedelta(hours=6, minutes=30), "6 h"),
+        (timedelta(days=2, hours=5), "2 d"),
+        (timedelta(minutes=-3), "0 min"),
     ],
     ids=["minutes", "just-under-an-hour", "hours", "days", "clock-skew"],
 )
@@ -55,25 +55,25 @@ def test_render_thread_message_mentions_the_people_and_lists_waiting_prs():
     text = render_thread_message([status(1), status(2, "Add view", timedelta(hours=6))], [], mentions=MENTIONS, now=NOW, schedule_id=None)
 
     assert text == (
-        "<@U1> <@U2> :eyes: Ủa alo, 2 cái PR này đang chờ review nè bà con ơi! :pepe-pray:\n"
-        "• <https://github.com/org/repo/pull/1|org/repo#1 Fix retry logic> — chờ 2 ngày\n"
-        "• <https://github.com/org/repo/pull/2|org/repo#2 Add view> — chờ 6 giờ"
+        "<@U1> <@U2> :eyes: Hey folks, these 2 PRs are waiting for review! :pepe-pray:\n"
+        "• <https://github.com/org/repo/pull/1|org/repo#1 Fix retry logic> — waiting 2 d\n"
+        "• <https://github.com/org/repo/pull/2|org/repo#2 Add view> — waiting 6 h"
     )
 
 
 def test_render_thread_message_speaks_of_one_pr_in_the_singular():
     text = render_thread_message([status(1)], [], mentions=MENTIONS, now=NOW, schedule_id=None)
 
-    assert text.splitlines()[0] == "<@U1> <@U2> :eyes: Ủa alo, cái PR này đang chờ review nè bà con ơi! :pepe-pray:"
+    assert text.splitlines()[0] == "<@U1> <@U2> :eyes: Hey folks, this PR is waiting for review! :pepe-pray:"
 
 
 @pytest.mark.parametrize(
     "slot, header",
     [
-        (0, ":eyes: Ủa alo, 3 cái PR này đang chờ review nè bà con ơi! :pepe-pray:"),
-        (1, ":bell: Dạ thưa quý vị, 3 cái PR này chờ review lâu quá trời quá đất luôn rồi nha!"),
-        (2, ":wave: Cốc cốc cốc! Có ai ở nhà không? 3 cái PR này đang đứng đợi review nè!"),
-        (3, ":mag: Trời ơi tin được không? 3 cái PR này vẫn chưa ai review luôn á!"),
+        (0, ":eyes: Hey folks, these 3 PRs are waiting for review! :pepe-pray:"),
+        (1, ":bell: Ladies and gentlemen, these 3 PRs are still waiting for a review after all this time!"),
+        (2, ":wave: Knock knock! Anybody home? These 3 PRs are standing by for a review!"),
+        (3, ":mag: Can you believe it? These 3 PRs are still without a single review!"),
     ],
     ids=["eyes", "bell", "wave", "mag"],
 )
@@ -88,7 +88,7 @@ def test_render_thread_message_rotates_its_header_every_half_hour(slot, header):
 def test_a_header_that_starts_a_sentence_starts_with_a_capital_letter():
     text = render_thread_message([status(1)], [], mentions=MENTIONS, now=NOW + timedelta(minutes=60), schedule_id=None)
 
-    assert "Có ai ở nhà không? Cái PR này đang đứng đợi review nè!" in text
+    assert "Anybody home? This PR is standing by for a review!" in text
 
 
 def test_render_thread_message_keeps_the_same_header_within_a_half_hour_and_changes_it_after():
@@ -103,21 +103,21 @@ def test_render_thread_message_keeps_the_same_header_within_a_half_hour_and_chan
 @pytest.mark.parametrize(
     "age, flair",
     [
-        (timedelta(minutes=5), " :sparkles: mới tinh"),
-        (timedelta(minutes=59), " :sparkles: mới tinh"),
+        (timedelta(minutes=5), " :sparkles: brand new"),
+        (timedelta(minutes=59), " :sparkles: brand new"),
         (timedelta(hours=1), ""),
         (timedelta(days=2, hours=23), ""),
-        (timedelta(days=3), " :cricket: dế gáy rồi nha"),
-        (timedelta(days=6, hours=23), " :cricket: dế gáy rồi nha"),
-        (timedelta(days=7), " :spider_web: nhện giăng tơ luôn rồi"),
-        (timedelta(days=30), " :spider_web: nhện giăng tơ luôn rồi"),
+        (timedelta(days=3), " :cricket: crickets by now"),
+        (timedelta(days=6, hours=23), " :cricket: crickets by now"),
+        (timedelta(days=7), " :spider_web: cobwebs everywhere"),
+        (timedelta(days=30), " :spider_web: cobwebs everywhere"),
     ],
     ids=["fresh", "just-under-an-hour", "an-hour", "almost-three-days", "three-days", "almost-a-week", "a-week", "a-month"],
 )
 def test_render_thread_message_adds_a_little_quip_for_how_long_a_pr_has_waited(age, flair):
     text = render_thread_message([status(1, age=age)], [], mentions=MENTIONS, now=NOW, schedule_id=None)
 
-    assert text.splitlines()[1].endswith(f"chờ {format_age(NOW - age, NOW)}{flair}")
+    assert text.splitlines()[1].endswith(f"waiting {format_age(NOW - age, NOW)}{flair}")
 
 
 def test_render_thread_message_never_lets_a_title_ping_anyone_else():
@@ -132,29 +132,29 @@ def test_render_thread_message_never_lets_a_title_ping_anyone_else():
 def test_render_thread_message_lists_author_prs_below_the_ping():
     text = render_thread_message([status(1)], [status(2, bucket=Bucket.WAITING_ON_AUTHOR)], mentions=MENTIONS, now=NOW, schedule_id=None)
 
-    assert "Bóng đang ở sân tác giả (cần sửa lại) :tennis:" in text
-    assert text.index("<@U1>") < text.index("sân tác giả")
-    assert text.splitlines()[-1].endswith("— bị yêu cầu sửa lại")
+    assert "The ball is in the author's court (changes requested) :tennis:" in text
+    assert text.index("<@U1>") < text.index("author's court")
+    assert text.splitlines()[-1].endswith("— changes requested")
 
 
 def test_render_thread_message_without_waiting_prs_does_not_ping():
     text = render_thread_message([], [status(2, bucket=Bucket.WAITING_ON_AUTHOR)], mentions=MENTIONS, now=NOW, schedule_id=None)
 
     assert "<@" not in text
-    assert text.splitlines()[0] == ":tennis: PR này bị yêu cầu sửa lại, bóng đang ở sân tác giả nha"
+    assert text.splitlines()[0] == ":tennis: Changes were requested on this PR, the ball is in the author's court"
 
 
 def test_render_thread_message_for_a_recurring_reminder_shows_only_how_to_stop_it():
     text = render_thread_message([status(1)], [], mentions=MENTIONS, now=NOW, schedule_id="3f2a")
 
-    assert text.splitlines()[-1] == 'Lịch nhắc `3f2a` — nhắn "xoá lịch nhắc 3f2a" để tui hết làm phiền nha.'
+    assert text.splitlines()[-1] == 'Reminder `3f2a` — say "remove reminder 3f2a" and I\'ll stop nagging.'
 
 
 def test_render_thread_message_for_a_one_off_check_does_not_mention_the_schedule_or_hours():
     text = render_thread_message([status(1)], [], mentions=MENTIONS, now=NOW, schedule_id=None)
 
-    assert "Lịch nhắc" not in text
-    assert "giờ Việt Nam" not in text
+    assert "Reminder `" not in text
+    assert "Vietnam" not in text
 
 
 def test_render_thread_message_is_none_when_there_is_nothing_to_say():
@@ -165,8 +165,8 @@ def test_render_expired_note_says_the_time_limit_was_reached_and_how_to_get_anot
     note = render_expired_note("3f2a")
 
     assert "`3f2a`" in note
-    assert "đã hết hạn" in note
-    assert "kêu tui lập lịch mới" in note
+    assert "reached the time limit" in note
+    assert "set up a new reminder" in note
 
 
 def test_render_unreadable_note_gives_the_slack_error_and_what_to_check():
@@ -174,7 +174,7 @@ def test_render_unreadable_note_gives_the_slack_error_and_what_to_check():
 
     assert "`3f2a`" in note
     assert "`not_in_channel`" in note
-    assert "còn ở trong channel" in note
+    assert "still in the channel" in note
     assert "history scopes" in note
 
 
@@ -194,7 +194,7 @@ def test_every_default_template_can_be_filled_with_the_values_this_module_passes
     DEFAULT_VOICE.expired.format(schedule_id="3f2a")
     DEFAULT_VOICE.unreadable.format(schedule_id="3f2a", error_code="not_in_channel")
     for header in DEFAULT_VOICE.headers:
-        header.format(who="<@U1>", subject="cái PR này", Subject="Cái PR này")
+        header.format(who="<@U1>", subject="this PR is", Subject="This PR is")
 
 
 def test_the_wording_comes_from_the_voice_it_is_rendered_with():
@@ -252,7 +252,7 @@ def test_a_title_stays_escaped_in_a_custom_voice():
     text = render_thread_message([status(title="<!channel> hi")], [], mentions=MENTIONS, now=NOW, schedule_id=None, voice=voice)
 
     assert "<!channel>" not in text
-    assert text.splitlines()[0] == "<@U1> <@U2> custom cái PR này"
+    assert text.splitlines()[0] == "<@U1> <@U2> custom this PR is"
 
 
 # --- PrReminderVoice.from_character ------------------------------------------------------------------

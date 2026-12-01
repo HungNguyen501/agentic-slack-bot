@@ -519,7 +519,7 @@ def test_add_lets_a_storage_error_through(service, repository):
 
 
 def stored(repository, **overrides):
-    repository.characters = [make_character("a", bindings=("feature:pr_reminder", "skill:core"), song="Old", **overrides)]
+    repository.characters = [make_character("a", bindings=("feature:pr_reminder", "skill:core"), **overrides)]
 
 
 def test_update_changes_only_the_fields_given(service, repository):
@@ -528,7 +528,7 @@ def test_update_changes_only_the_fields_given(service, repository):
     updated = service.update("a", CharacterChanges(display_name="New Name", enabled=False))
 
     row = repository.characters[0]
-    assert (row.display_name, row.enabled, row.song, row.persona) == ("New Name", False, "Old", "speak softly")
+    assert (row.display_name, row.enabled, row.persona) == ("New Name", False, "speak softly")
     assert row.bindings == ("feature:pr_reminder", "skill:core")
     assert updated.character == row
 

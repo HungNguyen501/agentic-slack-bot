@@ -14,7 +14,7 @@ repository = SupabaseCharacterRepository()
 fake_connect = partial(shared_fake_connect, "characters.infra.supabase_characters.connect")
 
 ROW = {
-    "name": "a", "display_name": "A", "song": "S", "artist": "R", "enabled": True, "bindings": ["feature:pr_reminder", "skill:core"],
+    "name": "a", "display_name": "A", "enabled": True, "bindings": ["feature:pr_reminder", "skill:core"],
     "icon_emoji": ":star:", "icon_url": None, "persona": "hi", "voices": {"pr_reminder": {"headers": ["{who} {subject}"]}},
     "updated_at": datetime(2026, 11, 18, 3, 0, tzinfo=UTC),
 }  # fmt: skip
@@ -25,7 +25,7 @@ def test_list_all_reads_every_column_ordered_by_name():
         repository.list_all()
 
     sql = cur.execute.call_args.args[0]
-    assert sql.startswith("SELECT name, display_name, song, artist, enabled, bindings, icon_emoji, icon_url, persona, voices, updated_at FROM characters")
+    assert sql.startswith("SELECT name, display_name, enabled, bindings, icon_emoji, icon_url, persona, voices, updated_at FROM characters")
     assert sql.endswith("ORDER BY name")
 
 
@@ -35,7 +35,7 @@ def test_a_row_becomes_a_character():
 
     assert character == Character(
         name="a", display_name="A", bindings=("feature:pr_reminder", "skill:core"), persona="hi",
-        voices={"pr_reminder": {"headers": ["{who} {subject}"]}}, song="S", artist="R", enabled=True, icon_emoji=":star:", icon_url=None,
+        voices={"pr_reminder": {"headers": ["{who} {subject}"]}}, enabled=True, icon_emoji=":star:", icon_url=None,
         updated_at=datetime(2026, 11, 18, 3, 0, tzinfo=UTC),
     )  # fmt: skip
 
@@ -64,14 +64,14 @@ def test_add_missing_inserts_each_character_and_leaves_existing_rows_alone():
 
 
 def test_add_missing_passes_the_fields_as_parameters():
-    character = make_character("a", song="S", artist="R", icon_emoji=":star:", bindings=("skill:core",))
+    character = make_character("a", icon_emoji=":star:", bindings=("skill:core",))
     with fake_connect() as cur:
         cur.fetchone.return_value = {"name": "a"}
         repository.add_missing([character])
 
     params = cur.execute.call_args.args[1]
-    assert params[:9] == ("a", "A", "S", "R", True, ["skill:core"], ":star:", None, "speak softly")
-    assert params[9].obj == {"pr_reminder": {"headers": ["{who} {subject}"]}}
+    assert params[:7] == ("a", "A", True, ["skill:core"], ":star:", None, "speak softly")
+    assert params[7].obj == {"pr_reminder": {"headers": ["{who} {subject}"]}}
 
 
 def test_add_missing_turns_a_database_error_into_a_storage_error():
@@ -98,15 +98,15 @@ def test_get_of_an_unknown_name_is_none():
 
 
 def test_replace_overwrites_every_field_of_the_row_with_that_name():
-    character = make_character("a", song="S", artist="R", icon_emoji=":star:", bindings=("skill:core",), enabled=False, updated_at=UPDATED_AT)
+    character = make_character("a", icon_emoji=":star:", bindings=("skill:core",), enabled=False, updated_at=UPDATED_AT)
     with fake_connect(rowcount=1) as cur:
         assert repository.replace(character) is True
 
     sql, params = cur.execute.call_args.args
     assert sql.lstrip().startswith("UPDATE characters SET") and "WHERE name = %s AND updated_at = %s" in sql
-    assert params[:8] == ("A", "S", "R", False, ["skill:core"], ":star:", None, "speak softly")
-    assert params[8].obj == {"pr_reminder": {"headers": ["{who} {subject}"]}} and params[9] == "a"
-    assert params[10] == UPDATED_AT
+    assert params[:6] == ("A", False, ["skill:core"], ":star:", None, "speak softly")
+    assert params[6].obj == {"pr_reminder": {"headers": ["{who} {subject}"]}} and params[7] == "a"
+    assert params[8] == UPDATED_AT
 
 
 def test_replace_is_false_when_the_row_is_gone_or_was_changed_since_it_was_read():

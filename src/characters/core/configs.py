@@ -15,7 +15,7 @@ class CharactersConfigs:
     FEATURE_PR_REMINDER = "pr_reminder"
 
     # The fields of a `Character` that `CharacterChanges` replaces one for one (bindings and voices have their own rules).
-    PLAIN_FIELDS = ("display_name", "song", "artist", "enabled", "icon_emoji", "icon_url", "persona")
+    PLAIN_FIELDS = ("display_name", "enabled", "icon_emoji", "icon_url", "persona")
 
     # Fixed in code so a row in the database can't drop these rules. They say what a voice may change.
     VOICE_RULES = (
@@ -38,15 +38,15 @@ class CharactersConfigs:
     # domains, and the writers of this table are trusted admins.
     URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://|\bwww\.|\bmailto:", re.IGNORECASE)
 
-    SEED_FILE_FIELDS = {"name", "display_name", "song", "artist", "enabled", "icon_emoji", "icon_url", "bindings"}
+    SEED_FILE_FIELDS = {"name", "display_name", "enabled", "icon_emoji", "icon_url", "bindings"}
     SEED_FILE_FENCE = "---"
 
     SEED_DIR = Path(__file__).resolve().parents[1] / "files"
 
-    COLUMNS = "name, display_name, song, artist, enabled, bindings, icon_emoji, icon_url, persona, voices, updated_at"
+    COLUMNS = "name, display_name, enabled, bindings, icon_emoji, icon_url, persona, voices, updated_at"
 
     # The columns a character's fields are written to, in the order `_values` returns them. `name` and `updated_at` are not
     # among them: they identify the row, and each query places them itself.
-    FIELD_COLUMNS = ("display_name", "song", "artist", "enabled", "bindings", "icon_emoji", "icon_url", "persona", "voices")
+    FIELD_COLUMNS = ("display_name", "enabled", "bindings", "icon_emoji", "icon_url", "persona", "voices")
 
-    OPTIONAL_TEXT_FIELDS = ("song", "artist", "icon_emoji", "icon_url", "persona")
+    OPTIONAL_TEXT_FIELDS = ("icon_emoji", "icon_url", "persona")

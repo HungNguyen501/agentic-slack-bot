@@ -29,7 +29,7 @@ def test_bindings_are_matched_by_kind_and_name():
 
 
 BASE = Character(
-    name="a", display_name="A", song="Old", artist="Artist", enabled=True, icon_emoji=":star:", icon_url="https://x.test/a.png",
+    name="a", display_name="A", enabled=True, icon_emoji=":star:", icon_url="https://x.test/a.png",
     persona="old persona", bindings=("feature:pr_reminder", "skill:core"),
     voices={"pr_reminder": {"headers": ["{who} {subject} old"]}, "other": {"x": "y"}},
 )  # fmt: skip
@@ -43,8 +43,6 @@ def test_changes_that_say_nothing_leave_the_character_as_it_is():
     "field, value",
     [
         ("display_name", "New"),
-        ("song", ""),
-        ("artist", "Other"),
         ("enabled", False),
         ("persona", "new persona"),
         ("icon_emoji", ":moon:"),
