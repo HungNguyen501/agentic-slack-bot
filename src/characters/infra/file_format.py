@@ -8,7 +8,7 @@ from characters.core.models import Character
 
 def _split_frontmatter(filename: str, text: str) -> tuple[str, str]:
     """The frontmatter and the body of a file. A fence is a line that is only `---`, so a YAML value that merely ends in
-    or contains `---` (`song: hello---`) is not mistaken for one."""
+    or contains `---` (`display_name: hello---`) is not mistaken for one."""
     lines = text.replace("\r\n", "\n").split("\n")
     closing = next((i for i in range(1, len(lines)) if lines[i].rstrip() == CharactersConfigs.SEED_FILE_FENCE), None)
     if lines[0].rstrip() != CharactersConfigs.SEED_FILE_FENCE or closing is None:
@@ -39,7 +39,7 @@ def _field_problems(filename: str, data: dict) -> list[str]:
         problems.append("enabled must be true or false")
     problems += [
         f"{key} must be a text"
-        for key in ("display_name", "song", "artist", "icon_emoji", "icon_url")
+        for key in ("display_name", "icon_emoji", "icon_url")
         if data.get(key) is not None and not isinstance(data[key], str)
     ]
     fields = CharactersConfigs.SEED_FILE_FIELDS
@@ -66,8 +66,6 @@ def parse_character_file(filename: str, text: str) -> Character:
         bindings=tuple(data.get("bindings", [])),
         persona=body.strip(),
         voices={key: value for key, value in data.items() if key not in CharactersConfigs.SEED_FILE_FIELDS},
-        song=data.get("song") or "",
-        artist=data.get("artist") or "",
         enabled=data.get("enabled", True),
         icon_emoji=data.get("icon_emoji"),
         icon_url=data.get("icon_url"),

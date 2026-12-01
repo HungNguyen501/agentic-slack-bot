@@ -18,10 +18,9 @@ log = logging.getLogger("characters.tools")
 
 def _describe(overview: CharacterOverview) -> str:
     character = overview.character
-    source = " by ".join(part for part in (character.song, character.artist) if part)
     tags = ("" if character.enabled else " [DISABLED]") + (" [INVALID]" if overview.problems else "")
     updated = f", updated {character.updated_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC" if character.updated_at else ""
-    lines = [f"- `{character.name}`{tags} ({source or character.display_name}): bound to {', '.join(map(str, character.bindings)) or 'nothing'}{updated}"]
+    lines = [f"- `{character.name}`{tags} ({character.display_name}): bound to {', '.join(map(str, character.bindings)) or 'nothing'}{updated}"]
     lines += [f"  problem: {problem}" for problem in overview.problems]
     if overview.unknown_skills:
         lines.append(f"  no such skill: {', '.join(overview.unknown_skills)}")
@@ -111,8 +110,6 @@ def _build_character(
         bindings=bindings,
         persona=texts["persona"] or "",
         voices=voices,
-        song=texts["song"] or "",
-        artist=texts["artist"] or "",
         enabled=enabled,
         icon_emoji=texts["icon_emoji"] or None,
         icon_url=texts["icon_url"] or None,
@@ -127,7 +124,7 @@ def _parse_character(args: dict) -> tuple[Character | None, list[str]]:
         problems.append("name is required (a lower-case slug such as 'em-gai-mua')")
     display_name = _text(args, "display_name")
     if not display_name:
-        problems.append("display_name is required (the sender name shown in Slack, such as the song title)")
+        problems.append("display_name is required (the sender name shown in Slack)")
     bindings = _text_list(args, "bindings", problems)
     if not args.get("bindings"):
         problems.append("bindings is required: say what the character speaks for ('feature:pr_reminder' or 'skill:<name>')")

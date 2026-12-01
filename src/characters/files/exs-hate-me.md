@@ -1,8 +1,6 @@
 ---
 name: exs-hate-me
 display_name: Ex's Hate Me
-song: Ex's Hate Me
-artist: AMEE
 enabled: true
 icon_emoji: ":nail_care:"
 bindings:

@@ -6,8 +6,6 @@ from characters.infra.file_format import parse_character_file
 FULL = """---
 name: em-gai-mua
 display_name: Em Gái Mưa
-song: Em Gái Mưa
-artist: Hương Tràm
 enabled: false
 icon_emoji: ":cloud_with_rain:"
 icon_url: https://x.test/a.png
@@ -28,7 +26,7 @@ Second line.
 def test_a_file_becomes_a_character():
     character = parse_character_file("em-gai-mua.md", FULL)
 
-    assert (character.name, character.display_name, character.song, character.artist) == ("em-gai-mua", "Em Gái Mưa", "Em Gái Mưa", "Hương Tràm")
+    assert (character.name, character.display_name) == ("em-gai-mua", "Em Gái Mưa")
     assert (character.enabled, character.icon_emoji, character.icon_url) == (False, ":cloud_with_rain:", "https://x.test/a.png")
     assert character.bindings == ("feature:pr_reminder", "skill:core")
     assert character.persona == "Speak softly.\nSecond line."
@@ -38,7 +36,7 @@ def test_a_file_becomes_a_character():
 def test_optional_fields_default():
     character = parse_character_file("a.md", "---\nname: a\n---\nhi\n")
 
-    assert (character.display_name, character.song, character.artist, character.enabled) == ("a", "", "", True)
+    assert (character.display_name, character.enabled) == ("a", True)
     assert (character.icon_emoji, character.icon_url, character.bindings, dict(character.voices)) == (None, None, (), {})
 
 
@@ -61,7 +59,7 @@ def test_a_body_that_contains_a_frontmatter_fence_is_kept_whole():
         ("---\nname: a\nbindings: skill:core\n---\n", "bindings must be a list of texts"),
         ("---\nname: a\nbindings: [1]\n---\n", "bindings must be a list of texts"),
         ("---\nname: a\nenabled: maybe\n---\n", "enabled must be true or false"),
-        ("---\nname: a\nsong: 5\n---\n", "song must be a text"),
+        ("---\nname: a\ndisplay_name: 5\n---\n", "display_name must be a text"),
         ("---\nname: a\nicon_emoji: [x]\n---\n", "icon_emoji must be a text"),
         ("---\nname: a\npr_reminder: oops\n---\n", "pr_reminder must be a voice block"),
     ],
@@ -86,19 +84,19 @@ def test_a_file_with_windows_line_endings_is_read_like_any_other():
     assert parse_character_file("a.md", crlf) == parse_character_file("a.md", FULL)
 
 
-@pytest.mark.parametrize("song", ["hello---", "---hello", "a --- b", "x---y---z"])
-def test_a_value_that_contains_dashes_is_not_taken_for_the_closing_fence(song):
-    character = parse_character_file("a.md", f"---\nname: a\nsong: {song}\nbindings:\n  - skill:core\n---\nBody\n")
+@pytest.mark.parametrize("display_name", ["hello---", "---hello", "a --- b", "x---y---z"])
+def test_a_value_that_contains_dashes_is_not_taken_for_the_closing_fence(display_name):
+    character = parse_character_file("a.md", f"---\nname: a\ndisplay_name: {display_name}\nbindings:\n  - skill:core\n---\nBody\n")
 
-    assert character.song == song
+    assert character.display_name == display_name
     assert character.bindings == ("skill:core",)
     assert character.persona == "Body"
 
 
 def test_an_indented_dash_line_inside_a_block_value_is_not_a_fence():
-    character = parse_character_file("a.md", "---\nname: a\nsong: |\n  first\n  ---\n  last\n---\nBody\n")
+    character = parse_character_file("a.md", "---\nname: a\ndisplay_name: |\n  first\n  ---\n  last\n---\nBody\n")
 
-    assert character.song == "first\n---\nlast"
+    assert character.display_name == "first\n---\nlast"
     assert character.persona == "Body"
 
 

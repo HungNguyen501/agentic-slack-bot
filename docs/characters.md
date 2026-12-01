@@ -24,13 +24,13 @@ Characters reach a running system in two steps. The files in `src/characters/fil
 
 The first five characters follow five Vietnamese songs (the titles stay as they are) and speak English. All five are bound to PR reminders and to the PR reminder skill. None is bound to `skill:core`, so every other task keeps the plain voice until an admin binds a character to it.
 
-| Character (`name`) | Song | Artist | Voice |
-| --- | --- | --- | --- |
-| `em-gai-mua` | Em Gái Mưa | Hương Tràm | Wistful and gentle. The PR waits in the rain for a reviewer. |
-| `giua-dai-lo-dong-tay` | Giữa Đại Lộ Đông Tây | Uyên Linh | Grand ballad. The PR stands alone on a wide avenue and calls for a reviewer. |
-| `exs-hate-me` | Ex's Hate Me | AMEE | Sassy. Teases the wait. |
-| `khong-sao-ma-em-day-roi` | Không Sao Mà, Em Đây Rồi | Suni Hạ Linh | Warm and reassuring. Tells the author the review will come. |
-| `dai-minh-tinh` | Đại Minh Tinh | Văn Mai Hương | Glamorous diva. The PR is the star waiting for its spotlight. |
+| Character (`name`) | Sender name | Voice |
+| --- | --- | --- |
+| `em-gai-mua` | Em Gái Mưa | Wistful and gentle. The PR waits in the rain for a reviewer. |
+| `giua-dai-lo-dong-tay` | Giữa Đại Lộ Đông Tây | Grand ballad. The PR stands alone on a wide avenue and calls for a reviewer. |
+| `exs-hate-me` | Ex's Hate Me | Sassy. Teases the wait. |
+| `khong-sao-ma-em-day-roi` | Không Sao Mà, Em Đây Rồi | Warm and reassuring. Tells the author the review will come. |
+| `dai-minh-tinh` | Đại Minh Tinh | Glamorous diva. The PR is the star waiting for its spotlight. |
 
 The moods in this table are my reading of the songs, and the copy in the seed files is a first draft. The author reviews the copy and the moods before the first production sync.
 
@@ -248,8 +248,6 @@ A seed file is Markdown with YAML frontmatter. The frontmatter becomes the colum
 ---
 name: em-gai-mua
 display_name: Em Gái Mưa
-song: Em Gái Mưa
-artist: Hương Tràm
 enabled: true
 icon_emoji: ":cloud_with_rain:"
 bindings:
@@ -280,7 +278,7 @@ A one-off `check_pr_approvals` request uses the same call. When the request is m
 
 ## Name and Icon
 
-`slack.post_message` takes optional `username`, `icon_emoji` and `icon_url` arguments, which `chat.postMessage` accepts. A message posts with the character's `display_name` as the sender name and its `icon_emoji` or `icon_url` as the avatar. The display name is the song title, so the sender reads "Em Gái Mưa" and never the artist's name.
+`slack.post_message` takes optional `username`, `icon_emoji` and `icon_url` arguments, which `chat.postMessage` accepts. A message posts with the character's `display_name` as the sender name and its `icon_emoji` or `icon_url` as the avatar. The seed characters' display names are their song titles, so the sender reads "Em Gái Mưa".
 
 - The arguments need the `chat:write.customize` scope on each bot's Slack app, and a reinstall. When Slack answers `missing_scope`, `post_message` posts the message again as the bot and, once that retry works, remembers the app in Redis (`slack_no_customize:{sha256(token)[:16]}`, 10 minutes). The worker forks a process per job, so a Redis key is what carries the memory from one job to the next. The next messages of that app skip the identity, so a bot without the scope makes one call per message, and the warning is logged when the key is written. The key expires, so adding the scope and reinstalling the app takes effect within 10 minutes. I have not verified in a dev workspace whether Slack ignores the arguments or returns `missing_scope`, so the connector handles both.
 - The bot skips its own messages when scanning, matched on `app_id`. A message posted with a custom name comes from the same app. A dev test should confirm that the scan still skips it, or reminders would keep PRs "alive".
@@ -351,8 +349,8 @@ src/characters/
 
 The tools use the category `characters` in `AgentTool.category`, and `dispatch_tool()` checks `bot.admin_users` for it as it does for `dataset_sync`.
 
-- **`list_characters`** has no arguments. It lists each character's name, song, artist, enabled state, bindings and last update time. It marks a disabled or invalid row, gives the reasons, and flags bindings to skills that do not exist.
-- **`add_character`** takes the name, the display name and the bindings, which are required, and optionally the song, artist, icon, persona, voices, the enabled flag and `dry_run`.
+- **`list_characters`** has no arguments. It lists each character's name, enabled state, bindings and last update time. It marks a disabled or invalid row, gives the reasons, and flags bindings to skills that do not exist.
+- **`add_character`** takes the name, the display name and the bindings, which are required, and optionally the icon, persona, voices, the enabled flag and `dry_run`.
 - **`update_character`** takes the name and any of the same fields, plus `add_bindings`, `remove_bindings` and `dry_run`.
 - **`remove_character`** takes the name.
 
@@ -367,8 +365,6 @@ erDiagram
     characters {
         text name PK "slug, also stored per thread in Redis"
         text display_name "sender name on Slack"
-        text song "default empty"
-        text artist "default empty"
         boolean enabled "default true"
         text_array bindings "feature:x and skill:x targets"
         text icon_emoji "nullable, :name:"
@@ -476,7 +472,7 @@ Tests mirror `src/` under `tests/characters/{core,infra,presentation}/`, followi
 - **A persona is prompt text written by whoever can write to the table.** It has the same trust level as a skill file. The fixed block sits before it and states that the persona changes no tool permission, and authorization status stays in the user message.
 - **A scheduled question's header stays under the bot's name.** Its summary is in the character's voice and its answer posts under the character. The header is posted before the router picks the character, and its timestamp is the thread's history key, so it cannot be replaced.
 - **A character stored by a reminder also speaks the reply in that thread** when it has a persona. A character with only a reminder voice has none, so the reply picks another. That thread then has two characters, which is the one case where the one-character rule does not hold.
-- **Songs and artists.** The characters are named after the songs, the artist is credited in metadata only, no lyrics are quoted, and no line is written as if the artist said it. The sender name on Slack is the song title for the same reason.
+- **Song names.** The five seed characters are named after songs, which is only a naming choice: the table keeps no song or artist (`V17` dropped those columns), no lyrics are quoted, and no line is written as if an artist said it.
 - **Tone toward reviewers.** Reminders mention named people. `exs-hate-me` and `dai-minh-tinh` can turn pointed. The persona text of each seed file says that a voice teases the wait or the PR and never a person.
 - **Custom emoji.** The existing templates use `:pepe-pray:`, which renders only in workspaces that have it, and bots can belong to different workspaces. The seed files use standard Slack emoji.
 - **Message size.** A 300-character cap per template keeps a run of 25 threads inside Slack's limits, and `slack.split_message` still chunks anything longer.

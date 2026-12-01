@@ -1,8 +1,6 @@
 ---
 name: giua-dai-lo-dong-tay
 display_name: Giữa Đại Lộ Đông Tây
-song: Giữa Đại Lộ Đông Tây
-artist: Uyên Linh
 enabled: true
 icon_emoji: ":city_sunset:"
 bindings:

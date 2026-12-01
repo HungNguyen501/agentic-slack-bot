@@ -27,8 +27,6 @@ class Character:
     bindings: tuple[str, ...] = ()
     persona: str = ""
     voices: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
-    song: str = ""
-    artist: str = ""
     enabled: bool = True
     icon_emoji: str | None = None
     icon_url: str | None = None
@@ -81,8 +79,6 @@ class CharacterChanges:
     """
 
     display_name: str | None = None
-    song: str | None = None
-    artist: str | None = None
     enabled: bool | None = None
     icon_emoji: str | None = None
     icon_url: str | None = None

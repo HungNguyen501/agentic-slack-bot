@@ -1,8 +1,6 @@
 ---
 name: em-gai-mua
 display_name: Em Gái Mưa
-song: Em Gái Mưa
-artist: Hương Tràm
 enabled: true
 icon_emoji: ":cloud_with_rain:"
 bindings:

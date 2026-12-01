@@ -523,7 +523,7 @@ class AgentConfigs:
         AgentTool(
             name="list_characters",
             description=(
-                "List the characters (voices) the bot can speak in: name, song and artist, whether it is enabled, what it is bound to "
+                "List the characters (voices) the bot can speak in: name, sender name, whether it is enabled, what it is bound to "
                 "(features and skills), whether its row is valid, and when it was last changed. Admin-only. Use when an admin asks "
                 "which characters, personas or voices exist, or why one is not being used."
             ),
@@ -546,10 +546,8 @@ class AgentConfigs:
                     "name": {"type": "string", "description": "Lower-case slug, letters, digits, - or _, up to 64 characters, e.g. 'em-gai-mua'."},
                     "display_name": {
                         "type": "string",
-                        "description": "Sender name shown on Slack, up to 80 characters. Defaults to name. Use the song title, not an artist's name.",
+                        "description": "Sender name shown on Slack, up to 80 characters. Defaults to name.",
                     },
-                    "song": {"type": "string", "description": "The song this character follows, if any."},
-                    "artist": {"type": "string", "description": "The song's artist, for credit only."},
                     "icon_emoji": {"type": "string", "description": "Standard Slack emoji shown as the avatar, e.g. ':cloud_with_rain:'."},
                     "icon_url": {"type": "string", "description": "https image URL shown as the avatar. An icon_emoji wins when both are given."},
                     "bindings": {
@@ -592,8 +590,6 @@ class AgentConfigs:
                 "properties": {
                     "name": {"type": "string", "description": "Name of the stored character, as list_characters shows it."},
                     "display_name": {"type": "string", "description": "New sender name shown on Slack."},
-                    "song": {"type": "string"},
-                    "artist": {"type": "string"},
                     "icon_emoji": {"type": "string", "description": "New avatar emoji, e.g. ':star:'. An empty text clears it."},
                     "icon_url": {"type": "string", "description": "New avatar https URL. An empty text clears it."},
                     "persona": {"type": "string", "description": "New persona text, up to 1500 characters. Replaces the old one."},

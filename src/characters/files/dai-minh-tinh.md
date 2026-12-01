@@ -1,8 +1,6 @@
 ---
 name: dai-minh-tinh
 display_name: Đại Minh Tinh
-song: Đại Minh Tinh
-artist: Văn Mai Hương
 enabled: true
 icon_emoji: ":star2:"
 bindings:

@@ -1,8 +1,6 @@
 ---
 name: khong-sao-ma-em-day-roi
 display_name: Không Sao Mà, Em Đây Rồi
-song: Không Sao Mà, Em Đây Rồi
-artist: Suni Hạ Linh
 enabled: true
 icon_emoji: ":hugging_face:"
 bindings:
