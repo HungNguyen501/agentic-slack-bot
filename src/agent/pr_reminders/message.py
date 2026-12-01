@@ -1,6 +1,6 @@
 """Render the Slack text PR reminders are posted with. Pure, no I/O.
 
-The default wording (Vietnamese, cheerful and comedic) is `DEFAULT_VOICE` below. A character can replace any of it with its
+The default wording (English, cheerful and comedic) is `DEFAULT_VOICE` below. A character can replace any of it with its
 own `pr_reminder` voice (see `PrReminderVoice`). The parts no character changes (age units, the waiting line, the quip
 thresholds, the header rotation) are in `common.configs.ReminderMessages`. This module picks and fills in the templates.
 
@@ -43,33 +43,33 @@ class PrReminderVoice:
         return replace(DEFAULT_VOICE, **overrides)
 
 
-# The wording used when no character speaks, and for every field a character leaves out. Vietnamese, cheerful and comedic.
+# The wording used when no character speaks, and for every field a character leaves out. English, cheerful and comedic.
 DEFAULT_VOICE = PrReminderVoice(
     # The header above a thread's PRs. {who} is the mentions, {subject} the PR phrase, {Subject} the same with a capital
     # letter for a template that starts a sentence with it.
     headers=(
-        "{who} :eyes: Ủa alo, {subject} đang chờ review nè bà con ơi! :pepe-pray:",
-        "{who} :bell: Dạ thưa quý vị, {subject} chờ review lâu quá trời quá đất luôn rồi nha!",
-        "{who} :wave: Cốc cốc cốc! Có ai ở nhà không? {Subject} đang đứng đợi review nè!",
-        "{who} :mag: Trời ơi tin được không? {subject} vẫn chưa ai review luôn á!",
+        "{who} :eyes: Hey folks, {subject} waiting for review! :pepe-pray:",
+        "{who} :bell: Ladies and gentlemen, {subject} still waiting for a review after all this time!",
+        "{who} :wave: Knock knock! Anybody home? {Subject} standing by for a review!",
+        "{who} :mag: Can you believe it? {Subject} still without a single review!",
     ),
-    subject_one="cái PR này",
-    subject_many="{count} cái PR này",
+    subject_one="this PR is",
+    subject_many="these {count} PRs are",
     # A quip after the age: fresh PRs sparkle, forgotten ones gather dust.
-    flair_fresh=" :sparkles: mới tinh",
-    flair_stale=" :cricket: dế gáy rồi nha",
-    flair_ancient=" :spider_web: nhện giăng tơ luôn rồi",
+    flair_fresh=" :sparkles: brand new",
+    flair_stale=" :cricket: crickets by now",
+    flair_ancient=" :spider_web: cobwebs everywhere",
     # PRs with changes requested: listed without a ping, under a heading that depends on whether PRs also wait for review.
-    author_court_with_waiting="Bóng đang ở sân tác giả (cần sửa lại) :tennis:",
-    author_court_alone=":tennis: PR này bị yêu cầu sửa lại, bóng đang ở sân tác giả nha",
-    author_line="bị yêu cầu sửa lại",
+    author_court_with_waiting="The ball is in the author's court (changes requested) :tennis:",
+    author_court_alone=":tennis: Changes were requested on this PR, the ball is in the author's court",
+    author_line="changes requested",
     # The last line of a recurring reminder: how to stop it.
-    schedule_footer='Lịch nhắc `{schedule_id}` — nhắn "xoá lịch nhắc {schedule_id}" để tui hết làm phiền nha.',
+    schedule_footer='Reminder `{schedule_id}` — say "remove reminder {schedule_id}" and I\'ll stop nagging.',
     # Notes posted in the thread the reminder was requested in.
-    expired=":hourglass: Lịch nhắc `{schedule_id}` đã hết hạn như cả nhà đặt, tui xin phép nghỉ ngơi nha. Cần nhắc tiếp thì kêu tui lập lịch mới!",
+    expired=":hourglass: Reminder `{schedule_id}` has reached the time limit you set, so I'm signing off. Ask me to set up a new reminder if you need more!",
     unreadable=(
-        ":warning: Ủa, tui không thấy channel của lịch nhắc `{schedule_id}` nữa (lỗi Slack: `{error_code}`), nên tui treo giày nghỉ nhắc luôn. "
-        "Kiểm tra giúp tui coi tui còn ở trong channel và có quyền đọc lịch sử (history scopes) không nha."
+        ":warning: I can no longer see the channel of reminder `{schedule_id}` (Slack error: `{error_code}`), so I'm hanging up my boots and stopping it. "
+        "Please check that I'm still in the channel and have the history scopes."
     ),
 )
 

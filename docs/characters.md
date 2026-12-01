@@ -1,6 +1,6 @@
 # **Characters**
 
-*Give the bot's PR reminders and agent replies a voice taken from one of five Vietnamese songs, bound per feature and per skill, kept in Supabase*
+*Give the bot's PR reminders and agent replies a voice taken from one of five Vietnamese songs, with the wording in English, bound per feature and per skill, kept in Supabase*
 
 | Authors | hung@100xteam.ai |
 | --- | --- |
@@ -11,7 +11,7 @@
 
 # **Overview**
 
-PR reminders post fixed Vietnamese templates, which were the `ReminderMessages` class in `common/configs.py` and are now `DEFAULT_VOICE` in `agent/pr_reminders/message.py`. A reminder reads the same in every channel, and the only variety is a header that rotates every 30 minutes. Agent replies have one fixed voice, the one in the skill files.
+PR reminders post fixed English templates, which were the `ReminderMessages` class in `common/configs.py` and are now `DEFAULT_VOICE` in `agent/pr_reminders/message.py`. A reminder reads the same in every channel, and the only variety is a header that rotates every 30 minutes. Agent replies have one fixed voice, the one in the skill files.
 
 This RFC adds characters. A character is a voice stored as a row in the Supabase `characters` table. It lists the features and skills it speaks for, and it carries a display name and an icon. When the bot speaks for a feature or a skill that has several characters bound, it picks one at random, and the thread keeps that character from then on.
 
@@ -22,17 +22,17 @@ Two kinds of output take a voice.
 
 Characters reach a running system in two steps. The files in `src/characters/files/` are part of the image, and a worker inserts the ones missing from the table when it starts, so they are synced when services deploy. Supabase is the source of truth from then on. Admins add, change and remove characters by asking the agent, and they can change what a character speaks for (its scope: the skills and features it is bound to) the same way. They can also edit rows in Supabase directly.
 
-The first five characters follow five Vietnamese songs. All five are bound to PR reminders and to the PR reminder skill. None is bound to `skill:core`, so every other task keeps the plain voice until an admin binds a character to it.
+The first five characters follow five Vietnamese songs (the titles stay as they are) and speak English. All five are bound to PR reminders and to the PR reminder skill. None is bound to `skill:core`, so every other task keeps the plain voice until an admin binds a character to it.
 
 | Character (`name`) | Song | Artist | Voice |
 | --- | --- | --- | --- |
 | `em-gai-mua` | Em Gái Mưa | Hương Tràm | Wistful and gentle. The PR waits in the rain for a reviewer. |
 | `giua-dai-lo-dong-tay` | Giữa Đại Lộ Đông Tây | Uyên Linh | Grand ballad. The PR stands alone on a wide avenue and calls for a reviewer. |
-| `exs-hate-me` | Ex's Hate Me | AMEE | Sassy, with Vietnamese and English mixed. Teases the wait. |
+| `exs-hate-me` | Ex's Hate Me | AMEE | Sassy. Teases the wait. |
 | `khong-sao-ma-em-day-roi` | Không Sao Mà, Em Đây Rồi | Suni Hạ Linh | Warm and reassuring. Tells the author the review will come. |
 | `dai-minh-tinh` | Đại Minh Tinh | Văn Mai Hương | Glamorous diva. The PR is the star waiting for its spotlight. |
 
-The moods in this table are my reading of the songs, and the Vietnamese copy in the seed files is a first draft. The author reviews the copy and the moods before the first production sync.
+The moods in this table are my reading of the songs, and the copy in the seed files is a first draft. The author reviews the copy and the moods before the first production sync.
 
 The code for both phases is written and tested. It is not deployed.
 
@@ -52,7 +52,7 @@ The code for both phases is written and tested. It is not deployed.
 - Let an admin list, add, change, enable, disable and remove characters, and change the skills and features a character speaks for, by asking the agent.
 - Check every row before the bot uses it, whoever wrote it.
 - Post a character's message under its own name and icon.
-- Keep the current Vietnamese wording as the built-in default voice, so a missing or empty cast changes nothing.
+- Keep the current wording as the built-in default voice, so a missing or empty cast changes nothing.
 
 ## Non-goals
 
@@ -257,11 +257,11 @@ bindings:
   - skill:pr-reminders
 pr_reminder:
   headers:
-    - "{who} :cloud_with_rain: Ngoài trời đang mưa, {subject} vẫn đứng chờ review dưới hiên nè..."
-    - "{who} :sob: Hiên nhà vắng quá, {subject} chờ review hoài mà chưa ai tới..."
-  subject_one: "bé PR này"
-  subject_many: "{count} bé PR này"
-  schedule_footer: 'Lịch nhắc `{schedule_id}` — muốn mưa tạnh thì nhắn "xoá lịch nhắc {schedule_id}" nha.'
+    - "{who} :cloud_with_rain: It's raining outside, and {subject} still waiting for a review under the awning..."
+    - "{who} :sob: The awning is so empty, {subject} still waiting and nobody has come..."
+  subject_one: "this little PR is"
+  subject_many: "these {count} little PRs are"
+  schedule_footer: 'Reminder `{schedule_id}` — say "remove reminder {schedule_id}" and the rain will clear.'
 ---
 
 Speak softly and a little wistfully, like someone waiting under an awning in the rain.
@@ -411,7 +411,7 @@ Unchanged: the receiver, the scheduler, the reminder cron rules, the PR status l
 # **Alternatives Considered**
 
 - **Files stay the source of truth, and a sync replaces the table** (the way `make skills-sync` works). A wording change then needs a pull request and an image roll, and it overwrites any row edited in Supabase. Rejected because admins want to edit rows directly.
-- **Seed the table from a migration**, as `V11` seeds `synced_datasets`. It needs no admin step on development and staging. It puts the Vietnamese copy in SQL and ties the seed to Flyway, so the files in the image would have no use. Rejected in favour of files in the image and an admin-run seed.
+- **Seed the table from a migration**, as `V11` seeds `synced_datasets`. It needs no admin step on development and staging. It puts the copy in SQL and ties the seed to Flyway, so the files in the image would have no use. Rejected in favour of files in the image and an admin-run seed.
 - **A `sync_characters` tool** that an admin runs after a deploy. It was the first design. Seeding when the worker starts removes the manual step, and the files only ever add rows, so running it on every start is safe.
 - **Seed only when the table is empty.** It never brings a removed character back, and it never delivers a character added in a later release. Seeding the missing names does both, and the cost is that a removed seed character returns until it is disabled or its file is deleted.
 - **A GitHub source for the sync**, which fetches files from the repo at `master`. It needs a GitHub client that takes the repo as a parameter and a token with read access to this repo, and it conflicts with Supabase as the source of truth, so it was dropped.

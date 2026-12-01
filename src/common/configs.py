@@ -536,7 +536,7 @@ class AgentConfigs:
                 "Add a new character (voice) to the characters table. Admin-only. It only adds: a name that already exists is "
                 "refused and nothing is changed. Name, display_name and at least one binding are required. First collect every "
                 "required value from the admin, asking for what is missing. Then call with dry_run true to validate it, fix any problem "
-                "with the admin, show the full definition (including the Vietnamese text), and only after a clear yes call again with "
+                "with the admin, show the full definition (including its wording), and only after a clear yes call again with "
                 "dry_run false. Voice text may use only the placeholders listed for each field and must not contain < or >, "
                 "@channel, @here or @everyone."
             ),
@@ -639,7 +639,7 @@ class AgentConfigs:
 class ReminderMessages:
     """The parts of a PR reminder's wording that no character can change (`agent/pr_reminders/message.py`).
 
-    Vietnamese. The rest of the wording (headers, quips, the author-court lines, the footer and the closing notes) is the
+    English. The rest of the wording (headers, quips, the author-court lines, the footer and the closing notes) is the
     voice of a reminder: `DEFAULT_VOICE` in message.py holds the default one and a character can replace any of it.
     `{placeholders}` are filled in by message.py.
     """
@@ -647,12 +647,12 @@ class ReminderMessages:
     # The header rotates every HEADER_ROTATION_SECONDS so a recurring reminder doesn't repeat itself word for word.
     HEADER_ROTATION_SECONDS: int = 30 * 60
 
-    # How long a PR has waited, e.g. "20 phút", and the line it appears in.
-    AGE_MINUTES: str = "{n} phút"
-    AGE_HOURS: str = "{n} giờ"
-    AGE_DAYS: str = "{n} ngày"
+    # How long a PR has waited, e.g. "20 minutes", and the line it appears in.
+    AGE_MINUTES: str = "{n} min"
+    AGE_HOURS: str = "{n} h"
+    AGE_DAYS: str = "{n} d"
     AGE_UNKNOWN: str = "?"
-    WAITING_LINE: str = "chờ {age}{flair}"
+    WAITING_LINE: str = "waiting {age}{flair}"
 
     # When the quip after the age applies: fresh PRs sparkle, forgotten ones gather dust. Nothing in between. The quips
     # themselves are part of the voice.

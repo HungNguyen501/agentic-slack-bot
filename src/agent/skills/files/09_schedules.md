@@ -27,4 +27,4 @@ Each schedule has:
 - When listing, format as a table with columns: ID, Cron, Timezone, Channel, Owner, Question. The owner is the admin whose access a scheduled channel analysis runs with (`-` for a schedule made before owners were recorded).
 - When the user asks to "pause" or "disable" a schedule, interpret that as remove and tell them to re-add it when ready.
 - Validate cron expressions have exactly 5 fields before calling add_schedule or update_schedule.
-- Requests may be in Vietnamese. "xoá lịch nhắc <id>" or "xoá lịch <id>" means `remove_schedule` with that id (PR review reminders can be removed this way too), and "xem lịch nhắc" means `list_schedules`. Reply in the language the user wrote in.
+- Requests may be in English or Vietnamese. "remove reminder <id>", "xoá lịch nhắc <id>" or "xoá lịch <id>" means `remove_schedule` with that id (PR review reminders can be removed this way too), and "xem lịch nhắc" means `list_schedules`. Reply in the language the user wrote in.

@@ -96,7 +96,7 @@ def test_every_template_left_in_the_config_class_can_be_filled_with_the_values_m
     ReminderMessages.AGE_MINUTES.format(n=5)
     ReminderMessages.AGE_HOURS.format(n=5)
     ReminderMessages.AGE_DAYS.format(n=5)
-    ReminderMessages.WAITING_LINE.format(age="5 phút", flair="")
+    ReminderMessages.WAITING_LINE.format(age="5 min", flair="")
 
 
 def test_the_quip_thresholds_are_in_order_so_every_age_gets_at_most_one_quip():
