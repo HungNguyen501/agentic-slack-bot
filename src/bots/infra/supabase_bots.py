@@ -15,6 +15,8 @@ def _row_to_config(row: Any) -> BotConfig:
         enabled_skills=list(row.get("enabled_skills") or []),
         admin_users=frozenset(row.get("admin_users") or []),
         app_id=str(row["app_id"]) if row.get("app_id") else None,
+        thinking_emoji=str(row["thinking_emoji"]),
+        thinking_enabled=bool(row["thinking_enabled"]),
     )
 
 
@@ -32,3 +34,9 @@ class SupabaseBotRepository:
             if not row:
                 raise BotNotFoundError(f"No active bot found for id={bot_id!r}")
             return _row_to_config(row)
+
+    def set_thinking_animation(self, bot_id: str, emoji: str, enabled: bool) -> None:
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE bots SET thinking_emoji = %s, thinking_enabled = %s WHERE id = %s AND active = TRUE", (emoji, enabled, bot_id))
+            if cur.rowcount == 0:
+                raise BotNotFoundError(f"No active bot found for id={bot_id!r}")

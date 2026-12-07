@@ -13,3 +13,10 @@ class BotRepository(Protocol):
         Raises:
             BotNotFoundError: there is no such active bot.
         """
+
+    def set_thinking_animation(self, bot_id: str, emoji: str, enabled: bool) -> None:
+        """Store the bot's thinking animation.
+
+        Raises:
+            BotNotFoundError: there is no such active bot.
+        """

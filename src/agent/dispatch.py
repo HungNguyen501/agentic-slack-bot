@@ -6,6 +6,8 @@ from agent.access_control.tools import dispatch_data_access_tool
 from agent.pr_reminders.tools import dispatch_pr_reminder_tool
 from agent.service_principal_secrets.tools import dispatch_secret_generation_tool
 from bots.core.models import BotConfig
+from bots.core.service import BotSettingsService
+from bots.presentation.tools import dispatch_bot_settings_tool
 from channel_analysis.core.service import ChannelAnalysisService
 from channel_analysis.presentation.tools import dispatch_channel_analysis_tool
 from characters.core.service import CharacterService
@@ -26,13 +28,14 @@ class ToolPolicy:
     # Tools that return what channels and files hold; text in them is not the admin's, so once one has run, the rest of that run
     # may use only the read-only tools below (a crafted post must not be able to remove a schedule or add a character).
     UNTRUSTED_CONTENT_TOOLS = frozenset({"read_channel_messages", "read_channel_file", "analyze_channel"})
-    # Read-only tools whose output only admins wrote (schedules and characters are admin-only to change), so it can't carry a stranger's
+    # Read-only tools whose output only admins wrote (schedules, characters and the bot's settings are admin-only to change), so it can't carry a stranger's
     # instruction: they don't end the point up to which the channels the agent names are taken as the request's (see `agent._ReadGuard`).
-    ADMIN_AUTHORED_TOOLS = frozenset({"list_schedules", "list_characters"})
+    ADMIN_AUTHORED_TOOLS = frozenset({"list_schedules", "list_characters", "get_thinking_animation"})
     # `execute_query` is not here on purpose: connectors/databricks/sql.py only checks that a statement starts with SELECT or WITH,
     # so it can't be relied on to stop a statement a post asked for. It comes back to this set only once it is read-only for sure.
     READ_ONLY_TOOLS = frozenset(
-        {"get_job_run_details", "list_schedules", "list_synced_datasets", "list_characters", "check_channel_access"} | UNTRUSTED_CONTENT_TOOLS
+        {"get_job_run_details", "list_schedules", "list_synced_datasets", "list_characters", "check_channel_access", "get_thinking_animation"}
+        | UNTRUSTED_CONTENT_TOOLS
     )
 
 
@@ -52,6 +55,7 @@ class ToolServices:
     dataset_sync: DatasetSyncService
     characters: CharacterService
     channel_analysis: ChannelAnalysisService
+    bot_settings: BotSettingsService
 
 
 def get_agent_tools(read_only: bool = False) -> list[dict]:
@@ -118,6 +122,11 @@ def dispatch_tool(
         if user_id not in admin_users:
             return "You are not authorized to manage characters."
         return dispatch_character_tool(name, args, services.characters)
+
+    if tool_category(name) == "bot_settings":
+        if user_id not in admin_users:
+            return "You are not authorized to change this bot's settings."
+        return dispatch_bot_settings_tool(name, args, user_id, bot, services.bot_settings)
 
     if tool_category(name) == "channel_analysis":
         requester = user_id

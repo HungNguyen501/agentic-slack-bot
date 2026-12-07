@@ -67,7 +67,7 @@ class AgentTool:
     name: str
     description: str
     parameters: dict
-    category: Literal["core", "schedule", "data_access", "secrets", "pr_reminder", "dataset_sync", "characters", "channel_analysis"] = "core"
+    category: Literal["core", "schedule", "data_access", "secrets", "pr_reminder", "dataset_sync", "characters", "channel_analysis", "bot_settings"] = "core"
 
     def to_openai_schema(self) -> dict:
         # Responses API tools are flat (no nested "function" key) and default to strict=True,
@@ -627,6 +627,36 @@ class AgentConfigs:
                 "required": ["name"],
             },
             category="characters",
+        ),
+        AgentTool(
+            name="get_thinking_animation",
+            description=(
+                "Show the thinking animation of this bot: the emoji it posts while it works on a request, and whether it is animated. "
+                "Admin-only. Use before changing it, or when an admin asks what it is now."
+            ),
+            parameters={"type": "object", "properties": {}},
+            category="bot_settings",
+        ),
+        AgentTool(
+            name="update_thinking_animation",
+            description=(
+                "Change this bot's thinking animation: the emoji it posts (and, animated, repeats more of it as the wait goes on) while it works "
+                "on a request, and whether it is animated at all. Admin-only. Changes only what is given and applies from the next "
+                "request. Only this bot is changed. Check what the admin wants (an emoji, on or off, or back to the default) and, "
+                "when the emoji is not a clear Slack emoji name, ask instead of guessing."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "emoji": {
+                        "type": "string",
+                        "description": "Name of a Slack emoji, e.g. ':hourglass_flowing_sand:'. Custom emoji work only if the workspace has them.",
+                    },
+                    "enabled": {"type": "boolean", "description": "true animates the emoji, false leaves a single static emoji."},
+                    "reset": {"type": "boolean", "description": "true restores the default emoji and turns the animation on. Don't combine with emoji or enabled."},
+                },
+            },
+            category="bot_settings",
         ),
     )
 

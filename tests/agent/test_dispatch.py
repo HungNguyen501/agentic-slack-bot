@@ -4,6 +4,7 @@ import pytest
 
 from agent import dispatch
 from bots.core.models import BotConfig
+from bots.core.service import BotSettingsService
 from channel_analysis.core.service import ChannelAnalysisService
 from characters.core.service import CharacterService
 from dataset_sync.core.service import DatasetSyncService
@@ -15,6 +16,7 @@ SERVICES = dispatch.ToolServices(
     dataset_sync=create_autospec(DatasetSyncService),
     characters=create_autospec(CharacterService),
     channel_analysis=create_autospec(ChannelAnalysisService),
+    bot_settings=create_autospec(BotSettingsService),
 )
 
 
@@ -103,6 +105,33 @@ def test_every_character_tool_is_a_known_tool_of_the_characters_category():
 
 def test_the_files_are_no_longer_synced_by_a_tool():
     assert dispatch.tool_category("sync_characters") is None
+
+
+BOT_SETTINGS_TOOLS = ["get_thinking_animation", "update_thinking_animation"]
+
+
+@pytest.mark.parametrize("name", BOT_SETTINGS_TOOLS)
+def test_bot_settings_tools_are_admin_only(name):
+    with patch("agent.dispatch.dispatch_bot_settings_tool", autospec=True) as handler:
+        reply = call(name, "UOTHER")
+
+    assert reply == "You are not authorized to change this bot's settings."
+    handler.assert_not_called()
+
+
+@pytest.mark.parametrize("name", BOT_SETTINGS_TOOLS)
+def test_bot_settings_tools_go_to_their_handler_for_admins(name):
+    with patch("agent.dispatch.dispatch_bot_settings_tool", autospec=True, return_value="ok") as handler:
+        reply = call(name, "UADMIN")
+
+    assert reply == "ok"
+    handler.assert_called_once_with(name, {"scope": "channel"}, "UADMIN", BOT, SERVICES.bot_settings)
+
+
+def test_only_reading_the_thinking_animation_is_allowed_after_channel_content_was_read():
+    assert "get_thinking_animation" in dispatch.ToolPolicy.READ_ONLY_TOOLS
+    assert "update_thinking_animation" not in dispatch.ToolPolicy.READ_ONLY_TOOLS
+    assert [dispatch.tool_category(name) for name in BOT_SETTINGS_TOOLS] == ["bot_settings"] * 2
 
 
 CHANNEL_TOOLS = ["check_channel_access", "read_channel_messages", "read_channel_file", "analyze_channel"]

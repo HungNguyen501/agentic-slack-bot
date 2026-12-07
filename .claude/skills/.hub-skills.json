@@ -6,6 +6,8 @@
     "python-docstrings",
     "python-unit-tests",
     "writing-prd-and-rfc"
+    "python-unit-tests",
+    "writing-prd-and-rfc"
   ],
   "revisions": {
     "code-review": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
@@ -13,7 +15,7 @@
     "python-code-style": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
     "python-docstrings": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
     "python-unit-tests": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
-    "writing-prd-and-rfc": "b7ff189ef2b7fea524a06b68bf314634a7ecb9b4"
+    "writing-prd-and-rfc": "057766043568f68faf44d4b2cfcffa5ce01cd176"
   },
-  "hub_revision": "b7ff189ef2b7fea524a06b68bf314634a7ecb9b4"
+  "hub_revision": "057766043568f68faf44d4b2cfcffa5ce01cd176"
 }

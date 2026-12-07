@@ -99,7 +99,7 @@ scheduled: an admin schedules a self-contained question (add_schedule records th
 **Agent loop** (`src/agent/agent.py`):
 1. Router model (gpt-6.1-sol) picks skills from `src/agent/skills/files/*.md`
 2. System prompt = always-loaded skills + routed skills + today's date, then the persona of the thread's character (picked from the characters bound to the routed skills, else to `skill:core`)
-3. OpenAI Responses API tool calls (reasoning on, `AgentConfigs.REASONING_EFFORT`) → execute_query / get_job_run_details / schedule CRUD / check_pr_approvals / schedule_pr_reminder / request_data_access / generate_service_principal_secret / list_synced_datasets / sync_dataset / schedule_dataset_sync / list_characters / add_character / update_character / remove_character / check_channel_access / read_channel_messages / read_channel_file / analyze_channel (tool schemas defined in `AgentConfigs.TOOLS`, `src/common/configs.py`)
+3. OpenAI Responses API tool calls (reasoning on, `AgentConfigs.REASONING_EFFORT`) → execute_query / get_job_run_details / schedule CRUD / check_pr_approvals / schedule_pr_reminder / request_data_access / generate_service_principal_secret / list_synced_datasets / sync_dataset / schedule_dataset_sync / list_characters / add_character / update_character / remove_character / get_thinking_animation / update_thinking_animation / check_channel_access / read_channel_messages / read_channel_file / analyze_channel (tool schemas defined in `AgentConfigs.TOOLS`, `src/common/configs.py`)
 4. Up to 10 iterations; history trimmed to last 20 pairs in Redis. After a channel or file was read in a run, only the read-only tools (`dispatch.ToolPolicy.READ_ONLY_TOOLS`) are offered or run in the rest of it
 
 ## Quick Commands
@@ -156,6 +156,7 @@ Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXT
 
 **Supabase `bots` table** — bot registry (no per-bot env vars):
 - `id`, `bot_token_secret_id uuid`, `signing_secret_secret_id uuid`, `enabled_skills text[]`, `admin_users text[]`, `app_id`, `active`
+- `thinking_emoji` (the Slack emoji of the placeholder the bot posts while it works; default `:pepe-pray:`), `thinking_enabled` (false leaves it a single static emoji instead of the growing animation). An admin changes both by asking the agent (`update_thinking_animation`, V18); a check constraint keeps `thinking_emoji` a shortcode of at most 40 characters
 - The token and signing secret are stored in Supabase Vault; `bots/infra/supabase_bots.py` resolves them by joining `vault.decrypted_secrets`. Admins rotate them with `vault.update_secret()` — no redeploy. The plaintext `bot_token` / `signing_secret` columns from V1 were dropped in V8.
 
 **Supabase `schedules` table** — cron jobs:
@@ -216,8 +217,9 @@ src/
     wiring.py                # Composition root: builds the migrated features' adapters + use cases, and the `ToolServices` the agent loop's tools run on
   # Migrated to the layered layout (layered-architecture.md): <feature>/{core,infra,presentation}/
   bots/
-    core/                    # BotConfig model, BotRepository port, BotNotFoundError, configs.py (BotsConfigs: the registry query)
+    core/                    # BotConfig model (with the thinking animation), BotRepository port, BotNotFoundError / ThinkingAnimationError, configs.py (BotsConfigs: the registry query, the default thinking emoji and its wording), thinking.py (emoji shortcode rule, pure), BotSettingsService (get / update the thinking animation)
     infra/supabase_bots.py   # Bot registry in Supabase; token + signing secret from Vault
+    presentation/tools.py    # get_thinking_animation / update_thinking_animation handlers
   schedules/
     core/                    # Schedule / AddedReminder / AddedDatasetSync models, ScheduleRepository port
     infra/supabase_schedules.py   # Schedule CRUD, atomic PR-reminder / dataset-sync inserts (shared by the scheduler and the agent's tools)

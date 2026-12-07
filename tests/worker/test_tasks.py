@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -281,3 +282,79 @@ def test_a_job_timeout_in_the_agent_is_one_apology_and_not_a_failed_job_that_rq_
         tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> analyze the reports channel")
 
     assert "Sorry, I ran into an error" in slack.update_message.call_args.args[2]
+
+
+# --- the thinking animation of a bot ---------------------------------------------------------------
+
+def test_the_animation_grows_by_one_of_the_bots_emoji_each_tick(monkeypatch):
+    monkeypatch.setattr(tasks.WorkerConfigs, "THINKING_INTERVAL_SECONDS", 0)
+    stop = threading.Event()
+    frames = []
+
+    def record(channel, ts, text, token):
+        frames.append(text)
+        if len(frames) == 3:
+            stop.set()
+
+    with patch("worker.tasks._throttled_animation_update", autospec=True, side_effect=record):
+        tasks._animate_thinking("C1", "1.5", "xoxb-test", stop, ":eyes:")
+
+    assert frames == [":eyes:", ":eyes: :eyes:", ":eyes: :eyes: :eyes:"]
+
+
+def test_a_new_mention_posts_and_animates_the_bots_emoji():
+    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", thinking_emoji=":hourglass:")
+    with (
+        patch("worker.tasks.threading.Thread", autospec=True) as thread,
+        patch("worker.tasks.wiring", autospec=True) as wiring,
+        patch("worker.tasks.slack", autospec=True) as slack,
+        patch("worker.tasks.run_agent", autospec=True, return_value=AgentReply("done")),
+    ):
+        wiring.bot_repository.return_value.get_by_id.return_value = bot
+        slack.get_bot_user_id.return_value = "UBOT"
+        slack.split_message.side_effect = lambda text: [text]
+        slack.post_message.return_value = "placeholder-ts"
+        tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> which tables?")
+
+    assert slack.post_message.call_args_list[0].args[:3] == ("C1", ":hourglass:", "1.0")
+    assert thread.call_args.kwargs["args"][-1] == ":hourglass:"
+    thread.return_value.start.assert_called_once_with()
+    thread.return_value.join.assert_called_once_with()
+
+
+def test_with_the_animation_off_the_placeholder_stays_static_and_is_still_replaced_by_the_answer():
+    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", thinking_emoji=":eyes:", thinking_enabled=False)
+    with (
+        patch("worker.tasks.threading.Thread", autospec=True) as thread,
+        patch("worker.tasks.wiring", autospec=True) as wiring,
+        patch("worker.tasks.slack", autospec=True) as slack,
+        patch("worker.tasks.run_agent", autospec=True, return_value=AgentReply("done")),
+    ):
+        wiring.bot_repository.return_value.get_by_id.return_value = bot
+        slack.get_bot_user_id.return_value = "UBOT"
+        slack.split_message.side_effect = lambda text: [text]
+        slack.post_message.return_value = "placeholder-ts"
+        tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> which tables?")
+
+    thread.assert_not_called()
+    assert slack.post_message.call_args_list[0].args[:3] == ("C1", ":eyes:", "1.0")
+    slack.update_message.assert_called_once_with("C1", "placeholder-ts", "done", token="xoxb-test")
+
+
+def test_a_review_decision_uses_the_same_placeholder():
+    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", thinking_emoji=":eyes:", thinking_enabled=False)
+    with (
+        patch("worker.tasks.threading.Thread", autospec=True) as thread,
+        patch("worker.tasks.wiring", autospec=True) as wiring,
+        patch("worker.tasks.slack", autospec=True) as slack,
+        patch("worker.tasks.review.handle_review_decision", autospec=True, return_value="approved"),
+        patch("worker.tasks.record_thread_messages", autospec=True),
+    ):
+        wiring.bot_repository.return_value.get_by_id.return_value = bot
+        slack.get_bot_user_id.return_value = "UBOT"
+        slack.post_message.return_value = "placeholder-ts"
+        tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> approve 6f1c2a9e-1b7d-4c1e-9a55-3f0c2d7e8a11")
+
+    thread.assert_not_called()
+    assert slack.post_message.call_args_list[0].args[:3] == ("C1", ":eyes:", "1.0")
+    slack.update_message.assert_called_once_with("C1", "placeholder-ts", "approved", token="xoxb-test")
