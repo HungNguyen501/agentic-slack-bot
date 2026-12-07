@@ -51,7 +51,7 @@ class ChannelAnalysisConfigs:
     MEMBER_PAGES_MAX = 10
 
     # --- analyze_channel: a cheaper model turns chunks of messages into records, code counts them. Untuned: measure before fixing
-    # (docs/rfc_channel_analysis.md "Measuring before fixing").
+    # (docs/rfc/RFC-006-channel-analysis.md "Measuring before fixing").
     CHUNK_CHAR_BUDGET = 16_000
     MAX_CHUNKS_PER_CALL = 8
     EXTRACT_PARALLELISM = 4

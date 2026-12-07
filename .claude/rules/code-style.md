@@ -56,6 +56,7 @@ Project-local Claude Code skills in `.claude/skills/` apply to Python work here.
 | `python-docstrings` | Adding or fixing docstrings, only when asked |
 | `python-unit-tests` | Writing or reviewing pytest tests (see Testing below) |
 | `layered-architecture` | Deciding which package/layer new code goes in, or reviewing a diff for layer violations. Project rules: [layered-architecture.md](layered-architecture.md) (folder names and the `common/` module differ from the skill's defaults) |
+| `writing-prd-and-rfc` | Before starting a new feature, tool, flow or table: the PRD, then the RFC that satisfies it, and reviewing either. Project rules: [planning-docs.md](planning-docs.md) (file names, numbering, repo checklist) |
 | `code-review` | `/code-review` on your diff before opening a PR; CI also runs a remote review (`.github/workflows/code-review.yaml`) that fails on medium+ severity |
 
 These are managed by the skills hub (`.claude/skills/.hub-skills.json`) — don't hand-edit them; changes are overwritten on the next sync. They are unrelated to the agent skills in `src/agent/skills/files/`.

@@ -292,6 +292,7 @@ src/
     redis_client.py          # Shared Redis client
   databricks/metric_views/   # SQL views for semantic layer
   migrations/                # DB schema SQL (Flyway, applied via `make db-migrate`)
+docs/                        # prd/ and rfc/ design documents, indexed in docs/README.md (rules: .claude/rules/planning-docs.md)
 .claude/
   rules/                     # Project rules (see below)
   commands/                  # /add-skill, /new-bot
@@ -307,12 +308,13 @@ Detailed guidelines in `.claude/rules/`:
 - [code-style.md](.claude/rules/code-style.md) — Python style, linting, dependencies
 - [skills.md](.claude/rules/skills.md) — agent skill file authoring (`src/agent/skills/files/`)
 - [database.md](.claude/rules/database.md) — Supabase access: row dataclasses, where DB modules live, queries, migrations, tests
+- [planning-docs.md](.claude/rules/planning-docs.md) — **before building**: a PRD first, then an RFC that satisfies it, for every new feature, tool, flow or table. Where they live (`docs/prd/`, `docs/rfc/`), numbering, lifecycle, and what an RFC for this repo must cover. The index of existing documents is [docs/README.md](docs/README.md)
 
 ## Development Skills
 
 Two unrelated things are called "skills" here:
 - **Agent skills** — `src/agent/skills/files/*.md`, loaded into the Slack bot's system prompt at runtime.
-- **Claude Code skills** — `.claude/skills/`, used by you while developing. Invoke `python-code-style` / `python-unit-tests` / `python-docstrings` when writing Python, invoke `layered-architecture` (with [layered-architecture.md](.claude/rules/layered-architecture.md), which takes precedence) before deciding where new code or a new module goes, and run `/code-review` on your changes before opening a PR. Details and precedence over the skills' defaults: [code-style.md](.claude/rules/code-style.md).
+- **Claude Code skills** — `.claude/skills/`, used by you while developing. Invoke `python-code-style` / `python-unit-tests` / `python-docstrings` when writing Python, invoke `layered-architecture` (with [layered-architecture.md](.claude/rules/layered-architecture.md), which takes precedence) before deciding where new code or a new module goes, invoke `writing-prd-and-rfc` (with [planning-docs.md](.claude/rules/planning-docs.md), which takes precedence) before starting a new feature, tool, flow or table, to write the PRD and then the RFC, and run `/code-review` on your changes before opening a PR. Details and precedence over the skills' defaults: [code-style.md](.claude/rules/code-style.md).
 
 ## Custom Commands
 

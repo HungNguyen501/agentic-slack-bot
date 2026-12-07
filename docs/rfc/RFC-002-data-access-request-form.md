@@ -1,0 +1,575 @@
+# RFC-002: Slack-native data access requests, reviewed by reply, provisioned by pull request, with synced form options
+
+*Slack-native workflow for requesting, approving, and provisioning row-filter access to Databricks Unity Catalog data*
+
+| | |
+|---|---|
+| Status | Implemented |
+| Authors | hung@100xteam.ai |
+| Reviewers | n/a, implemented before the review process; reviewers are not recorded |
+| Created | 2026-09-12 |
+| Review deadline | n/a (implemented) |
+| Serves | [PRD-002](../prd/PRD-002-data-access-request-form.md) FR-1 to FR-21 and NFR-1 to NFR-8, NFR-10, NFR-11 (NFR-9 and NFR-12 carry no target, see section 6) |
+| Depends on | RFC-001 ([RFC-001-scheduled-reports.md](RFC-001-scheduled-reports.md)), only for scheduled dataset sync: it reuses the `schedules` table and the scheduler. The request, review and manual sync parts depend on nothing |
+| Supersedes | none |
+| Size | Large (26 acceptance criteria; see Implementation notes about splitting the synced-datasets part) |
+
+## 1. Summary
+
+Users asking for row-filter access to Databricks data used to go through a manual process outside Slack. This RFC describes the design that lets a user request it in a Slack thread through a form, lets a designated reviewer approve or reject it by reply, and turns an approval into a Databricks identity plus a governance pull request that a human merges. The form's dropdown data (locations, companies, tags) comes from reference data copied from Databricks into the bot's own database ("synced datasets"). The main trade-off is that the always-on receiver, which is otherwise only a signature check and an enqueue, takes two narrow exceptions (opening the form, validating it) because Slack's timing demands it, and a cached snapshot of the dropdown data makes a form at most one button-lifetime old.
+
+## 2. Context
+
+Status when this document was written: the feature is adopted and in production for one bot and one request category. Slack channel of the original discussion: `#data-access-requests`. The design is the current implementation: the request form, the split between the always-on webhook layer and the background worker that handles it, the records that back it, and the review and approval flow that turns an approved request into a pull request. The product need is in [PRD-002](../prd/PRD-002-data-access-request-form.md).
+
+What the original document claimed as the business impact (kept as it was written; none of it is a measured figure, see PRD-002 section 9):
+
+- Removes the manual, ticket-driven process for requesting row-level data access, cutting turnaround time from days to minutes.
+- Keeps access grants auditable: every request and its resolution is a durable, timestamped record, and every approval produces a traceable pull request against the governance configuration.
+- Reviewer authorization is scoped per request category (per Slack channel), so different data domains can have different reviewers without any code change, configured entirely as data.
+
+Constraints:
+
+- Slack gives a button click about three seconds to open a form (`views.open`) and requires field errors to come on the `view_submission` response itself.
+- The receiver may not read Supabase or call Databricks (architecture.md "Service Boundaries").
+- Slack rejects a whole modal if any select-menu limit is exceeded.
+- The location, company and tag choices were lists in the code, so every change meant a deploy.
+
+## 3. Goals and non-goals
+
+### Goals
+
+- Let any user request access to a defined category of data (today, row-filter access to a table) from within a Slack thread (FR-1, FR-4, FR-6, FR-7).
+- Ensure only designated reviewers can approve or reject a request, and only for categories authorized in the channel where it was requested (FR-8 to FR-11, NFR-2).
+- Provision the underlying Databricks identity (a service principal or a user) and the corresponding governance pull request automatically on approval, with no manual configuration editing (FR-12 to FR-14).
+- Keep the always-on webhook layer free of business logic, with only two narrowly scoped, documented exceptions needed to satisfy Slack's own timing constraints (NFR-1).
+- Keep the form's dropdown data current without a deploy, and never show a half-written or unusable list (FR-2, FR-3, FR-17 to FR-21).
+
+Design requirements the original document stated (each is carried by the acceptance criteria in section 8):
+
+- Must not require the requester to be an admin or otherwise whitelisted: any user in an authorized channel can start a request.
+- Form field validation (email format, one email per line) must happen synchronously, so Slack can show inline form errors before the form closes.
+- Channel-to-category authorization must be re-checked at later stages, since that mapping can change between steps. In the code the stages are the request, the submission and the approval; the button click does not check it (see Implementation notes).
+- A submission requesting multiple people must produce one independent request per person, so each can be reviewed and approved on its own.
+- Approval must be safe to retry: re-approving an already-approved request must never duplicate the resulting pull request or its contents.
+- The reviewer identity check must use the reviewer list captured for that specific request category, not the bot's general admin list; these are deliberately separate concepts.
+- Requests must expire (24 hours) and an unopened form button must expire independently (1 hour), and both must be enforced without relying on the user not clicking late.
+
+### Non-goals
+
+- Request types other than row-filter access, and plain-user requests from the form (the form offers only service principals; see Risks and open questions).
+- Merging the pull request. The bot's approval only opens it.
+- A background sweep that closes or announces requests past their 24-hour expiry.
+- Revoking access.
+- A synced-datasets feature for other consumers' products: the module is generic, but this RFC only specifies the two datasets the form reads.
+- Moving the form's fixed lists (filter column, scope column, principal type, groups) into synced data.
+
+## 4. Proposal
+
+### 4.1 Overview
+
+The request starts as an agent tool call and ends as a pull request. A tool checks eligibility and posts a button; the receiver opens the form straight from the click and validates the submission synchronously; the worker records one pending request per person; a reviewer's `approve` / `reject` reply is handled by plain code before the agent loop runs; approval resolves the identity in Databricks and opens one pull request per ticket on the governance repository. The form's dropdown options are built by the worker from synced datasets and snapshotted into Redis when the button is posted, so the receiver never touches the database.
+
+#### High-Level Flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Slack
+    participant Webhook as webhook layer
+    participant Worker as background worker
+    participant Database
+    participant Databricks
+    participant GitHub
+
+    User->>Slack: asks the bot for access to something
+    Slack->>Webhook: forwards the message
+    Webhook->>Worker: hands off for processing
+    Worker->>Database: checks whether this request type is allowed in this channel
+    Worker->>Slack: posts a message with an "Open form" button
+
+    User->>Slack: clicks "Open form"
+    Slack->>Webhook: button click
+    Note over Webhook: checks the button hasn't expired,<br/>then opens the form directly<br/>(must respond within seconds, can't queue)
+    Webhook->>Slack: opens the form
+
+    User->>Slack: fills form, submits
+    Slack->>Webhook: form submission
+    Note over Webhook: validates the fields synchronously<br/>so Slack can show inline errors
+    Webhook->>Worker: hands off the validated submission
+    Webhook->>Slack: closes the form
+
+    Worker->>Database: re-checks channel authorization
+    Worker->>Databricks: looks up the requested identities
+    loop for each requested person
+        Worker->>Database: records a new pending request
+    end
+    Worker->>Slack: posts a summary with approve/reject instructions
+
+    User->>Slack: replies "approve" (or "reject") referencing the request
+    Slack->>Webhook: forwards the reply
+    Webhook->>Worker: hands off for processing
+    Note over Worker: handled as plain, deterministic logic,<br/>not routed through the bot's reasoning
+    Worker->>Database: looks up the request, checks reviewer/status/expiry
+    Worker->>Databricks: provisions or verifies the identity
+    Worker->>GitHub: opens (or reuses) the governance pull request
+    Worker->>Database: marks the request approved, with the PR link
+    Worker->>Slack: posts a confirmation with the PR link
+```
+
+### 4.2 Components and data flow
+
+#### Entry Point 1: Requesting Access
+
+- A user asks the bot for access in a Slack thread; the bot recognizes this as a data-access request (the `request_data_access` tool, category `data_access`, open to any user and gated by channel).
+- The bot checks whether the requested category is authorized for the channel it was asked in. If not, it declines politely with no side effects.
+- If authorized, it reads the synced form-option datasets, stores a snapshot of the resulting dropdown options in Redis (kept as long as the button lives), and posts a message with a button. The button carries just enough context (which category, which channel/thread, who asked, who the eligible reviewers are, an expiry, and the token of the options snapshot) to open the right form later. Nothing is recorded as a request yet.
+- If a dataset the form needs has never been synced (or can't make a valid form), the bot declines without posting a button and says an admin must sync the data first.
+
+#### Entry Point 2: Opening the Form
+
+- Handled directly by the always-on webhook layer: one of two narrowly scoped exceptions to "the webhook layer contains no business logic," because Slack requires the form to open within a few seconds of the button click, a latency guarantee an asynchronous background queue can't reliably provide.
+- The webhook layer checks the button's expiry, attributes the request to whoever actually clicked it (not necessarily who it was originally posted for), loads the options snapshot from Redis, and builds the form. It reads no database: the worker already did that when it posted the button. A button with no snapshot (posted before this change, or whose snapshot expired) is treated as expired, and an expired button enqueues `worker.tasks.notify_access_request_button_expired`, which tells the thread "This request button has expired. Please ask again to get a new one." The lookup has a one-second overall deadline, far inside Slack's three seconds; if Redis is slow or unreachable the click is acknowledged and logged, nothing is queued (the queue lives in the same Redis), and the user can simply click again.
+
+#### Submission Validation
+
+- Form submission is also handled synchronously by the webhook layer, the second documented exception, because Slack requires field-level errors to come back on the submission response itself, before the form closes; a delayed reply from the background worker would arrive after the form is already gone.
+- Validation itself is simple and self-contained: it parses and deduplicates the submitted emails (case-insensitively), rejects comma-separated entries (one per line is required), and checks each against a standard email format. Any problems are returned as inline, per-field errors. Select fields are required by Slack's own input blocks; a submitted value is not checked against the synced data.
+- On success, the webhook layer enqueues `worker.tasks.process_data_access_submission` (job timeout 120 s, no RQ retry) and closes the form.
+
+#### Worker Processing
+
+Once handed off, the background worker:
+
+1. Re-checks channel authorization: the category may have changed since the button was first posted.
+2. Performs one batched identity lookup in Databricks for all requested emails together (rather than one lookup per person), to stay well within its processing time budget.
+3. Creates one independent request record per requested person, each carrying the shared form details plus its own resolved identity. For a service principal request whose principal does not exist yet, the record carries a placeholder and the principal is created on approval.
+4. Posts a single Slack message (split into chunks if long) summarizing everything that was created, including approve/reject instructions addressed to that category's reviewers.
+
+#### Review & Approval
+
+Approval and rejection are handled as plain, deterministic logic, evaluated before the bot's normal reasoning even runs (in `reply_to_mention`, on the first word `approve` / `reject`), so that "approve" or "reject" is exact, testable, predictable behavior rather than something inferred by the bot:
+
+- The request is looked up scoped to the specific thread it was submitted in: a reply in one thread can never act on a different thread's request.
+- It's refused if the request is already resolved, past its 24-hour expiry, or if the person replying isn't on that request's reviewer list (the list the category had when the button was posted, carried to the request; distinct from the bot's general admin list). A reply naming no id, or more than one id, is answered with a prompt and changes nothing.
+- On approval, channel authorization is re-validated one more time, then:
+  - For a service-principal request: the identity is created if it doesn't already exist, and added to the requested groups (a group name that does not exist in the workspace is skipped with a warning).
+  - For a user request: the person is re-verified to still exist; approval is refused if not.
+  - The new governance rule (and, for service principals, a refreshed audit snapshot of all service principals) is generated.
+  - A pull request is opened (branch `govern/<ticket id>`, sanitized for git), or reused and its title and body refreshed, if one is already open for the same underlying ticket, against the data platform's governance repository. The body covers every request already approved on that ticket (across bots and threads).
+  - The request is marked approved, with the resulting PR link and resolved identity recorded.
+  - The reply tells the reviewer that merging the PR applies the change (the repository's own CI/CD deploys it) and that the bot does not merge.
+- On rejection, the request's status is simply updated.
+
+The review reply is posted as a "working on it" placeholder that is then replaced by the result, because the approval does real I/O.
+
+#### Where it lives in the repo
+
+- **Layer placement.** The data access flow is legacy-layout code and stays so: `agent/access_control/` (tool, categories, requests, submission, review, principals, service principals), `agent/forms/` (pure modal view, option building, validation), `agent/pr/` (pure rule and PR text, plus the repository workflow on `connectors/github.py`). The dataset sync is in the layered layout: `dataset_sync/core` (`DatasetSyncService`, ports `DatasetReader`, `DatasetRepository`, `DatasetFetcher`, `FailureNotifier`, `DatasetSyncConfigs`, errors, models), `dataset_sync/infra` (`SupabaseDatasetRepository`, `DatabricksDatasetFetcher`, `SlackFailureNotifier`), `dataset_sync/presentation/tools.py`. The scheduled kind uses `schedules/` (`add_dataset_sync`, `get_dataset_sync_schedules`). `worker/wiring.py` builds `dataset_sync_service()` and hands it to the tools in `ToolServices`. `agent/access_control/tools.py` still builds a `SupabaseDatasetRepository` itself, with a comment saying so, until the feature is migrated.
+- **Service boundaries.** Receiver: signature check, the two interactivity exceptions above (a Redis read and a pure function, no Supabase), and enqueue. Worker: everything else (eligibility, snapshot, submission, review, sync). Scheduler: evaluates the `dataset_sync` schedule rows and enqueues `worker.tasks.process_dataset_sync` (job timeout 300 s, no RQ retry: the next tick is the retry).
+- **Stable contracts.** RQ job paths: `worker.tasks.reply_to_mention`, `notify_access_request_button_expired`, `process_data_access_submission`, `process_dataset_sync`. The Redis key `access_form_options:{token}` and the button `value` shape (`request_type`, `channel`, `thread_ts`, `requester_id`, `reviewers`, `options_token`, `created_at`, `expires_at`), which are a contract between worker and receiver. The modal `callback_id` `access_request_form` and the button `action_id` `open_access_request_form`. Migrations V2, V3, V4, V10, V11.
+- **Agent surface.** `request_data_access` (category `data_access`; any user; channel-gated; not in `ToolPolicy.READ_ONLY_TOOLS`, so it is not offered after a channel or file was read in a run). `list_synced_datasets` (read-only, in `READ_ONLY_TOOLS`), `sync_dataset` and `schedule_dataset_sync` (category `dataset_sync`, bot admins only, not scoped to the calling bot). Agent skills `11_data_access_requests.md` and `14_dataset_sync.md`.
+- **Configs and env vars.** `AccessControlConfigs` (form limits, repo paths, PR template, patterns, wording), `DatasetSyncConfigs` (row cap, minimum interval, shrink guard), `ReceiverConfigs` (the 1 s lookup deadline), `AgentConfigs.ACCESS_REQUEST_BUTTON_TTL_SECONDS`. Env: `GIT_REPO_PAT_DATA_PLATFORM` (or the GitHub App variables), `DATABRICKS_HOST`, `DATABRICKS_WAREHOUSE_ID`, `DATABRICKS_ACCESS_TOKEN`; no variable was added by this feature.
+
+#### External Systems Touched
+
+- **Slack**: posting messages, opening the form, and updating/removing messages as the flow progresses.
+- **Databricks SQL warehouse**: the dataset sync's read-only queries (locations and row-filter tags).
+- **Databricks identity directory**: batched lookup of users/service principals by email, service-principal creation, and group membership updates.
+- **GitHub**: idempotent branch and pull-request creation against the data platform's governance repository, appending the new rule and regenerating the audit snapshot.
+
+### 4.3 Interfaces and data model
+
+#### Form Fields
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| Ticket ID | free text | Used in the resulting PR title and the branch name |
+| User email(s) | free text (multiline) | One per line, no commas |
+| Filter column | dropdown | Fixed: location, location market |
+| Allowed value | dropdown | "ALL", a location (grouped by company) or a market code. **Synced data** |
+| Scope column | dropdown | Fixed: company key |
+| Scope value | dropdown | One of the company keys. **Synced data** |
+| Principal type | dropdown | Currently only "Service principals" (the stored value; the user path exists in the submission and approval code but is not offered) |
+| Groups | multi-select | Fixed: `gpt-schwazze-users`, `gpt-users`; `gpt-users` is pre-selected |
+| Tags | multi-select | Governance tags. **Synced data** |
+
+Fields marked **synced data** are not hard-coded: their options come from datasets copied from Databricks into the bot's database (see [Form Option Data](#form-option-data-synced-datasets)). Changing a location or tag needs no code change or deploy.
+
+#### Form Option Data (synced datasets)
+
+The location, company and tag dropdowns used to be lists in the code, so every change meant a deploy. They now come from **synced datasets**: reference data copied from Databricks into Supabase on a schedule or on demand. We keep it in our own database so the bot never queries Databricks while someone is opening a form.
+
+The sync is a generic module, not form-specific; any feature that needs slowly-changing reference data can register a dataset and read it.
+
+| Dataset | Source query | Feeds |
+| --- | --- | --- |
+| `store_locations` | `company_key, company, location_market, location, id as location_id` from `vireox.ai_semantic.unified_dim_store_locations` | Allowed value (locations grouped by `company`, plus the distinct `location_market` codes) and scope value (distinct `company_key`) |
+| `row_filter_tags` | the distinct 4th entry of `target_columns` in `system.information_schema.row_filters`, as `tag_name` | Tags |
+
+##### How a sync works
+
+- **Full replace.** A sync re-runs the dataset's query and replaces the stored copy as a whole in one statement; there is no diffing or merging, so readers never see a half-written dataset.
+- **Registry in Supabase.** The `synced_datasets` table holds one row per dataset: its name, description, the SQL, an enabled flag, the latest rows, and the outcome of the last attempt (`last_synced_at`, `last_status`, `last_error`, `row_count`). Adding a dataset is an INSERT, with no deploy. The SQL runs with the bot's Databricks token through a read-only guard (SELECT/WITH only, 50 s timeout), so write access to this table should be limited to the people who may already query Databricks through the bot.
+- **One sync at a time.** The whole sequence (read the dataset's entry, run the query, check the result, replace the copy) runs under a per-dataset database lock. A manual and a scheduled sync can't overwrite each other, and the shrink check never compares against a stale row count. A second sync is refused rather than queued (a scheduled tick that finds one running does nothing).
+- **Safe on failure.** A failed or timed-out query, or an empty result, never replaces the stored copy; the previous data stays in use and the error is recorded on the dataset. A result that would shrink a dataset of 10 or more rows below half its size is also refused unless an admin forces it (a query that suddenly sees few rows usually means lost privileges, not removed data). An empty result can never be forced.
+- **Scheduled.** A recurring sync is a row in the existing `schedules` table with `kind = 'dataset_sync'` and `config = {"dataset": ...}`, picked up by the scheduler like any other schedule and run by the worker as `process_dataset_sync`. At most one active recurring sync exists per dataset (across bots; a bot can only remove its own, so changing another bot's has to be done through that bot), and the minimum interval is 60 minutes. Successful runs are silent; a failed run is posted in the schedule's channel.
+- **On demand.** Admins (the bot's `admin_users`) can ask the agent to list datasets and their sync state, sync one now, or schedule a recurring sync. The agent is instructed to ask which dataset (showing the list) and what cadence and failure channel when the request is unclear, and to relay a refusal rather than retry it.
+
+##### Runbook: syncing the form's two datasets
+
+Both datasets are registered by migration V11 and start empty ("never synced"); the form refuses to open until both have synced once. The exact queries registered are:
+
+```sql
+-- store_locations
+select company_key, company, location_market, location, id as location_id
+from vireox.ai_semantic.unified_dim_store_locations
+
+-- row_filter_tags
+select explode(collect_set(regexp_replace(try_element_at(split(target_columns, ','), 4), "[ '\" ]", ""))) as tag_name
+from system.information_schema.row_filters a
+```
+
+The form reads the columns `company_key`, `company`, `location_market` and `location` from the first and `tag_name` from the second, so a changed query must keep those names.
+
+**Before the first run**
+
+1. Apply the migrations (`make db-migrate`; `make db-migrate-info` should show V10 and V11 as `Success`).
+2. Run the services on the new image (`make compose-up` locally rebuilds; elsewhere roll out the new image tag).
+3. Your Slack user ID is in the bot's `admin_users` (`select id, admin_users from bots;`). Skip this if you use the command-line route below.
+4. The Databricks token (`DATABRICKS_ACCESS_TOKEN`) can read the locations table and see every row filter. Unity Catalog only shows `information_schema.row_filters` entries the querying identity has privileges on, so a token without access gives a short or empty tags list.
+
+**Run the sync, from Slack** (as an admin, in any channel the bot is in)
+
+1. `@bot what datasets can be synced?` lists both datasets with their state.
+2. `@bot sync store_locations`, then `@bot sync row_filter_tags`. Each reply gives the new row count.
+3. To keep them fresh, schedule each one, for example:
+   - `@bot schedule a daily sync of store_locations at 02:00 UTC, report failures in this channel`
+   - `@bot schedule a daily sync of row_filter_tags at 02:15 UTC`
+
+   Cron is UTC, the minimum interval is 60 minutes, the scheduler picks a run up within about 3 minutes of its time (`SCHEDULER_INTERVAL`, default 180 s), and successful runs post nothing. To stop one, say `@bot remove schedule <id>`; `@bot list schedules` shows the ids.
+
+**Run the sync, from the command line** (no Slack or admin rights needed; same lock and safeguards)
+
+```bash
+docker compose exec worker python -c "from worker.wiring import dataset_sync_service; print(dataset_sync_service().sync_dataset('store_locations'))"
+docker compose exec worker python -c "from worker.wiring import dataset_sync_service; print(dataset_sync_service().sync_dataset('row_filter_tags'))"
+```
+
+A `SyncResult(dataset=..., row_count=..., previous_row_count=...)` line means it worked; a failure prints the reason as a `DatasetSyncError`. Add `force=True` to `sync_dataset(...)` only to override the "much smaller than the stored copy" refusal.
+
+**Check the result**
+
+```sql
+select dataset, row_count, last_status, last_error, last_synced_at from synced_datasets;
+```
+
+Expect `last_status = 'ok'`, a non-zero `row_count` for both, and a recent `last_synced_at`. Then ask the bot for data access in an allowed channel and click "Open Form": the allowed value, scope value and tags dropdowns show the synced data. Compare the counts and values with the lists that used to be in the code.
+
+**If it fails**
+
+| What you see | Meaning and fix |
+| --- | --- |
+| The form says a dataset "has not been synced yet" | Run the sync for that dataset. |
+| `Databricks query failed: ... PERMISSION_DENIED` or `TABLE_OR_VIEW_NOT_FOUND` | The token can't read the table. Grant access, or check the table name. |
+| `The query returned no rows` | For tags, the token probably can't see any row filters (see step 4). The previous copy is kept; an empty result can never be forced. |
+| `returned N rows but the stored copy has M` | The result is under half the stored size, which usually means lost privileges. Fix that first; sync with `force` only if the drop is real. |
+| `Query was cancelled (exceeded 50s timeout)` | Usually a cold warehouse; run it again. |
+| `already running` | Another sync of the same dataset holds the lock; wait a minute. |
+| `duplicate column name(s)` | Give each selected column a unique alias in the query. |
+| The form says a dataset "is missing column(s)", or a value is "too long", or a dropdown has too many options | The data can't make a valid form under Slack's limits (see below); fix the source data or the query. |
+
+**Changing a query or adding a dataset** needs no deploy:
+
+```sql
+update synced_datasets set source_sql = $sql$ select ... $sql$ where dataset = 'store_locations';
+
+insert into synced_datasets (dataset, description, source_sql)
+values ('my_dataset', 'What it is for', $sql$ select ... $sql$);
+```
+
+Then sync it. A query must be a `SELECT` or `WITH` and return at most 50,000 rows. The change applies to the next sync; the stored copy is not touched until then.
+
+##### Why a Redis snapshot instead of reading Supabase at click time
+
+Slack gives the receiver about three seconds from a button click to open the form, and the receiver is deliberately free of database access. So the worker, which is allowed to read Supabase, builds the dropdown options when it posts the button and stores them in Redis for the button's lifetime; the receiver only does a Redis read. The trade-off is that a form shows the data as of the moment the button was posted (at most an hour old).
+
+##### Slack limits handled by the form builder
+
+Slack rejects the whole modal if any limit is broken, so the data is checked when the worker builds the options, before anything is cached or a button is posted; a violation makes the bot decline with a message naming what to fix in the source data.
+
+- A select menu allows 100 options (company keys and tags are checked); an option group allows 100 options and a modal 100 option groups. A company with more than 100 locations is split into numbered groups ("Name (1/2)"), and the group count is checked after splitting, with the fixed "Wildcard" and "Market codes" groups included. Groups are kept as an ordered list, so groups with equal labels can't overwrite each other.
+- Option text is limited to 75 characters and is shortened for display. An option's value is limited to 150 characters and is never shortened, because it identifies the access requested; a longer value is refused.
+- Company keys and market codes can't be blank throughout, or the dropdown would be empty.
+
+##### Known caveat
+
+`system.information_schema` only shows row filters the querying identity has privileges on. The tags dataset is therefore only complete if the bot's Databricks token can see every row filter; the shrink guard is a backstop for a sudden drop, not for a token that was never able to see them all.
+
+#### Database Schema
+
+```mermaid
+erDiagram
+    bots ||--o{ access_request_categories : "owns"
+    bots ||--o{ access_requests : "owns"
+    synced_datasets ||..o{ access_requests : "feeds the form's options — no stored link"
+    access_request_categories }o..o{ access_requests : "matched at request time by bot + type — no stored link"
+
+    access_request_categories {
+        uuid id PK
+        text bot_id FK
+        text request_type "unique per bot"
+        text_array channel_ids
+        text_array reviewers
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    synced_datasets {
+        text dataset PK
+        text description
+        text source_sql
+        bool enabled
+        text_array column_names
+        jsonb synced_rows
+        int row_count
+        timestamp last_synced_at
+        text last_status "ok, error"
+        text last_error
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    access_requests {
+        uuid id PK
+        text bot_id FK
+        text request_type
+        text channel
+        text thread_ts
+        text requester_id
+        text_array reviewers "snapshot taken when the button was posted"
+        enum status "pending, approved, rejected"
+        text ticket_id
+        text user_email
+        text principal_type
+        text display_name
+        text principal
+        text filter_column
+        text allowed_value
+        text scope_column
+        text scope_value
+        text_array groups
+        text_array tags
+        text service_principal_id
+        text pr_url
+        timestamp expires_at
+        timestamp created_at
+        timestamp updated_at
+    }
+```
+
+**Request categories**: maps a bot and request type to the Slack channels it may be requested from and the reviewers who may approve it:
+
+| Field | Description |
+| --- | --- |
+| id | Unique identifier |
+| bot_id | Owning bot |
+| request_type | e.g. row-filter access; unique per bot |
+| channel_ids | Slack channels authorized to request this category |
+| reviewers | Slack users allowed to approve/reject |
+| created_at / updated_at | Standard record timestamps |
+
+**Access requests**: one row per requested person, the durable record of the request's full lifecycle:
+
+| Field | Description |
+| --- | --- |
+| id | Unique identifier |
+| bot_id | Owning bot |
+| request_type | Matches a request category |
+| channel / thread_ts | Where the request originated and is being discussed |
+| requester_id | Who clicked the button |
+| reviewers | Snapshot of the category's reviewers when the button was posted |
+| status | pending / approved / rejected |
+| ticket_id | Free-text ticket reference |
+| user_email | The requested person's email |
+| principal_type | Service principal (only option today) |
+| display_name / principal | Resolved identity details, filled in on approval |
+| filter_column / allowed_value | Row-filter definition |
+| scope_column / scope_value | Scope (e.g. business unit) the filter applies within |
+| groups / tags | Requested group memberships and governance tags |
+| service_principal_id | Set on approval |
+| pr_url | Set on approval |
+| expires_at | 24 hours after creation |
+| created_at / updated_at | Standard record timestamps |
+
+**Synced datasets**: reference data copied from Databricks (see [Form Option Data](#form-option-data-synced-datasets)); workspace-wide, not per bot. Recurring syncs are rows of the `schedules` table (`kind = 'dataset_sync'`), not a column here.
+
+| Field | Description |
+| --- | --- |
+| dataset | Name, the primary key (e.g. `store_locations`) |
+| description | What it is and what uses it |
+| source_sql | The read-only Databricks query that produces it |
+| enabled | A disabled dataset can't be synced |
+| column_names / synced_rows | Columns and rows of the last successful sync (values are strings) |
+| row_count | Rows in the last successful sync |
+| last_synced_at / last_status / last_error | Outcome of the latest attempt; a failure keeps the previous rows and `last_synced_at` |
+
+There is no stored link from a request to its category: they are matched by bot and request type and re-read at the request, at the submission and at the approval, so a change to a category's channels (for example revoking a channel) takes effect on requests already in flight at their next step. The category's reviewers are different: they are captured into the button when it is posted and copied onto the request, and the review step checks the request's own copy, so a reviewer removed from the category afterwards can still decide requests already in flight (see Implementation notes).
+
+### 4.4 Failure behaviour
+
+What happens when a step or a dependency fails, as the code does it today. "Silent" means the user gets no message.
+
+| Failure | What happens | What the user sees | Recovery |
+|---|---|---|---|
+| Category lookup fails at the request (Supabase down) | The tool returns an error string that includes the exception text | The bot relays an error; no button | Ask again |
+| Request made in a channel without the category | Nothing stored | Polite refusal | Ask in an enabled channel |
+| Dataset never synced, or data cannot make a valid form | Nothing cached, no button | The bot says what to fix and that an admin must sync | An admin syncs or fixes the data |
+| Redis write fails when stashing options, or Slack fails when posting the button | Error returned from the tool; a snapshot already written stays until its 1 h TTL | An error message; no button | Ask again |
+| Redis slow (over 1 s) or down at a click | Click acknowledged and logged; nothing queued | No form | Click again after recovery |
+| Click on an expired button, or one with no readable snapshot | An expiry notice job is enqueued | "This request button has expired" in the thread | Ask again for a new button |
+| `views.open` fails at a click | Not handled in the handler: the exception propagates as an HTTP error | Slack's own error on the click | Click again |
+| Invalid emails on submit | Slack gets `response_action: errors` and the modal stays open | Per-field error | Fix and resubmit |
+| Redis down when a valid submission is enqueued | The exception propagates as an HTTP error; nothing recorded | Slack reports an error on the form (Slack's behaviour, not tested here) | Resubmit |
+| Worker fails while processing a submission (category lookup, Databricks lookup, Supabase insert, Slack post) or runs past 120 s | The job fails and is not retried (no `retry` on this enqueue). Requests inserted before the failure remain pending, and the summary may never be posted | Silent: the form is already closed | Resubmit; this can leave orphan pending requests that expire (see Risks) |
+| Category revoked between request and submission | No rows are written | "no longer available" message | Contact the data team |
+| Review reply: wrong user, already decided, expired, other thread's id, no id, many ids | Nothing changes | A message naming the reason | As the message says |
+| Approval fails after the principal was created (Databricks, GitHub, Supabase failure) | Exception is caught in `reply_to_mention`; the request stays pending; the created principal remains | "Sorry, something went wrong while processing that review decision." | The reviewer approves again: the principal is found, the branch and pull request are reused, the rule is not appended twice |
+| Approval succeeds but the confirmation post fails | The request is already approved; the job fails and RQ retries it (up to 3 times, from the mention enqueue) | A retry answers "already approved and can't be changed", without the PR link | Read the link from the request or GitHub |
+| Two reviewers decide at once | No compare-and-set on the status; the pull request work is idempotent, a reject racing an approve can leave either status | Both may get a success message | See Risks |
+| Sync query fails, times out (50 s), is empty, too large (over 50,000 rows), or shrinks sharply | The stored copy is kept; the error is recorded on the dataset | An admin sees the reason in the reply (manual) or in the failure channel (scheduled) | Fix the query or privileges; force only a real shrink |
+| Supabase fails while saving a scheduled sync | Reported in the schedule's channel, then re-raised so the job shows as failed | The failure post | The next tick retries |
+| Another sync of the dataset is running | The second is refused (manual) or silent (scheduled) | "already running; try again in a minute" | Wait |
+
+## 5. Alternatives considered
+
+The original document recorded design discussions, not a rejected-options table. The rows marked "recorded" come from the document's own rationale or the code's comments; the rows marked "not recorded at the time" are realistic options that nobody is recorded as having weighed, listed only so a reviewer sees what the choice was against.
+
+| Option | Summary | Pros | Cons | Why not chosen |
+|---|---|---|---|---|
+| A: receiver opens the form itself and validates in the click and submit handlers, with the dropdown data in a Redis snapshot | The design above | Meets Slack's 3 s window and inline-error rule; no Supabase read in the receiver | Two exceptions to the receiver's two-job rule; form data up to one button-lifetime old | Chosen (recorded): the queue cannot guarantee the latency, a late worker reply arrives after the form closes |
+| B: send the click and the submission through the job queue like a mention | Receiver only enqueues | Keeps the receiver rule intact | The form cannot open reliably within about 3 s; field errors would arrive after the form closed | Rejected (recorded): same two reasons as A |
+| C: receiver reads Supabase at click time instead of a Redis snapshot | Fresh data on every click | Always the latest data | Breaks "the receiver never touches Supabase"; database latency inside the 3 s window | Rejected (recorded in "Why a Redis snapshot") |
+| D: keep the location, company and tag lists in code | The state before this change | No sync machinery | Every business change needs a deploy | Replaced (recorded: "used to be lists in the code") |
+| E: query Databricks live when the form opens | No copy to keep fresh | No staleness | Warehouse latency (up to 50 s) in a 3 s window; a cold warehouse | Rejected (recorded in the intro of "Form Option Data": the bot must not query Databricks while someone opens a form) |
+| F: exact-keyword approve/reject handled before the agent loop | The design above | Predictable, testable for a security decision | Reviewers must use the keyword | Chosen (code comment in the review module: exact-keyword detection chosen over inferred intent) |
+| G: let the agent loop decide whether a message is an approval | The model reads intent | Natural phrasing | Not deterministic for a decision that changes access | Rejected (recorded in the same comment) |
+| H: apply the change directly, or auto-merge the pull request | The bot finishes the job | Faster | No human check on the governance repository | Not recorded at the time; the code only opens the pull request and says so in its reply. Treat as an assumption that this was deliberate |
+| I: one request for a whole submission instead of one per person | Simpler records | One id to approve | Cannot approve or reject people separately | Not recorded at the time; the document states the requirement for one request per person |
+| J: do nothing (keep the manual process) | The previous state | No build | The problem in PRD-002 section 1 | Not chosen |
+
+## 6. Cross-cutting concerns
+
+| Concern | Impact and handling |
+|---|---|
+| Security | Interactivity payloads are verified with the bot's Slack signing secret (HMAC-SHA256, 5-minute window) before any handling; the button `value` and the modal `private_metadata` come back in signed payloads. Who may do what: any user in an enabled channel may start a request; only a reviewer on the request may decide it; only bot admins may list, sync or schedule datasets. Channel eligibility is re-read at the request, the submission and the approval. The tool that posts the button is offered to the model like any tool, but a form still needs a human click and a reviewer's reply, and it is not offered after channel or file content was read in a run. GitHub credentials (App or PAT) and the Databricks token come from the environment, never from the database; the bot's approval only opens a pull request, so merging on GitHub is a second control. `source_sql` runs with the bot's Databricks token (SELECT/WITH only), so write access to `synced_datasets` is as sensitive as that token. Nothing forbids a requester who is also a reviewer from approving their own request (open question). A reviewer removed from a category can still decide requests already in flight. |
+| Privacy and compliance | The requested people's emails, the access scope and the ticket id are in the Slack thread, in `access_requests` and in the pull request body (with the requester's Slack user id). The synced reference data holds company, location, market, store id and tag names, no personal data. The submission log line records the request type, the requester id and a recipient count, not the fields. No code ever deletes a request or a snapshot: retention is open (PRD-002 section 13). |
+| Reliability | One request per person, check-then-create branch and pull request, rule appended only if absent, find-or-create principal: an approval can be repeated. Expiry is enforced at action time (no background job to fail). The submission worker job is not retried, which loses a submission on a failure after the form closed (section 4.4). The status update has no compare-and-set. No availability target is set (NFR-9). |
+| Observability | INFO logs: submission (type, requester, recipient count), approval ("Access request ... approved by ...; PR: ..."), sync results (rows, previous rows), scheduled sync failures (also posted to Slack), receiver warnings for unreadable snapshots and errors for timed-out lookups. No metrics, counters or alerts exist for failed form opens or for staleness; the list tool and the `synced_datasets` row show the last sync. Nobody is paged. |
+| Performance and capacity | Option lookup in the receiver: one Redis GET under a 1 s deadline. Submission: one SCIM listing per submission (not per email), job timeout 120 s. Sync: one warehouse query (50 s wait, then cancelled), at most 50,000 rows, stored as one JSON value, read whole whenever a button is posted. A dropdown is capped at 100 options, a group at 100, a modal at 100 groups. Request volume is unknown (NFR-9); no load test exists. |
+| Cost | No language model call after the request is made (submission, review and sync are plain code). The request itself is one agent tool call; the cost per request is unknown. Databricks warehouse time for each sync (one query per dataset); GitHub API calls per approval. |
+| Compatibility | The button `value` and the options snapshot are a contract between receiver and worker: they change in one rollout of both (section 7). Buttons from before the snapshot existed are treated as expired. Job paths and Redis keys are listed under 4.2 "Stable contracts". Existing schedules continue to work: the new `dataset_sync` kind only widens an existing check. A new request type needs a category row only, unless the form needs new fields. |
+
+## 7. Migration and rollout
+
+The feature is already in production for one bot and one request category. Future request types are added purely as configuration (a new category record) with no code deploy required, unless the form itself needs new fields. V3 seeds the first category for one bot, only if that bot is registered.
+
+Moving the dropdown data out of the code needs this order:
+
+1. Apply the migrations (they create `synced_datasets`, register the two datasets, and allow the new schedule kind). Do this before deploying the image. Verify with `make db-migrate-info` (V10 and V11 `Success`). Rollback: nothing to undo for the image; the tables are additive and the schedule kind check is only widened.
+2. Deploy the image to the receiver and the worker together (one rollout). The button's `value` and the Redis snapshot are a contract between them: while an old receiver runs next to a new worker, a click on a new button fails to open the form (the old receiver doesn't pass the options), and a click on a button from before the deploy is treated as expired. Expect form clicks to fail for the length of the rollout. From this point the form also refuses to open until both datasets have been synced. Rollback: redeploy the previous image tag to receiver and worker together; buttons posted by the new image then fail to open until they are asked for again.
+3. Ask the bot as an admin to sync `store_locations` and `row_filter_tags`, check the row counts, then schedule each one (for example daily). Rollback: `remove schedule <id>` for each recurring sync.
+
+Step 3 is only done once the synced lists have been compared with the ones that were in the code before.
+
+Point after which rollback is no longer simple: once a `dataset_sync` schedule row exists, an image that predates the kind would not recognise it (inferred from the current scheduler code, where an unknown kind falls into the scheduled-question branch and would run its label as a question), and the widened schedule check cannot be narrowed while such rows exist. Remove the recurring syncs before rolling the image back past this feature. A migration that has run is never edited.
+
+Slack scopes: this feature adds none beyond those that post messages and open forms (not re-verified for this retrofit).
+
+## 8. Acceptance criteria
+
+| ID | Criterion | Serves |
+|---|---|---|
+| AC-1 | Given a channel where the request type is enabled, when any user asks the bot for access, then the thread gets a message with an "Open Form" button and a note that it lasts 60 minutes, and no request record exists yet. | PRD-002 FR-1, NFR-2 |
+| AC-2 | Given a channel where the request type is not enabled (or the type is unknown), when a user asks, then the bot declines, posts no button and stores nothing. | PRD-002 FR-1 |
+| AC-3 | Given the locations or the tags dataset was never synced, when a user asks in an enabled channel, then the bot says the form cannot open and an admin must sync the data, and posts no button. | PRD-002 FR-2 |
+| AC-4 | Given synced data with a choice over 150 characters, more than 100 company keys or tags, or more than 100 option groups, when a user asks, then the bot declines naming the problem and posts no button. | PRD-002 FR-3 |
+| AC-5 | Given a valid button, when a user other than the one who asked clicks it, then the form opens with the data of the moment the button was posted (even if the data changed since), and the request later recorded names the clicker as requester. | PRD-002 FR-4, NFR-8 |
+| AC-6 | Given a button posted more than 60 minutes ago, or without a readable options snapshot, when it is clicked, then no form opens and the thread gets "This request button has expired". | PRD-002 FR-5, NFR-3 |
+| AC-7 | Given Redis answers slowly (over 1 s) or not at all, when a button is clicked, then the click is acknowledged, no form opens, no job is queued and no request exists; clicking again after recovery opens the form. | PRD-002 NFR-1, NFR-7 |
+| AC-8 | Given an email line with a comma, a malformed address, or no address, when the form is submitted, then the form stays open with an error on the email field and nothing is queued or recorded. | PRD-002 FR-6 |
+| AC-9 | Given a valid submission with N distinct emails (the same email twice, in any letter case, counted once), when it is processed, then N pending requests exist, each with an expiry 24 hours after creation, and the thread has one summary listing N ids with approve and reject instructions and a mention of each reviewer. | PRD-002 FR-7, FR-16 |
+| AC-10 | Given the request type was disabled for the channel after the button was posted, when the form is submitted, then the thread gets a "no longer available" message and no request is recorded. | PRD-002 FR-8 |
+| AC-11 | Given a pending request, when a listed reviewer replies `approve <id>` or `reject <id>` in its thread, then the request is decided; a reply with no id gets a prompt and a reply with two ids is asked to act on one, in both cases without a change. | PRD-002 FR-9 |
+| AC-12 | Given a user who is not in the request's reviewer list, or a request already approved or rejected, or an id from another thread, when `approve` is sent, then the bot says why and nothing changes. | PRD-002 FR-10, NFR-2 |
+| AC-13 | Given a pending request older than 24 hours, when a reviewer replies approve or reject, then the bot says it expired and nothing changes. | PRD-002 FR-10, NFR-3 |
+| AC-14 | Given the request type was disabled for the request's channel after submission, when a reviewer approves, then the bot refuses and the request stays pending. | PRD-002 FR-11 |
+| AC-15 | Given an approved service principal request, then the service principal for the email exists in Databricks (one only) and is a member of the requested groups. | PRD-002 FR-12 |
+| AC-16 | Given an approved request, then a pull request is open on the governance repository with the rule, the request record holds its link, the reply links it and says merging applies the change, and the pull request is not merged by the bot. | PRD-002 FR-13, FR-16 |
+| AC-17 | Given two requests approved under one ticket id, then one pull request is open and its description lists both; given an approval of the same request repeated after an interruption, then the rule appears once and there is still one pull request. | PRD-002 FR-14, NFR-6 |
+| AC-18 | Given a pending request, when a listed reviewer rejects it, then its status is rejected and no service principal or pull request is created. | PRD-002 FR-15 |
+| AC-19 | Given GitHub or Databricks fails during an approval, then the reviewer gets an error message, the request stays pending and approving again succeeds once the dependency is back. | PRD-002 NFR-7, FR-14 |
+| AC-20 | Given a user who is not a bot admin, when they ask to list, sync or schedule datasets, then the bot refuses; given a bot admin, then the list shows each dataset's last sync time, row count, last outcome and recurring sync, and a sync reports its new row count. | PRD-002 FR-17, NFR-2 |
+| AC-21 | Given the source query fails, is cancelled after 50 s, returns no rows or more than 50,000 rows, when a sync runs, then the form keeps offering the previous data and the dataset's status shows the reason. | PRD-002 FR-18, NFR-5, NFR-7 |
+| AC-22 | Given a stored dataset of 10 or more rows and a result under half its size, when a sync runs without force, then it is refused and the old data stays; with force it is accepted; an empty result is refused even with force. | PRD-002 FR-19 |
+| AC-23 | Given a sync of a dataset is running, when another is requested, then it is refused with a message to try again shortly; a scheduled tick during it does nothing. | PRD-002 FR-20 |
+| AC-24 | Given a cron more frequent than every 60 minutes, then scheduling is refused with the minimum stated; given a dataset that already has a recurring sync, then the existing one is returned; given a failed scheduled run, then the failure channel gets a message naming the dataset and reason, and a successful run posts nothing; the job is cut off after 300 s. | PRD-002 FR-21, NFR-5 |
+| AC-25 | Given a submission is processed, then the worker log shows the request type, requester and recipient count and contains neither the emails nor the access scope. | PRD-002 NFR-4 |
+| AC-26 | Given a submission, a decision or a sync runs, then no language model call is made by that step. | PRD-002 NFR-10 |
+
+Release checklist (needs a person or another machine):
+
+- [ ] Measure click-to-form time in staging under load (NFR-1 is bounded by a 1 s lookup, the total is not measured). Owner: not recorded.
+- [ ] Compare the first synced lists with the lists that were in the code (the original step 3). Owner: not recorded.
+
+## 9. Risks and open questions
+
+| Item | Type | Owner | Needed by |
+|---|---|---|---|
+| A requester who is also a reviewer can approve their own request | open | not recorded (data platform owner) | not set |
+| Reviewer removal does not affect requests already in flight (the original text said it does) | open | not recorded | not set |
+| A failed submission job is silent and may leave pending requests the users never saw an id for | risk | not recorded | not set |
+| Two reviewers deciding at once is unguarded | risk | not recorded | not set |
+| No automatic sweep: a pending request past its 24 hours stays pending until someone tries to act on it | risk (by design) | not recorded | not set |
+| Only the service-principal path is exposed today; the user-identity path exists and is exercised during approval-time re-verification, but no live category lets a request originate as a plain user | open | not recorded | not set |
+| Reviewer authorization is deliberately per category, separate from the bot's general admin list used for schedule management: worth confirming this separation stays intentional as more request categories are added | open | not recorded | not set |
+| The form's fixed lists (filter column, scope column, principal type, groups) are still in the code; only the data that changes with the business (locations, companies, tags) is synced. Groups could move to a synced dataset the same way if they start changing | open | not recorded | not set |
+| A submitted value is not re-checked against the synced data: Slack only lets the user pick from the dropdown it was shown, so a value can be at most one button-lifetime (an hour) out of date | risk (accepted) | not recorded | n/a |
+| The tags data is complete only if the bot's Databricks token can see every row filter (see the known caveat) | risk | not recorded | not set |
+| Retention of requests and the audit trail; availability and volume targets | open | not recorded | not set |
+| `views.open` is called synchronously inside the async receiver handler; a slow Slack call blocks the event loop for its duration | risk | not recorded | not set |
+
+## 10. Decision
+
+- Outcome: Accepted (recorded retroactively; the feature was already adopted)
+- Date: 2026-09-12 (the date in the original header)
+- Approved by: not recorded (this RFC was written after the feature shipped; see Revision log)
+- Deciders: not recorded; the original header names only the author, hung@100xteam.ai
+- Rationale: the receiver exceptions and the Redis snapshot are the only way to meet Slack's timing without breaking the receiver's no-database rule; plain-code approval keeps a security decision exact; synced datasets replace lists in code without querying Databricks at click time (section 5).
+- Dissent: none recorded
+- PRD requirements updated: none by this decision. PRD-002 was written afterwards and records the requirements the implementation already met.
+
+## 11. Implementation notes
+
+Corrections made while retrofitting this document to the PRD-first workflow (2026-12-07). Each is a place where the original text disagreed with the code; the text above now matches the code.
+
+1. **Reviewer snapshot time.** The original said the request's reviewers are a "snapshot taken at submission time". In the code the category's reviewers are read when the button is posted (`dispatch_data_access_tool`), carried in the button `value` and the modal `private_metadata`, and stored on the request unchanged at submission (`submit_data_access_request` takes them from the job arguments). Fixed in the review text, the ER diagram and the field table.
+2. **"A category change (revoking a channel or a reviewer) takes effect immediately on requests already in flight."** True for channels only: the submission and the approval re-read the category and check `channel_ids`. Reviewers are not re-read: the approval checks `user_id in row.reviewers`, the copy on the request. A reviewer revoked after the button was posted can still decide that request. Fixed in the text; listed under Risks and open questions. (architecture.md "Data Access Requests" step 3 says approval re-validates "reviewer membership (`user_id in row.reviewers`)", which is consistent with the code but not with the original RFC; that file is not edited here.)
+3. **"Re-checked at every stage (button click, submission, approval)."** The button click does not check the category: the receiver reads only the Redis snapshot. The stages that check are the request (the tool), the submission and the approval. Fixed in the design requirements.
+4. **Principal type value.** The form offers "Service principals" (plural), which is the stored value; the original said "Service principal".
+5. **Groups field.** The original said only "Fixed". The code offers `gpt-schwazze-users` and `gpt-users`, with `gpt-users` pre-selected, and the label mentions Rocky Mountain GPT users. A group name that does not exist in the workspace is skipped with a log warning at approval, not an error.
+6. **Expired-button notice.** The original did not mention the `notify_access_request_button_expired` job the receiver enqueues for an expired or snapshot-less button. Added to Entry Point 2.
+7. **Failure behaviour was missing.** Section 4.4 is new. It records, from the code, that the submission job has no retry and a 120 s limit and fails silently, that requests are inserted one by one before the summary is posted, that `views.open` and the submission enqueue are not guarded in the receiver, and that the status update has no compare-and-set.
+8. **Re-approval wording.** The original said re-approving "an already-approved request must never duplicate" the pull request. In practice a repeated approval of an approved request is refused ("already approved"). The duplicate-safety matters for a retry after a partial failure and for a lost confirmation, which the check-then-create branch, the pull request lookup and the rule-presence check cover. Stated that way in 4.4.
+9. **Pull request scope.** The pull request body covers every request already approved on the ticket across bots and threads (the lookup is by ticket id only). Added to Review & Approval.
+10. **Mention retries.** The review reply runs inside the mention job, which is enqueued with up to 3 retries; the original did not say so. Relevant to the lost-confirmation row in 4.4.
+
+Observed but not changed here: the agent skill `11_data_access_requests.md` says emails may be "comma/newline separated", while the form rejects commas (one per line). The skill is not part of this change.
+
+Size: this RFC has 26 acceptance criteria, over the guideline of about 15. The synced-datasets part (AC-3, AC-4, AC-20 to AC-24, and the "Form Option Data" section with its runbook) is a candidate to split into its own RFC later, with this RFC then depending on it for the form's options. It is not split now: a retrofit does not restructure.
+
+## 12. Revision log
+
+| Date | Change | Reason |
+|---|---|---|
+| 2026-12-07 | Re-organised under the RFC template, header and numbering added; alternatives, failure behaviour, cross-cutting concerns, rollout rollback, acceptance criteria, risks, decision and implementation notes added; text corrected to match the code (section 11) | Retrofit to the PRD-first workflow; serves PRD-002 |

@@ -138,7 +138,7 @@ Each bot can have its own `enabled_skills` (to restrict what it can answer) and 
 
 Admins (users in `bot.admin_users`) can ask the bot to repeat a question on a cron cadence: "schedule a report every weekday at 9am UTC in #data-alerts asking about failed jobs" calls the `add_schedule`/`list_schedules`/`update_schedule`/`remove_schedule` agent tools like any other request. A separate `scheduler` service polls the `schedules` table every `SCHEDULER_INTERVAL` seconds and, when one is due, runs the same agent loop and posts the question + answer as a new Slack thread.
 
-See [`docs/scheduled_reports.md`](docs/scheduled_reports.md) for the full design (firing/dedup logic, schema, known gaps).
+See [`docs/rfc/RFC-001-scheduled-reports.md`](docs/rfc/RFC-001-scheduled-reports.md) for the full design (firing/dedup logic, schema, known gaps).
 
 ## Scaling workers
 
@@ -200,7 +200,7 @@ A user can ask the bot to request row-filter (or tag-scoped) access to a table d
 3. A reviewer (from that category's `reviewers` list) replies `approve <id>` or `reject <id>` in the thread. This bypasses the LLM agent loop entirely — it's deterministic control flow in `src/agent/access_control/review.py`.
 4. On approval, the bot resolves the Databricks principal (user or service principal), and opens a PR against `100xteam-ai/vireox-data-platform` appending the new rule to `rules_v2.yaml`.
 
-New request categories are added by inserting a row into `access_request_categories` — no code changes needed. See [`docs/data_access_request_form.md`](docs/data_access_request_form.md) for the full design (sequence diagram, schema, and field reference).
+New request categories are added by inserting a row into `access_request_categories` — no code changes needed. See [`docs/rfc/RFC-002-data-access-request-form.md`](docs/rfc/RFC-002-data-access-request-form.md) for the full design (sequence diagram, schema, and field reference).
 
 ## Service principal secrets
 
@@ -211,7 +211,7 @@ A configured reviewer can ask the bot to generate a Databricks service-principal
 3. The full record is dropped into Redis under a fresh, single-use token, and a plain link is posted to Slack — never the secret itself.
 4. `GET /secrets/{token}` on the receiver serves it exactly once via an atomic Redis `GETDEL`, then it's gone.
 
-See [`docs/service_principal_secrets.md`](docs/service_principal_secrets.md) for the full design (sequence diagram, schema, and known gaps).
+See [`docs/rfc/RFC-003-service-principal-secrets.md`](docs/rfc/RFC-003-service-principal-secrets.md) for the full design (sequence diagram, schema, and known gaps).
 
 ## Environment variables
 

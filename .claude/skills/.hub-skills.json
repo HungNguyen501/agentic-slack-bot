@@ -4,14 +4,16 @@
     "layered-architecture",
     "python-code-style",
     "python-docstrings",
-    "python-unit-tests"
+    "python-unit-tests",
+    "writing-prd-and-rfc"
   ],
   "revisions": {
     "code-review": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
     "layered-architecture": "e5cced68b61513f9263046f3334058d6236f62fc",
     "python-code-style": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
     "python-docstrings": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
-    "python-unit-tests": "4a85a8160d5ab0ee4b30f2abf9eca14843570833"
+    "python-unit-tests": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
+    "writing-prd-and-rfc": "b7ff189ef2b7fea524a06b68bf314634a7ecb9b4"
   },
-  "hub_revision": "e5cced68b61513f9263046f3334058d6236f62fc"
+  "hub_revision": "b7ff189ef2b7fea524a06b68bf314634a7ecb9b4"
 }
