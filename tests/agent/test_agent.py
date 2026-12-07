@@ -7,6 +7,7 @@ from agent import agent
 from agent.dispatch import ToolServices, UnattendedRun
 from agent.skills.loader import SystemPrompt
 from bots.core.models import BotConfig
+from bots.core.service import BotSettingsService
 from channel_analysis.core.service import ChannelAnalysisService
 from characters.core.models import Character
 from characters.core.service import CharacterService
@@ -32,6 +33,7 @@ def services(characters):
         dataset_sync=create_autospec(DatasetSyncService),
         characters=characters,
         channel_analysis=create_autospec(ChannelAnalysisService),
+        bot_settings=create_autospec(BotSettingsService),
     )
 
 

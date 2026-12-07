@@ -12,6 +12,7 @@ from agent.agent import AgentReply, run_agent, summarize_answer
 from agent.dispatch import UnattendedRun
 from agent.history import record_thread_messages
 from agent.pr_reminders.service import run_reminder
+from bots.core.models import BotConfig
 from characters.core.models import Character
 from connectors import slack
 from worker import wiring
@@ -74,8 +75,8 @@ def _throttled_animation_update(channel: str, ts: str, text: str, token: str) ->
     slack.update_message(channel, ts, text, token=token)
 
 
-def _animate_thinking(channel: str, ts: str, token: str, stop_event: threading.Event) -> None:
-    """Cycle the placeholder message's dots every _THINKING_INTERVAL_SECONDS until stop_event is set.
+def _animate_thinking(channel: str, ts: str, token: str, stop_event: threading.Event, emoji: str) -> None:
+    """Grow the placeholder message by one `emoji` every THINKING_INTERVAL_SECONDS until stop_event is set.
 
     Runs on its own thread alongside the (potentially slow) agent loop so the user sees the
     bot visibly working rather than a static message. stop_event.wait() doubles as the sleep,
@@ -84,7 +85,7 @@ def _animate_thinking(channel: str, ts: str, token: str, stop_event: threading.E
     frame = 0
     while not stop_event.wait(WorkerConfigs.THINKING_INTERVAL_SECONDS):
         frame += 1
-        text = " ".join([":pepe-pray:"] * frame)
+        text = " ".join([emoji] * frame)
         try:
             _throttled_animation_update(channel, ts, text, token)
         except SlackApiError as exc:
@@ -101,6 +102,30 @@ def _animate_thinking(channel: str, ts: str, token: str, stop_event: threading.E
         except Exception:
             log.exception("Thinking-animation update failed")
             return
+
+
+def _start_thinking(channel: str, thread_ts: str, bot: BotConfig) -> tuple[str, threading.Event, threading.Thread | None]:
+    """Post the bot's thinking placeholder and, unless an admin turned the animation off, start animating it.
+
+    Returns the placeholder's ts, the event that stops the animation and the animation thread (None when it is off).
+    """
+    thinking_ts = slack.post_message(channel, bot.thinking_emoji, thread_ts, token=bot.bot_token)
+    stop_animation = threading.Event()
+    if not bot.thinking_enabled:
+        return thinking_ts, stop_animation, None
+    animation_thread = threading.Thread(
+        target=_animate_thinking,
+        args=(channel, thinking_ts, bot.bot_token, stop_animation, bot.thinking_emoji),
+        daemon=True,
+    )
+    animation_thread.start()
+    return thinking_ts, stop_animation, animation_thread
+
+
+def _stop_thinking(stop_animation: threading.Event, animation_thread: threading.Thread | None) -> None:
+    stop_animation.set()
+    if animation_thread:
+        animation_thread.join()
 
 
 def _post_as_character(channel: str, thread_ts: str, chunks: list[str], character: Character, token: str) -> str:
@@ -157,14 +182,7 @@ def reply_to_mention(
         # Approval does real I/O (Databricks principal resolution, GitHub PR creation) that
         # can take a few seconds, so give the same "working on it" feedback as the agent loop
         # below rather than leaving the reviewer staring at silence.
-        thinking_ts = slack.post_message(channel, ":pepe-pray:", thread_ts, token=bot.bot_token)
-        stop_animation = threading.Event()
-        animation_thread = threading.Thread(
-            target=_animate_thinking,
-            args=(channel, thinking_ts, bot.bot_token, stop_animation),
-            daemon=True,
-        )
-        animation_thread.start()
+        thinking_ts, stop_animation, animation_thread = _start_thinking(channel, thread_ts, bot)
 
         try:
             result = review.handle_review_decision(bot, channel, thread_ts, user, decision, request_id)
@@ -172,8 +190,7 @@ def reply_to_mention(
             log.exception("Review decision error: %s", exc)
             result = "Sorry, something went wrong while processing that review decision."
         finally:
-            stop_animation.set()
-            animation_thread.join()
+            _stop_thinking(stop_animation, animation_thread)
 
         slack.update_message(channel, thinking_ts, result, token=bot.bot_token)
         record_thread_messages(
@@ -194,14 +211,7 @@ def reply_to_mention(
     # Posted immediately (before the potentially slow agent loop) and animated in place while
     # it runs, so the user sees the bot visibly working rather than staring at silence for
     # however long the tool-calling loop takes.
-    thinking_ts = slack.post_message(channel, ":pepe-pray:", thread_ts, token=bot.bot_token)
-    stop_animation = threading.Event()
-    animation_thread = threading.Thread(
-        target=_animate_thinking,
-        args=(channel, thinking_ts, bot.bot_token, stop_animation),
-        daemon=True,
-    )
-    animation_thread.start()
+    thinking_ts, stop_animation, animation_thread = _start_thinking(channel, thread_ts, bot)
 
     try:
         answer, character = run_agent(question, thread_ts, channel, user_id=user, bot=bot, services=wiring.tool_services())
@@ -211,8 +221,7 @@ def reply_to_mention(
     finally:
         # Stop and join before touching thinking_ts ourselves — otherwise a final animation
         # edit still in flight could land after (and clobber) the real answer below.
-        stop_animation.set()
-        animation_thread.join()
+        _stop_thinking(stop_animation, animation_thread)
 
     if not answer:
         # run_agent returns "" when a tool call already posted everything the user needs

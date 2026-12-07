@@ -5,6 +5,7 @@ from characters.core.configs import CharactersConfigs
 from agent.dispatch import ToolServices
 from agent.pr_reminders.message import VOICE_SPEC as PR_REMINDER_VOICE_SPEC
 from bots.core.ports import BotRepository
+from bots.core.service import BotSettingsService
 from bots.infra.supabase_bots import SupabaseBotRepository
 from channel_analysis.core.service import ChannelAnalysisService
 from channel_analysis.infra.openai_extraction import OpenAIExtractionModel
@@ -28,6 +29,11 @@ from schedules.infra.supabase_schedules import SupabaseScheduleRepository
 @functools.cache
 def bot_repository() -> BotRepository:
     return SupabaseBotRepository()
+
+
+@functools.cache
+def bot_settings_service() -> BotSettingsService:
+    return BotSettingsService(bot_repository())
 
 
 @functools.cache
@@ -65,4 +71,5 @@ def tool_services() -> ToolServices:
         dataset_sync=dataset_sync_service(),
         characters=character_service(),
         channel_analysis=channel_analysis_service(),
+        bot_settings=bot_settings_service(),
     )
