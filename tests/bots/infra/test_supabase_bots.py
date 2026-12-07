@@ -49,15 +49,18 @@ def test_the_thinking_animation_is_part_of_the_bot():
     assert (bot.thinking_emoji, bot.thinking_enabled) == (":eyes:", False)
 
 
-def test_set_thinking_animation_updates_only_the_active_bot():
-    with fake_connect(rowcount=1) as cur:
-        repo.set_thinking_animation("b1", ":hourglass:", True)
+def test_update_thinking_animation_changes_only_what_is_given_in_one_statement_for_the_active_bot():
+    with fake_connect(fetchone={"thinking_emoji": ":hourglass:", "thinking_enabled": False}) as cur:
+        result = repo.update_thinking_animation("b1", ":hourglass:", None)
 
     sql, params = cur.execute.call_args.args
-    assert "UPDATE bots SET thinking_emoji = %s, thinking_enabled = %s WHERE id = %s AND active = TRUE" in sql
-    assert params == (":hourglass:", True, "b1")
+    assert "thinking_emoji = COALESCE(%s, thinking_emoji)" in sql and "thinking_enabled = COALESCE(%s, thinking_enabled)" in sql
+    assert "WHERE id = %s AND active = TRUE RETURNING thinking_emoji, thinking_enabled" in sql
+    assert params == (":hourglass:", None, "b1")
+    assert (result.emoji, result.enabled) == (":hourglass:", False)
+    assert cur.execute.call_count == 1
 
 
-def test_set_thinking_animation_raises_a_core_error_when_no_active_bot_matches():
-    with fake_connect(rowcount=0), pytest.raises(BotNotFoundError, match="b9"):
-        repo.set_thinking_animation("b9", ":eyes:", True)
+def test_update_thinking_animation_raises_a_core_error_when_no_active_bot_matches():
+    with fake_connect(fetchone=None), pytest.raises(BotNotFoundError, match="b9"):
+        repo.update_thinking_animation("b9", ":eyes:", True)

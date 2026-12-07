@@ -185,6 +185,7 @@ The code was written before this RFC, in the same branch (`hungnguyen/botsetting
 - The database check constraint was added, so a value edited by hand cannot make the placeholder post fail (the first version validated only in the tool).
 - `update_thinking_animation` takes the bot's id, not its `BotConfig`: the job's copy is stale after a change and must not be used to build the new value.
 - `:eyes` (no closing colon) is accepted like `hourglass`.
+- `update_thinking_animation` no longer reads the row and writes both columns back (section 4.2, and the `UPDATE` of section 4.4's table, describe the first version). A review comment showed that two admins changing different values at once could undo each other, with several worker replicas running. The port method now takes `emoji` and `enabled` as optional, and the adapter runs one `UPDATE ... SET col = COALESCE(%s, col) ... RETURNING` for the given columns; a reset sends both. Observable behaviour (PRD-007 FR-2 to FR-4, FR-6) is unchanged.
 - The reply text no longer states the one-second interval, which is a worker constant.
 
 Tests: unit tests per layer (`tests/bots/{core,infra,presentation}`), dispatch and worker tests. AC-13 has no automated test (see the release checklist).
@@ -195,3 +196,4 @@ Tests: unit tests per layer (`tests/bots/{core,infra,presentation}`), dispatch a
 |---|---|---|
 | 2026-12-07 | Status `Accepted`; Decision section filled; the open item about PRD-007 being `Draft` removed | Approved by hungnguyen together with PRD-007. Not `Implemented` yet: AC-13 (the check constraint) has no automated test and its release-checklist items are open |
 | 2026-12-07 | First version, written after the code | Retrofit to the PRD-first rule that reached the branch with master (#34). Statements about behaviour were checked against `bots/`, `worker/tasks.py`, `agent/dispatch.py`, `common/configs.py` and V18 |
+| 2026-12-07 | Implementation note on the atomic update (section 11) | Review comment: concurrent admins could undo each other |

@@ -6,8 +6,6 @@
     "python-docstrings",
     "python-unit-tests",
     "writing-prd-and-rfc"
-    "python-unit-tests",
-    "writing-prd-and-rfc"
   ],
   "revisions": {
     "code-review": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",

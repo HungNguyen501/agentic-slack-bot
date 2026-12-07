@@ -9,35 +9,43 @@ def test_a_new_bot_animates_the_default_emoji(service, bot):
     assert service.get_thinking_animation(bot.bot_id) == ThinkingAnimation(BotsConfigs.DEFAULT_THINKING_EMOJI, True)
 
 
-def test_changing_the_emoji_keeps_the_on_off_setting(service, repository, bot):
-    repository.set_thinking_animation(bot.bot_id, ":eyes:", False)
+def test_changing_the_emoji_leaves_the_on_off_setting_to_the_repository(service, repository, bot):
+    repository.update_thinking_animation(bot.bot_id, ":eyes:", False)
 
     result = service.update_thinking_animation(bot.bot_id, "hourglass", None, False)
 
     assert result == ThinkingAnimation(":hourglass:", False)
-    assert repository.writes[-1] == ("bot-a", ":hourglass:", False)
+    assert repository.writes[-1] == ("bot-a", ":hourglass:", None)
 
 
-def test_turning_it_off_keeps_the_emoji(service, repository, bot):
+def test_turning_it_off_leaves_the_emoji_to_the_repository(service, repository, bot):
     result = service.update_thinking_animation(bot.bot_id, None, False, False)
 
     assert result == ThinkingAnimation(BotsConfigs.DEFAULT_THINKING_EMOJI, False)
-    assert repository.writes == [("bot-a", BotsConfigs.DEFAULT_THINKING_EMOJI, False)]
+    assert repository.writes == [("bot-a", None, False)]
 
 
-def test_a_change_builds_on_what_is_stored_now(service, repository, bot):
-    repository.set_thinking_animation(bot.bot_id, ":new:", True)
+def test_two_admins_changing_different_values_at_the_same_time_both_keep_their_change(service, repository, bot):
+    def another_admin_turns_it_off():
+        repository.before_write = None
+        service.update_thinking_animation(bot.bot_id, None, False, False)
 
-    assert service.update_thinking_animation(bot.bot_id, None, False, False) == ThinkingAnimation(":new:", False)
+    repository.before_write = another_admin_turns_it_off
+
+    result = service.update_thinking_animation(bot.bot_id, ":eyes:", None, False)
+
+    assert result == ThinkingAnimation(":eyes:", False)
+    assert service.get_thinking_animation(bot.bot_id) == ThinkingAnimation(":eyes:", False)
 
 
-def test_reset_restores_the_default_emoji_and_turns_the_animation_on(service, repository, bot):
-    repository.set_thinking_animation(bot.bot_id, ":eyes:", False)
+def test_reset_restores_the_default_emoji_and_turns_the_animation_on_in_one_update(service, repository, bot):
+    repository.update_thinking_animation(bot.bot_id, ":eyes:", False)
+    repository.writes.clear()
 
     result = service.update_thinking_animation(bot.bot_id, None, None, True)
 
     assert result == ThinkingAnimation(BotsConfigs.DEFAULT_THINKING_EMOJI, True)
-    assert repository.writes[-1] == ("bot-a", BotsConfigs.DEFAULT_THINKING_EMOJI, True)
+    assert repository.writes == [("bot-a", BotsConfigs.DEFAULT_THINKING_EMOJI, True)]
 
 
 @pytest.mark.parametrize(

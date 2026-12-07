@@ -18,6 +18,8 @@ class BotSettingsService:
     def update_thinking_animation(self, bot_id: str, emoji: str | None, enabled: bool | None, reset: bool) -> ThinkingAnimation:
         """Change only what is given, or with `reset` restore the defaults, and return the stored result.
 
+        What is not given is left to the repository to keep, in the same atomic update, so a concurrent change to it is not undone.
+
         Raises:
             ThinkingAnimationError: nothing to change, `reset` combined with a change, or an emoji that is not a Slack shortcode.
             BotNotFoundError: the bot is no longer active.
@@ -28,9 +30,5 @@ class BotSettingsService:
             raise ThinkingAnimationError(BotsConfigs.NOTHING_TO_CHANGE)
 
         if reset:
-            new = ThinkingAnimation(BotsConfigs.DEFAULT_THINKING_EMOJI, True)
-        else:
-            current = self.get_thinking_animation(bot_id)
-            new = ThinkingAnimation(current.emoji if emoji is None else normalize_emoji(emoji), current.enabled if enabled is None else enabled)
-        self._bots.set_thinking_animation(bot_id, new.emoji, new.enabled)
-        return new
+            return self._bots.update_thinking_animation(bot_id, BotsConfigs.DEFAULT_THINKING_EMOJI, True)
+        return self._bots.update_thinking_animation(bot_id, None if emoji is None else normalize_emoji(emoji), enabled)
