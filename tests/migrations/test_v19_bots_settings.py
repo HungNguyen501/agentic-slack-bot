@@ -4,6 +4,9 @@
 V18 (already applied in real databases, so never edited) adds the two columns; V19 adds the document. The tests run them in that
 order, like Flyway does, on a minimal `bots` table (only the columns these migrations touch).
 
+It also covers the trigger that keeps the two representations in step while the previous image still runs (a change through either
+image is seen by the other).
+
 Runs the real migration files, so it needs a throwaway Postgres: set MIGRATION_TEST_DB_URL to one, e.g.
 `docker run --rm -e POSTGRES_PASSWORD=pw -p 54329:5432 postgres:16-alpine` and
 `MIGRATION_TEST_DB_URL=postgresql://postgres:pw@127.0.0.1:54329/postgres make test`. Without it the tests are skipped.
@@ -201,7 +204,7 @@ def test_a_change_to_a_bot_with_an_empty_document_creates_the_thinking_object(re
     assert settings_of(conn) == {"thinking": {"enabled": False}}
 
 
-def test_a_reset_removes_only_the_thinking_object(repo, conn):
+def test_a_reset_removes_only_the_thinking_object_when_nothing_else_is_in_it(repo, conn):
     add_bot(conn)
     set_settings(conn, '{"thinking": {"emoji": ":eyes:", "enabled": false}, "other": {"x": 2}}')
 
@@ -209,6 +212,23 @@ def test_a_reset_removes_only_the_thinking_object(repo, conn):
 
     assert result == BotSettings()
     assert settings_of(conn) == {"other": {"x": 2}}
+
+
+def test_a_reset_keeps_a_key_of_the_thinking_object_this_version_does_not_know(repo, conn):
+    add_bot(conn)
+    set_settings(conn, '{"thinking": {"emoji": ":eyes:", "future": 1}}')
+
+    result = repo.update_settings("a", BotSettingsChange(ThinkingChange(reset=True)))
+
+    assert result == BotSettings()
+    assert settings_of(conn) == {"thinking": {"future": 1}}
+
+
+def test_a_reset_of_a_bot_with_an_empty_document_leaves_it_empty(repo, conn):
+    add_bot(conn)
+
+    assert repo.update_settings("a", BotSettingsChange(ThinkingChange(reset=True))) == BotSettings()
+    assert settings_of(conn) == {}
 
 
 def test_a_change_is_scoped_to_its_bot_and_only_an_active_one(repo, conn):
@@ -230,3 +250,94 @@ def test_a_value_the_adapter_sends_always_passes_the_constraints(repo, conn):
     repo.update_settings("a", BotSettingsChange(ThinkingChange(emoji=":" + "a" * 40 + ":", enabled=True)))
 
     assert settings_of(conn)["thinking"]["enabled"] is True
+
+
+# --- the trigger that keeps the V18 columns and the document in step -------------------------------------
+
+
+def columns_of(conn, bot_id="a"):
+    row = conn.execute("select thinking_emoji, thinking_enabled from public.bots where id = %s", [bot_id]).fetchone()
+    return row["thinking_emoji"], row["thinking_enabled"]
+
+
+def test_a_change_through_the_previous_image_reaches_the_document(conn):
+    add_bot(conn)
+
+    conn.execute("update public.bots set thinking_emoji = ':eyes:', thinking_enabled = false where id = 'a'")
+
+    assert settings_of(conn) == {"thinking": {"emoji": ":eyes:", "enabled": False}}
+
+
+def test_a_change_through_the_previous_image_keeps_the_other_keys_of_the_document(conn):
+    add_bot(conn)
+    set_settings(conn, '{"thinking": {"future": 1}, "other": {"x": 2}}')
+
+    conn.execute("update public.bots set thinking_emoji = ':eyes:' where id = 'a'")
+
+    assert settings_of(conn) == {"thinking": {"emoji": ":eyes:", "enabled": True, "future": 1}, "other": {"x": 2}}
+
+
+def test_a_change_through_the_new_image_reaches_the_columns_for_a_rollback(conn):
+    add_bot(conn)
+
+    set_settings(conn, '{"thinking": {"emoji": ":hourglass:", "enabled": false}}')
+
+    assert columns_of(conn) == (":hourglass:", False)
+
+
+def test_removing_the_settings_puts_the_defaults_back_in_the_columns(conn):
+    add_bot(conn, thinking_emoji=":eyes:", thinking_enabled=False)
+
+    set_settings(conn, "{}")
+
+    assert columns_of(conn) == (":pepe-pray:", True)
+
+
+def test_the_adapter_update_reaches_the_columns_too(repo, conn):
+    add_bot(conn)
+
+    repo.update_settings("a", BotSettingsChange(ThinkingChange(emoji=":eyes:", enabled=False)))
+    assert columns_of(conn) == (":eyes:", False)
+
+    repo.update_settings("a", BotSettingsChange(ThinkingChange(reset=True)))
+    assert columns_of(conn) == (":pepe-pray:", True)
+
+
+def test_a_bot_inserted_with_the_columns_has_them_in_the_document(conn):
+    add_bot(conn, thinking_emoji=":eyes:", thinking_enabled=False)
+
+    assert settings_of(conn) == {"thinking": {"emoji": ":eyes:", "enabled": False}}
+
+
+def test_a_bot_inserted_with_a_document_has_it_in_the_columns(conn):
+    conn.execute("""insert into public.bots (id, settings) values ('a', '{"thinking": {"enabled": false}}')""")
+
+    assert columns_of(conn) == (":pepe-pray:", False)
+
+
+def test_a_statement_that_changes_neither_leaves_both_as_they_are(conn):
+    add_bot(conn)
+    set_settings(conn, '{"thinking": {"emoji": ":eyes:"}}')
+
+    conn.execute("update public.bots set active = true where id = 'a'")
+
+    assert settings_of(conn) == {"thinking": {"emoji": ":eyes:"}} and columns_of(conn) == (":eyes:", True)
+
+
+def test_when_a_statement_changes_both_the_document_wins(conn):
+    add_bot(conn)
+
+    conn.execute("""update public.bots set thinking_emoji = ':eyes:', settings = '{"thinking": {"emoji": ":hourglass:"}}' where id = 'a'""")
+
+    assert settings_of(conn) == {"thinking": {"emoji": ":hourglass:"}} and columns_of(conn) == (":hourglass:", True)
+
+
+@pytest.mark.parametrize(
+    "document",
+    ['{"thinking": {"enabled": "maybe"}}', '{"thinking": {"emoji": 5}}', '{"thinking": []}', "[1]"],
+    ids=["enabled-text", "emoji-number", "array", "not-object"],
+)
+def test_a_wrong_typed_document_is_still_refused_by_the_check_not_by_the_trigger(conn, document):
+    add_bot(conn)
+
+    assert rejected(conn, document)

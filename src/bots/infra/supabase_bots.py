@@ -77,6 +77,8 @@ class SupabaseBotRepository:
 
     def update_settings(self, bot_id: str, change: BotSettingsChange) -> BotSettings:
         key = BotsConfigs.SETTINGS_THINKING_KEY
+        known = f"- '{BotsConfigs.SETTINGS_EMOJI_KEY}' - '{BotsConfigs.SETTINGS_ENABLED_KEY}'"
+        rest = f"(COALESCE(settings -> '{key}', '{{}}'::jsonb) {known})"
         patch = {}
         if change.thinking.emoji is not None:
             patch[BotsConfigs.SETTINGS_EMOJI_KEY] = change.thinking.emoji
@@ -84,11 +86,14 @@ class SupabaseBotRepository:
             patch[BotsConfigs.SETTINGS_ENABLED_KEY] = change.thinking.enabled
 
         # One statement, so a value that was not given is merged into the document as the database has it now (a concurrent change to it
-        # is not undone), and a key this version does not know stays. A reset removes the object, so the bot follows the defaults. The key
-        # is a constant of BotsConfigs and the patch is a bound parameter: nothing an admin types is part of the SQL text.
+        # is not undone), and a key this version does not know stays. A reset removes only the keys this version knows, and the object
+        # too when nothing else is in it, so the bot follows the defaults. The keys are constants of BotsConfigs and the patch is a bound
+        # parameter: nothing an admin types is part of the SQL text.
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
-                f"UPDATE bots SET settings = CASE WHEN %(reset)s THEN settings - '{key}' "
+                f"UPDATE bots SET settings = CASE "
+                f"WHEN %(reset)s AND {rest} = '{{}}'::jsonb THEN settings - '{key}' "
+                f"WHEN %(reset)s THEN jsonb_set(settings, '{{{key}}}', {rest}, true) "
                 f"ELSE jsonb_set(settings, '{{{key}}}', COALESCE(settings -> '{key}', '{{}}'::jsonb) || %(patch)s, true) END "
                 "WHERE id = %(bot_id)s AND active = TRUE RETURNING settings",
                 {"reset": change.thinking.reset, "patch": Jsonb(patch), "bot_id": bot_id},

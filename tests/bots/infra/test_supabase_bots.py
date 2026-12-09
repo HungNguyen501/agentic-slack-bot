@@ -112,12 +112,12 @@ def test_update_settings_sends_both_keys_when_both_are_given():
     assert cur.execute.call_args.args[1]["patch"].obj == {"emoji": ":eyes:", "enabled": True}
 
 
-def test_a_reset_removes_the_thinking_object_and_returns_the_defaults():
+def test_a_reset_removes_only_the_known_keys_and_returns_the_defaults():
     with fake_connect(fetchone={"settings": {"other": {"x": 1}}}) as cur:
         result = repo.update_settings("b1", BotSettingsChange(ThinkingChange(reset=True)))
 
     sql, params = cur.execute.call_args.args
-    assert "WHEN %(reset)s THEN settings - 'thinking'" in sql and params["reset"] is True
+    assert "- 'emoji' - 'enabled'" in sql and "THEN settings - 'thinking'" in sql and params["reset"] is True
     assert result == BotSettings()
 
 
