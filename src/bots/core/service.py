@@ -1,7 +1,7 @@
 """Use cases on a bot's own settings."""
 from bots.core.configs import BotsConfigs
 from bots.core.errors import ThinkingAnimationError
-from bots.core.models import ThinkingAnimation
+from bots.core.models import BotSettingsChange, ThinkingAnimation, ThinkingChange
 from bots.core.ports import BotRepository
 from bots.core.thinking import normalize_emoji
 
@@ -12,8 +12,7 @@ class BotSettingsService:
 
     def get_thinking_animation(self, bot_id: str) -> ThinkingAnimation:
         """The animation as stored now (not the copy a running job loaded when it started)."""
-        bot = self._bots.get_by_id(bot_id)
-        return ThinkingAnimation(bot.thinking_emoji, bot.thinking_enabled)
+        return self._bots.get_by_id(bot_id).settings.thinking
 
     def update_thinking_animation(self, bot_id: str, emoji: str | None, enabled: bool | None, reset: bool) -> ThinkingAnimation:
         """Change only what is given, or with `reset` restore the defaults, and return the stored result.
@@ -29,6 +28,5 @@ class BotSettingsService:
         if not reset and emoji is None and enabled is None:
             raise ThinkingAnimationError(BotsConfigs.NOTHING_TO_CHANGE)
 
-        if reset:
-            return self._bots.update_thinking_animation(bot_id, BotsConfigs.DEFAULT_THINKING_EMOJI, True)
-        return self._bots.update_thinking_animation(bot_id, None if emoji is None else normalize_emoji(emoji), enabled)
+        change = ThinkingChange(reset=True) if reset else ThinkingChange(emoji=None if emoji is None else normalize_emoji(emoji), enabled=enabled)
+        return self._bots.update_settings(bot_id, BotSettingsChange(thinking=change)).thinking

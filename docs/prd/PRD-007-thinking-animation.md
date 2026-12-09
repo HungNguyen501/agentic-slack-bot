@@ -5,7 +5,7 @@
 | Status | Approved |
 | Owner | (open) no product owner is recorded |
 | Reviewers | hungnguyen (requester and git author); no other reviewer is recorded |
-| Last updated | 2026-12-07 |
+| Last updated | 2026-12-09 |
 | Related | [RFC-007](../rfc/RFC-007-thinking-animation.md) (design, implemented in code before this document existed). Related feature: when an agent reply has a character ([PRD-005](PRD-005-characters.md)), the placeholder is deleted and the answer posted under the character instead of replacing it in place |
 
 ## 1. Overview
@@ -108,7 +108,7 @@ Depends on Slack (posting and editing the placeholder), the bots table in Supaba
 
 ## 12. Decisions
 
-- D1: The setting belongs to the bot (two columns of its own row), not to the workspace. Reason: the project rule that per-bot configuration lives on the bots table, and bots can sit in different workspaces where custom emoji differ. Alternatives: a workspace-wide table shared by all bots like characters; chosen against by the requester on 2026-12-07.
+- D1: The setting belongs to the bot (part of its own row), not to the workspace. Reason: the project rule that per-bot configuration lives on the bots table, and bots can sit in different workspaces where custom emoji differ. Alternatives: a workspace-wide table shared by all bots like characters; chosen against by the requester on 2026-12-07.
 - D2: An admin can change the emoji and switch the animation on or off, and nothing else. Reason: the requester's choice on 2026-12-07. Alternatives: the emoji alone (no way to quiet it); the emoji, on/off and speed (speed is capped by Slack's rate limit, so a setting could only hurt).
 - D3: The emoji is given as a Slack emoji name, not a unicode emoji. Reason: the name is what an admin can read back and compare, and it is what the existing placeholder used. Alternatives: accept unicode emoji too (not recorded as weighed).
 - D4: The change is made by asking the agent, like schedules and characters, with the same admin list. Reason: that is how admins already manage this bot. Alternatives: edit the database by hand (still possible, see NFR-2); an environment variable per bot (against the project rule on per-bot configuration).
@@ -128,3 +128,4 @@ Depends on Slack (posting and editing the placeholder), the bots table in Supaba
 |---|---|---|
 | 2026-12-07 | First version, written after the code | The feature was built before the planning rule ([planning-docs.md](../../.claude/rules/planning-docs.md)) reached this branch; this is the retrofit it asks for. Requirements were checked against `bots/core/`, `bots/presentation/tools.py`, `worker/tasks.py`, `agent/dispatch.py` and V18, not copied from the RFC. The PRD was `Draft` until the approval above |
 | 2026-12-07 | Status `Approved` | Approved by hungnguyen together with RFC-007. The requester approved the PRD and RFC in the session; no other engineer's review is recorded |
+| 2026-12-09 | D1: "(two columns of its own row)" became "(part of its own row)" | [RFC-008](../rfc/RFC-008-bot-settings-json-column.md) moved the storage from two columns to one JSON document. The requirement behind D1 (per bot, not per workspace) is unchanged; no FR or NFR changed |

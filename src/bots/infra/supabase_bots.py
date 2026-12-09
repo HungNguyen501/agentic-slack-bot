@@ -1,22 +1,62 @@
 """Bot registry in the Supabase bots table; the token and signing secret are read from Supabase Vault."""
+import logging
+from collections.abc import Callable
 from typing import Any
+
+from psycopg.types.json import Jsonb
 
 from bots.core.configs import BotsConfigs
 from bots.core.errors import BotNotFoundError
-from bots.core.models import BotConfig, ThinkingAnimation
+from bots.core.models import BotConfig, BotSettings, BotSettingsChange, ThinkingAnimation
 from connectors.db.connection import connect
+
+log = logging.getLogger("bots.infra")
+
+
+def _stored(bot_id: str, document: dict, key: str, is_valid: Callable[[Any], bool], default: Any, problem: str) -> Any:
+    """The value of `key` in a thinking object, or the default when it is absent or unusable (an unusable one is logged)."""
+    if key not in document:
+        return default
+    if is_valid(document[key]):
+        return document[key]
+    log.warning("Bot %s: settings.%s.%s is %s, using the default", bot_id, BotsConfigs.SETTINGS_THINKING_KEY, key, problem)
+    return default
+
+
+def _thinking_from_document(bot_id: str, document: Any) -> ThinkingAnimation:
+    default = ThinkingAnimation()
+    if document is None:
+        return default
+    if not isinstance(document, dict):
+        log.warning("Bot %s: settings.%s is not an object, using the defaults", bot_id, BotsConfigs.SETTINGS_THINKING_KEY)
+        return default
+    return ThinkingAnimation(
+        emoji=_stored(
+            bot_id, document, BotsConfigs.SETTINGS_EMOJI_KEY,
+            lambda value: isinstance(value, str) and BotsConfigs.THINKING_EMOJI_RE.fullmatch(value) is not None,
+            default.emoji, "not a Slack emoji shortcode",
+        ),
+        enabled=_stored(bot_id, document, BotsConfigs.SETTINGS_ENABLED_KEY, lambda value: isinstance(value, bool), default.enabled, "not true or false"),
+    )
+
+
+def _settings_from_document(bot_id: str, document: Any) -> BotSettings:
+    if not isinstance(document, dict):
+        log.warning("Bot %s: settings is not an object, using the defaults", bot_id)
+        return BotSettings()
+    return BotSettings(thinking=_thinking_from_document(bot_id, document.get(BotsConfigs.SETTINGS_THINKING_KEY)))
 
 
 def _row_to_config(row: Any) -> BotConfig:
+    bot_id = str(row["id"])
     return BotConfig(
-        bot_id=str(row["id"]),
+        bot_id=bot_id,
         bot_token=str(row["bot_token"]),
         signing_secret=str(row["signing_secret"]).encode(),
         enabled_skills=list(row.get("enabled_skills") or []),
         admin_users=frozenset(row.get("admin_users") or []),
         app_id=str(row["app_id"]) if row.get("app_id") else None,
-        thinking_emoji=str(row["thinking_emoji"]),
-        thinking_enabled=bool(row["thinking_enabled"]),
+        settings=_settings_from_document(bot_id, row.get("settings")),
     )
 
 
@@ -35,16 +75,25 @@ class SupabaseBotRepository:
                 raise BotNotFoundError(f"No active bot found for id={bot_id!r}")
             return _row_to_config(row)
 
-    def update_thinking_animation(self, bot_id: str, emoji: str | None, enabled: bool | None) -> ThinkingAnimation:
-        # COALESCE keeps a value that was not given as the database has it now, so the change is one atomic statement and never writes back
-        # a value read earlier.
+    def update_settings(self, bot_id: str, change: BotSettingsChange) -> BotSettings:
+        key = BotsConfigs.SETTINGS_THINKING_KEY
+        patch = {}
+        if change.thinking.emoji is not None:
+            patch[BotsConfigs.SETTINGS_EMOJI_KEY] = change.thinking.emoji
+        if change.thinking.enabled is not None:
+            patch[BotsConfigs.SETTINGS_ENABLED_KEY] = change.thinking.enabled
+
+        # One statement, so a value that was not given is merged into the document as the database has it now (a concurrent change to it
+        # is not undone), and a key this version does not know stays. A reset removes the object, so the bot follows the defaults. The key
+        # is a constant of BotsConfigs and the patch is a bound parameter: nothing an admin types is part of the SQL text.
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "UPDATE bots SET thinking_emoji = COALESCE(%s, thinking_emoji), thinking_enabled = COALESCE(%s, thinking_enabled) "
-                "WHERE id = %s AND active = TRUE RETURNING thinking_emoji, thinking_enabled",
-                (emoji, enabled, bot_id),
+                f"UPDATE bots SET settings = CASE WHEN %(reset)s THEN settings - '{key}' "
+                f"ELSE jsonb_set(settings, '{{{key}}}', COALESCE(settings -> '{key}', '{{}}'::jsonb) || %(patch)s, true) END "
+                "WHERE id = %(bot_id)s AND active = TRUE RETURNING settings",
+                {"reset": change.thinking.reset, "patch": Jsonb(patch), "bot_id": bot_id},
             )
             row = cur.fetchone()
             if not row:
                 raise BotNotFoundError(f"No active bot found for id={bot_id!r}")
-            return ThinkingAnimation(emoji=str(row["thinking_emoji"]), enabled=bool(row["thinking_enabled"]))
+            return _settings_from_document(bot_id, row["settings"])
