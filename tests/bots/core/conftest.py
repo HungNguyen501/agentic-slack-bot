@@ -1,14 +1,14 @@
 import pytest
 
 from bots.core.errors import BotNotFoundError
-from bots.core.models import BotConfig, ThinkingAnimation
+from bots.core.models import BotConfig, BotSettings, BotSettingsChange, ThinkingAnimation
 from bots.core.service import BotSettingsService
 
 
 class FakeBotRepository:
     def __init__(self, bot: BotConfig | None) -> None:
         self.bot = bot
-        self.writes: list[tuple[str, str | None, bool | None]] = []
+        self.writes: list[tuple[str, BotSettingsChange]] = []
         self.before_write = None  # a callable run between a read and the write that follows it, to simulate another admin's change
 
     def get_by_app_id(self, app_id: str) -> BotConfig | None:
@@ -19,14 +19,22 @@ class FakeBotRepository:
             raise BotNotFoundError(bot_id)
         return self.bot
 
-    def update_thinking_animation(self, bot_id: str, emoji: str | None, enabled: bool | None) -> ThinkingAnimation:
+    def update_settings(self, bot_id: str, change: BotSettingsChange) -> BotSettings:
         if self.before_write:
             self.before_write()
         bot = self.get_by_id(bot_id)
-        bot.thinking_emoji = bot.thinking_emoji if emoji is None else emoji
-        bot.thinking_enabled = bot.thinking_enabled if enabled is None else enabled
-        self.writes.append((bot_id, emoji, enabled))
-        return ThinkingAnimation(bot.thinking_emoji, bot.thinking_enabled)
+        thinking = bot.settings.thinking
+        if change.thinking is not None:
+            if change.thinking.reset:
+                thinking = ThinkingAnimation()
+            else:
+                thinking = ThinkingAnimation(
+                    thinking.emoji if change.thinking.emoji is None else change.thinking.emoji,
+                    thinking.enabled if change.thinking.enabled is None else change.thinking.enabled,
+                )
+        bot.settings = BotSettings(thinking=thinking)
+        self.writes.append((bot_id, change))
+        return bot.settings
 
 
 @pytest.fixture

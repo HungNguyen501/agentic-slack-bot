@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Status | Accepted |
+| Status | Superseded by RFC-008 (its storage decision only; see below) |
 | Authors | hungnguyen (git author of the change) |
 | Reviewers | hungnguyen (requester and git author); the owners of the Slack apps and the Supabase project are not recorded as reviewers |
 | Created | 2026-12-07 |
@@ -197,3 +197,5 @@ Tests: unit tests per layer (`tests/bots/{core,infra,presentation}`), dispatch a
 | 2026-12-07 | Status `Accepted`; Decision section filled; the open item about PRD-007 being `Draft` removed | Approved by hungnguyen together with PRD-007. Not `Implemented` yet: AC-13 (the check constraint) has no automated test and its release-checklist items are open |
 | 2026-12-07 | First version, written after the code | Retrofit to the PRD-first rule that reached the branch with master (#34). Statements about behaviour were checked against `bots/`, `worker/tasks.py`, `agent/dispatch.py`, `common/configs.py` and V18 |
 | 2026-12-07 | Implementation note on the atomic update (section 11) | Review comment: concurrent admins could undo each other |
+| 2026-12-09 | Status `Superseded by RFC-008`, which was accepted the same day. It replaces only the storage decision here (section 4.3 data model, section 5 option A, section 7 migration); the rest of this document, including AC-1 to AC-12 and AC-14 to AC-15, stays in force. No other text changed | RFC-008 is `Accepted` |
+| 2026-12-09 | Pointer to [RFC-008](RFC-008-bot-settings-json-column.md), a draft that replaces the two columns of section 4.3 with one `settings` JSON column. Nothing else in this document changed | Accepted RFCs are not rewritten. The status becomes `Superseded by RFC-008` when RFC-008 is accepted |

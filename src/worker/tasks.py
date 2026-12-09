@@ -109,13 +109,13 @@ def _start_thinking(channel: str, thread_ts: str, bot: BotConfig) -> tuple[str, 
 
     Returns the placeholder's ts, the event that stops the animation and the animation thread (None when it is off).
     """
-    thinking_ts = slack.post_message(channel, bot.thinking_emoji, thread_ts, token=bot.bot_token)
+    thinking_ts = slack.post_message(channel, bot.settings.thinking.emoji, thread_ts, token=bot.bot_token)
     stop_animation = threading.Event()
-    if not bot.thinking_enabled:
+    if not bot.settings.thinking.enabled:
         return thinking_ts, stop_animation, None
     animation_thread = threading.Thread(
         target=_animate_thinking,
-        args=(channel, thinking_ts, bot.bot_token, stop_animation, bot.thinking_emoji),
+        args=(channel, thinking_ts, bot.bot_token, stop_animation, bot.settings.thinking.emoji),
         daemon=True,
     )
     animation_thread.start()

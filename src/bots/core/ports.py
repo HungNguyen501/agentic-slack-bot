@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from bots.core.models import BotConfig, ThinkingAnimation
+from bots.core.models import BotConfig, BotSettings, BotSettingsChange
 
 
 class BotRepository(Protocol):
@@ -14,10 +14,10 @@ class BotRepository(Protocol):
             BotNotFoundError: there is no such active bot.
         """
 
-    def update_thinking_animation(self, bot_id: str, emoji: str | None, enabled: bool | None) -> ThinkingAnimation:
-        """Atomically change only the values given (None leaves a value as it is) and return the bot's resulting animation.
+    def update_settings(self, bot_id: str, change: BotSettingsChange) -> BotSettings:
+        """Atomically change only the values given (None leaves a value as it is) and return the bot's resulting settings.
 
-        Two admins changing different values at once both keep their change.
+        Two admins changing different values at once both keep their change, and a setting this version does not know is kept.
 
         Raises:
             BotNotFoundError: there is no such active bot.

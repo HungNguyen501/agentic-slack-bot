@@ -1,8 +1,12 @@
+import logging
 from functools import partial
 
 import pytest
+from psycopg.types.json import Jsonb
 
+from bots.core.configs import BotsConfigs
 from bots.core.errors import BotNotFoundError
+from bots.core.models import BotSettings, BotSettingsChange, ThinkingAnimation, ThinkingChange
 from bots.infra.supabase_bots import SupabaseBotRepository
 from tests.support.db import fake_connect as shared_fake_connect
 
@@ -15,8 +19,7 @@ ROW = {
     "app_id": "A1",
     "bot_token": "xoxb-1",
     "signing_secret": "sig",
-    "thinking_emoji": ":eyes:",
-    "thinking_enabled": False,
+    "settings": {"thinking": {"emoji": ":eyes:", "enabled": False}},
 }
 
 
@@ -42,25 +45,82 @@ def test_get_by_id_raises_a_core_error_for_an_unknown_or_inactive_bot():
         repo.get_by_id("b9")
 
 
-def test_the_thinking_animation_is_part_of_the_bot():
+def test_the_settings_document_is_part_of_the_bot():
     with fake_connect(fetchone=ROW):
         bot = repo.get_by_id("b1")
 
-    assert (bot.thinking_emoji, bot.thinking_enabled) == (":eyes:", False)
+    assert bot.settings == BotSettings(ThinkingAnimation(":eyes:", False))
 
 
-def test_update_thinking_animation_changes_only_what_is_given_in_one_statement_for_the_active_bot():
-    with fake_connect(fetchone={"thinking_emoji": ":hourglass:", "thinking_enabled": False}) as cur:
-        result = repo.update_thinking_animation("b1", ":hourglass:", None)
+def test_the_bot_query_selects_the_settings_document_and_not_the_per_setting_columns():
+    assert "b.settings" in BotsConfigs.SELECT_BOT
+    assert "thinking_emoji" not in BotsConfigs.SELECT_BOT and "thinking_enabled" not in BotsConfigs.SELECT_BOT
+
+
+@pytest.mark.parametrize("document", [{}, {"thinking": {}}, {"other": {"x": 1}}], ids=["empty", "empty-thinking", "unknown-key-only"])
+def test_a_bot_nobody_configured_has_the_defaults(document):
+    with fake_connect(fetchone={**ROW, "settings": document}):
+        bot = repo.get_by_id("b1")
+
+    assert bot.settings == BotSettings()
+    assert bot.settings.thinking == ThinkingAnimation(BotsConfigs.DEFAULT_THINKING_EMOJI, True)
+
+
+def test_a_key_that_is_missing_is_the_default_and_the_other_key_is_kept():
+    with fake_connect(fetchone={**ROW, "settings": {"thinking": {"enabled": False}}}):
+        bot = repo.get_by_id("b1")
+
+    assert bot.settings.thinking == ThinkingAnimation(BotsConfigs.DEFAULT_THINKING_EMOJI, False)
+
+
+@pytest.mark.parametrize(
+    "document, expected, key",
+    [
+        ({"thinking": {"emoji": "🙏", "enabled": False}}, ThinkingAnimation(BotsConfigs.DEFAULT_THINKING_EMOJI, False), "emoji"),
+        ({"thinking": {"emoji": 5}}, ThinkingAnimation(), "emoji"),
+        ({"thinking": {"emoji": ":eyes:", "enabled": "no"}}, ThinkingAnimation(":eyes:", True), "enabled"),
+        ({"thinking": [1]}, ThinkingAnimation(), "thinking"),
+        ([1], ThinkingAnimation(), "settings"),
+    ],
+    ids=["unicode-emoji", "emoji-not-text", "enabled-not-bool", "thinking-not-object", "document-not-object"],
+)
+def test_a_value_the_code_cannot_use_is_the_default_and_is_logged_not_raised(caplog, document, expected, key):
+    with fake_connect(fetchone={**ROW, "settings": document}), caplog.at_level(logging.WARNING, logger="bots.infra"):
+        bot = repo.get_by_id("b1")
+
+    assert bot.settings.thinking == expected
+    assert "Bot b1" in caplog.text and key in caplog.text
+
+
+def test_update_settings_merges_only_the_given_keys_in_one_statement_for_the_active_bot():
+    with fake_connect(fetchone={"settings": {"thinking": {"emoji": ":hourglass:", "enabled": False}}}) as cur:
+        result = repo.update_settings("b1", BotSettingsChange(ThinkingChange(emoji=":hourglass:")))
 
     sql, params = cur.execute.call_args.args
-    assert "thinking_emoji = COALESCE(%s, thinking_emoji)" in sql and "thinking_enabled = COALESCE(%s, thinking_enabled)" in sql
-    assert "WHERE id = %s AND active = TRUE RETURNING thinking_emoji, thinking_enabled" in sql
-    assert params == (":hourglass:", None, "b1")
-    assert (result.emoji, result.enabled) == (":hourglass:", False)
+    assert "jsonb_set(settings, '{thinking}', COALESCE(settings -> 'thinking', '{}'::jsonb) || %(patch)s, true)" in sql
+    assert "WHERE id = %(bot_id)s AND active = TRUE RETURNING settings" in sql
+    assert params["reset"] is False and params["bot_id"] == "b1"
+    assert isinstance(params["patch"], Jsonb) and params["patch"].obj == {"emoji": ":hourglass:"}
+    assert result == BotSettings(ThinkingAnimation(":hourglass:", False))
     assert cur.execute.call_count == 1
 
 
-def test_update_thinking_animation_raises_a_core_error_when_no_active_bot_matches():
+def test_update_settings_sends_both_keys_when_both_are_given():
+    with fake_connect(fetchone={"settings": {"thinking": {"emoji": ":eyes:", "enabled": True}}}) as cur:
+        repo.update_settings("b1", BotSettingsChange(ThinkingChange(emoji=":eyes:", enabled=True)))
+
+    assert cur.execute.call_args.args[1]["patch"].obj == {"emoji": ":eyes:", "enabled": True}
+
+
+def test_a_reset_removes_only_the_known_keys_and_returns_the_defaults():
+    with fake_connect(fetchone={"settings": {"other": {"x": 1}}}) as cur:
+        result = repo.update_settings("b1", BotSettingsChange(ThinkingChange(reset=True)))
+
+    sql, params = cur.execute.call_args.args
+    assert "- 'emoji' - 'enabled'" in sql and "THEN settings - 'thinking'" in sql and params["reset"] is True
+    assert result == BotSettings()
+
+
+def test_update_settings_raises_a_core_error_when_no_active_bot_matches():
     with fake_connect(fetchone=None), pytest.raises(BotNotFoundError, match="b9"):
-        repo.update_thinking_animation("b9", ":eyes:", True)
+        repo.update_settings("b9", BotSettingsChange(ThinkingChange(emoji=":eyes:", enabled=True)))

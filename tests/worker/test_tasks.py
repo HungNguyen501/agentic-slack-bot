@@ -7,7 +7,7 @@ from slack_sdk.errors import SlackApiError, SlackRequestError
 
 from agent.agent import AgentReply
 from agent.dispatch import UnattendedRun
-from bots.core.models import BotConfig
+from bots.core.models import BotConfig, BotSettings, ThinkingAnimation
 from characters.core.models import Character
 from worker import tasks
 
@@ -303,7 +303,7 @@ def test_the_animation_grows_by_one_of_the_bots_emoji_each_tick(monkeypatch):
 
 
 def test_a_new_mention_posts_and_animates_the_bots_emoji():
-    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", thinking_emoji=":hourglass:")
+    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(ThinkingAnimation(":hourglass:")))
     with (
         patch("worker.tasks.threading.Thread", autospec=True) as thread,
         patch("worker.tasks.wiring", autospec=True) as wiring,
@@ -323,7 +323,7 @@ def test_a_new_mention_posts_and_animates_the_bots_emoji():
 
 
 def test_with_the_animation_off_the_placeholder_stays_static_and_is_still_replaced_by_the_answer():
-    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", thinking_emoji=":eyes:", thinking_enabled=False)
+    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(ThinkingAnimation(":eyes:", False)))
     with (
         patch("worker.tasks.threading.Thread", autospec=True) as thread,
         patch("worker.tasks.wiring", autospec=True) as wiring,
@@ -342,7 +342,7 @@ def test_with_the_animation_off_the_placeholder_stays_static_and_is_still_replac
 
 
 def test_a_review_decision_uses_the_same_placeholder():
-    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", thinking_emoji=":eyes:", thinking_enabled=False)
+    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(ThinkingAnimation(":eyes:", False)))
     with (
         patch("worker.tasks.threading.Thread", autospec=True) as thread,
         patch("worker.tasks.wiring", autospec=True) as wiring,
