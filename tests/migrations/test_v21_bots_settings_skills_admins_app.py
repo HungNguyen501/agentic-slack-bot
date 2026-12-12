@@ -117,7 +117,7 @@ def test_a_new_bot_inserted_with_the_document_has_the_columns_filled(conn):
     conn.execute("""insert into public.bots (id, settings) values ('c', '{"admin_users": ["U5"], "app_id": "A5", "skills": []}')""")
 
     bot = row(conn, "c")
-    assert (bot["admin_users"], bot["app_id"], bot["enabled_skills"]) == (["U5"], "A5", [])
+    assert (bot["admin_users"], bot["app_id"], bot["enabled_skills"]) == (["U5"], "A5", ["(none)"])
 
 
 @pytest.mark.parametrize(
@@ -176,7 +176,30 @@ def test_it_refuses_to_run_when_a_bot_has_a_list_of_skills_and_changes_nothing(v
     assert row(v20)["settings"] == {} and row(v20)["enabled_skills"] == ["jobs"]
 
 
-def test_it_refuses_to_run_when_agent_skills_is_empty(v20):
+def test_the_previous_image_is_never_widened_by_an_empty_or_absent_skills_list(conn):
+    conn.execute("""update public.bots set settings = settings || '{"skills": []}'::jsonb where id = 'a'""")
+    conn.execute("""update public.bots set settings = settings - 'skills' where id = 'b'""")
+
+    assert row(conn)["enabled_skills"] == ["(none)"] and row(conn, "b")["enabled_skills"] == ["(none)"]
+
+
+def test_a_list_that_names_skills_is_what_the_previous_image_reads(conn):
+    conn.execute("""update public.bots set settings = settings || '{"skills": ["jobs", "metadata"]}'::jsonb where id = 'a'""")
+
+    assert row(conn)["enabled_skills"] == ["jobs", "metadata"]
+
+
+def test_a_fresh_database_with_no_bots_and_no_skills_yet_migrates(v20):
+    v20.execute("delete from public.bots")
+    v20.execute("delete from public.agent_skills")
+
+    v20.execute(V21.read_text())
+
+    v20.execute("""insert into public.bots (id, settings) values ('c', '{"skills": [], "app_id": "A5"}')""")
+    assert row(v20, "c")["app_id"] == "A5"
+
+
+def test_it_refuses_to_run_when_bots_exist_and_agent_skills_is_empty(v20):
     v20.execute("delete from public.agent_skills")
 
     with pytest.raises(psycopg.errors.RaiseException, match="make skills-sync"), v20.transaction():
@@ -224,7 +247,7 @@ def test_the_new_bot_insert_gives_a_bot_with_no_routed_skill_and_the_give_all_sk
     conn.execute(
         "INSERT INTO bots (id, settings, active) SELECT 'c', jsonb_build_object('skills', '[]'::jsonb, 'admin_users', jsonb_build_array('U9'), 'app_id', 'A9'), true"
     )
-    assert (row(conn, "c")["enabled_skills"], row(conn, "c")["admin_users"], row(conn, "c")["app_id"]) == ([], ["U9"], "A9")
+    assert (row(conn, "c")["enabled_skills"], row(conn, "c")["admin_users"], row(conn, "c")["app_id"]) == (["(none)"], ["U9"], "A9")
 
     conn.execute(
         "UPDATE bots SET settings = jsonb_set(settings, '{skills}', "

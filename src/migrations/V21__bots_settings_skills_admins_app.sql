@@ -11,7 +11,8 @@
 --
 -- The migration stops, changing nothing, when:
 --   * a bot has a non-empty enabled_skills: every bot is given every skill below, which would widen it (PRD-008 Q1);
---   * agent_skills is empty: the skills sync runs after Flyway, so a new environment has to run `make skills-sync` first;
+--   * there are bots but agent_skills is empty: they would be given no skill. (A database with no bots yet, such as a fresh one, has nothing
+--     to give and passes: its agent_skills is filled by the sync that runs after Flyway.)
 --   * two active bots share an app id, or a value cannot be stored in the document.
 
 -- Immutable, so a generated column may use it; a subquery is not allowed in one. A value that is not a list reads as empty, so that the
@@ -25,8 +26,8 @@ begin
     if exists (select 1 from public.bots where cardinality(enabled_skills) > 0) then
         raise exception 'V21: a bot has a non-empty enabled_skills; decide what it gets (PRD-008 Q1)';
     end if;
-    if not exists (select 1 from public.agent_skills) then
-        raise exception 'V21: agent_skills is empty; run make skills-sync first (PRD-008 FR-6)';
+    if exists (select 1 from public.bots) and not exists (select 1 from public.agent_skills) then
+        raise exception 'V21: bots exist but agent_skills is empty; run make skills-sync first (PRD-008 FR-6)';
     end if;
 end
 $$;
@@ -68,9 +69,14 @@ $$;
 
 alter table public.bots drop column enabled_skills, drop column admin_users, drop column app_id;
 
--- enabled_skills as the previous image reads it: the list in settings (empty or absent reads as {}, which that image takes to mean "all").
+-- enabled_skills as the previous image reads it: the list in settings. That image reads an empty list as "all skills", while an empty or
+-- absent settings.skills means no routed skill, so that case is shown as a one-name list no skill has: the previous image then routes
+-- nothing too, and a rolling deploy or a rollback never widens a bot.
 alter table public.bots
-add column enabled_skills text[] generated always as (public._bots_settings_text_array(settings -> 'skills')) stored,
+add column enabled_skills text[] generated always as (
+    case when jsonb_typeof(settings -> 'skills') = 'array' and jsonb_array_length(settings -> 'skills') > 0
+        then public._bots_settings_text_array(settings -> 'skills') else array['(none)'] end
+) stored,
 add column admin_users text[] generated always as (public._bots_settings_text_array(settings -> 'admin_users')) stored,
 add column app_id text generated always as (settings ->> 'app_id') stored;
 
