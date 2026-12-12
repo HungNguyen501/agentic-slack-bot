@@ -6,6 +6,8 @@ from agent.dispatch import ToolServices
 from agent.pr_reminders.message import VOICE_SPEC as PR_REMINDER_VOICE_SPEC
 from bots.core.ports import BotRepository
 from bots.core.service import BotSettingsService
+from bots.core.thinking import ThinkingService
+from bots.infra.slack_thinking import SlackThinkingMessages
 from bots.infra.supabase_bots import SupabaseBotRepository
 from channel_analysis.core.service import ChannelAnalysisService
 from channel_analysis.infra.openai_extraction import OpenAIExtractionModel
@@ -34,6 +36,12 @@ def bot_repository() -> BotRepository:
 @functools.cache
 def bot_settings_service() -> BotSettingsService:
     return BotSettingsService(bot_repository())
+
+
+@functools.cache
+def thinking_service() -> ThinkingService:
+    # One per process: the service holds the throttle that every animating conversation of the process shares.
+    return ThinkingService(SlackThinkingMessages())
 
 
 @functools.cache

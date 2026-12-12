@@ -1,3 +1,4 @@
+import threading
 from dataclasses import replace
 
 import pytest
@@ -37,6 +38,29 @@ class FakeBotRepository:
         bot.settings = replace(bot.settings, thinking=thinking)
         self.writes.append((bot_id, change))
         return bot.settings
+
+
+class FakeThinkingMessages:
+    def __init__(self) -> None:
+        self.posted: list[tuple[str, str, str, str]] = []
+        self.updates: list[tuple[str, str, str, str]] = []
+        self.update_errors: list[Exception] = []  # raised by the next updates, one each, in order
+        self.updated = threading.Event()  # set after every update call, so a test can wait for the animation thread
+
+    def post(self, channel: str, thread_ts: str, text: str, token: str) -> str:
+        self.posted.append((channel, thread_ts, text, token))
+        return "placeholder-ts"
+
+    def update(self, channel: str, ts: str, text: str, token: str) -> None:
+        self.updates.append((channel, ts, text, token))
+        self.updated.set()
+        if self.update_errors:
+            raise self.update_errors.pop(0)
+
+
+@pytest.fixture
+def messages() -> FakeThinkingMessages:
+    return FakeThinkingMessages()
 
 
 @pytest.fixture

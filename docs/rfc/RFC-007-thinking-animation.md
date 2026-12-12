@@ -187,6 +187,7 @@ The code was written before this RFC, in the same branch (`hungnguyen/botsetting
 - `:eyes` (no closing colon) is accepted like `hourglass`.
 - `update_thinking_animation` no longer reads the row and writes both columns back (section 4.2, and the `UPDATE` of section 4.4's table, describe the first version). A review comment showed that two admins changing different values at once could undo each other, with several worker replicas running. The port method now takes `emoji` and `enabled` as optional, and the adapter runs one `UPDATE ... SET col = COALESCE(%s, col) ... RETURNING` for the given columns; a reset sends both. Observable behaviour (PRD-007 FR-2 to FR-4, FR-6) is unchanged.
 - The reply text no longer states the one-second interval, which is a worker constant.
+- Layer migration, no behaviour change: `_start_thinking` / `_stop_thinking` / `_animate_thinking` of `worker/tasks.py` (sections 4.1 and 4.2) are now `ThinkingService.start` / `ThinkingPlaceholder.stop` in `bots/core/thinking.py`, behind a `ThinkingMessages` port with a Slack adapter in `bots/infra/slack_thinking.py`, built in `worker/wiring.py`. The interval and the shared update gap are `BotsConfigs` attributes, and the gap's throttle lives on the service instance (one per worker process).
 
 Tests: unit tests per layer (`tests/bots/{core,infra,presentation}`), dispatch and worker tests. AC-13 has no automated test (see the release checklist).
 

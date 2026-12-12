@@ -33,6 +33,16 @@ class BotsConfigs:
     # 40,000-character message limit. V19 has the same check on `settings`: keep them in step.
     THINKING_EMOJI_RE = re.compile(r"^:[a-z0-9_+'-]{1,40}:$")
 
+    # One frame is added every interval. It is bounded by Slack's `chat.update` rate limit, which every conversation of the workspace shares, so
+    # it is not configurable.
+    THINKING_INTERVAL_SECONDS = 1.0
+    # Every animating conversation of a worker process shares one budget of this gap between two `chat.update` calls, so N conversations
+    # animating at once do not make N uncoordinated update loops. Per process only (each worker replica has its own budget); fine at this
+    # app's scale, move to a Redis-backed limiter if that stops holding.
+    MIN_GLOBAL_UPDATE_GAP_SECONDS = 1.0
+    # How long to back off when Slack refuses an update as rate-limited without saying for how long.
+    DEFAULT_RETRY_AFTER_SECONDS = 1.0
+
     EMOJI_REFUSED = "`{emoji}` is not a Slack emoji shortcode. Give the name of a Slack emoji, such as `:hourglass_flowing_sand:` or `:eyes:`."
     NOTHING_TO_CHANGE = "Nothing to change: give an emoji, `enabled` true or false, or `reset`."
     RESET_WITH_CHANGES = "`reset` restores the defaults on its own; it can't be combined with an emoji or `enabled`."

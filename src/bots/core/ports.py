@@ -22,3 +22,15 @@ class BotRepository(Protocol):
         Raises:
             BotNotFoundError: there is no such active bot.
         """
+
+
+class ThinkingMessages(Protocol):
+    def post(self, channel: str, thread_ts: str, text: str, token: str) -> str:
+        """Post the placeholder as a reply in the thread and return its ts."""
+
+    def update(self, channel: str, ts: str, text: str, token: str) -> None:
+        """Replace the text of the placeholder.
+
+        Raises:
+            MessageRateLimitedError: the token is rate-limited; the error says how long to wait.
+        """
