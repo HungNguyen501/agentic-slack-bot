@@ -9,11 +9,11 @@
   ],
   "revisions": {
     "code-review": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
-    "layered-architecture": "e5cced68b61513f9263046f3334058d6236f62fc",
+    "layered-architecture": "57426967bfe97437a6d8b8e0b338a65c8ecbe9a3",
     "python-code-style": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
     "python-docstrings": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
     "python-unit-tests": "4a85a8160d5ab0ee4b30f2abf9eca14843570833",
     "writing-prd-and-rfc": "057766043568f68faf44d4b2cfcffa5ce01cd176"
   },
-  "hub_revision": "057766043568f68faf44d4b2cfcffa5ce01cd176"
+  "hub_revision": "57426967bfe97437a6d8b8e0b338a65c8ecbe9a3"
 }
