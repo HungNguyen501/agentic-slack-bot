@@ -1,10 +1,10 @@
 # Skill Authoring Rules
 
-These rules cover the **agent** skills in `src/agent/skills/files/` only. The Claude Code dev skills in `.claude/skills/` are hub-managed and follow their own format.
+These rules cover the **agent** skills in `src/resources/skills/` only. The Claude Code dev skills in `.claude/skills/` are hub-managed and follow their own format.
 
 ## File Naming
 
-Skills live in `src/agent/skills/files/` and are named `NN_name.md` where `NN` is a zero-padded two-digit sequence number. The number controls load order. Pick the next available number.
+Skills live in `src/resources/skills/` and are named `NN_name.md` where `NN` is a zero-padded two-digit sequence number. The number controls load order. Pick the next available number.
 
 Current skills:
 - `01_core.md` — identity, scope, query rules (always-loaded)
@@ -52,12 +52,12 @@ description: <one sentence starting with "Use when...">
 
 - Router model is `gpt-6.1-sol` by default (`ROUTER_MODEL` env var)
 - Router receives: skill descriptions + the user's question + last few conversation turns
-- If the router errors, all enabled skills are loaded (fail-open)
+- If the router errors or its reply is unusable, all enabled skills are loaded (fail-open), but none counts as routed, so no character is picked from them. An empty `skills` list from the router is a valid answer (a greeting needs none): only the always-loaded skills load
 - The per-bot `settings.skills` list in Supabase gates which routed (`always: false`) skills the router may pick; an empty or missing list = none, and `always: true` skills load for every bot. A new skill is in no bot's list until an operator adds its name (`/add-skill`)
 
 ## Updating Skills
 
-Git is the source of truth, but running services read only the Supabase `agent_skills` table (`agent/skills/loader.py`), one SELECT per request. There is no fallback to the files in the image: if the table is empty the request fails, so the table must be synced before a deploy that needs it.
+Git is the source of truth, but running services read only the Supabase `agent_skills` table (`service/skills/loader.py`), one SELECT per request. There is no fallback to the files in the image: if the table is empty the request fails, so the table must be synced before a deploy that needs it.
 
 - **Deployed:** merge to `master` — the *DB Migrate* workflow runs `make skills-sync` on `development`, then `staging`, replacing the table with the files (deleting rows whose file is gone). No image tag, no redeploy. Revert the commit to roll back.
 - **Local:** edit the file, then run `make skills-sync` with `SUPABASE_DB_URL` pointing at the database your local services use. The edit applies on the next request. (docker-compose no longer mounts the skills folder.) Use your own Supabase project for this: a sync replaces the whole table, so running it against the shared `development` database changes the skills for everyone there until CI's next sync.

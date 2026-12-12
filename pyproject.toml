@@ -62,7 +62,53 @@ testpaths = ["tests"]
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.17",
     "pre-commit>=4.6.2",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
+]
+
+[tool.importlinter]
+root_packages = ["api", "service", "domain", "infra", "shared", "receiver", "worker", "scheduler"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Layers point inward: entry points, api, service, infra, domain, shared"
+type = "layers"
+layers = ["receiver | worker | scheduler", "api", "service", "infra", "domain", "shared"]
+
+[[tool.importlinter.contracts]]
+name = "api reaches infra only through a service"
+type = "forbidden"
+source_modules = ["api"]
+forbidden_modules = ["infra"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "domain and shared stay pure: no vendor SDK, driver or client"
+type = "forbidden"
+source_modules = ["domain", "shared"]
+forbidden_modules = ["openai", "redis", "psycopg", "httpx", "slack_sdk", "fastapi", "rq", "pypdf", "openpyxl"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "api and service hold no driver or vendor SDK"
+type = "forbidden"
+source_modules = ["api", "service"]
+forbidden_modules = ["psycopg", "redis", "httpx", "fastapi", "openpyxl", "pypdf"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Entry points reach infra only through their composition root"
+type = "forbidden"
+source_modules = ["receiver.app", "worker.tasks", "worker.seed_characters", "scheduler.app"]
+forbidden_modules = ["infra"]
+allow_indirect_imports = true
+# Known deviations, each to be fixed by moving the call behind a service (see .claude/rules/layered-architecture.md "Existing code"):
+# the receiver opens the form modal with Slack's views.open itself (a documented exception in architecture.md), and the worker's tasks
+# post and update the Slack messages of a reply and record a thread's messages in the conversation history.
+ignore_imports = [
+    "receiver.app -> infra.clients.slack",
+    "worker.tasks -> infra.clients.slack",
+    "worker.tasks -> infra.cache.chat_history",
 ]

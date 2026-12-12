@@ -4,10 +4,10 @@ import pytest
 from rq.timeouts import JobTimeoutException
 from slack_sdk.errors import SlackApiError, SlackRequestError
 
-from agent.agent import AgentReply
-from agent.dispatch import UnattendedRun
-from bots.core.models import BotConfig
-from characters.core.models import Character
+from domain.agent.tools import UnattendedRun
+from domain.bots.models import BotConfig
+from domain.characters.models import Character
+from service.agent.agent import AgentReply
 from worker import tasks
 
 BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret")

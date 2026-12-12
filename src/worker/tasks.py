@@ -5,13 +5,13 @@ import re
 
 from slack_sdk.errors import SlackApiError, SlackClientError
 
-from agent.access_control import review, submission
-from agent.agent import AgentReply, run_agent, summarize_answer
-from agent.dispatch import UnattendedRun
-from agent.history import record_thread_messages
-from agent.pr_reminders.service import run_reminder
-from characters.core.models import Character
-from connectors import slack
+from domain.agent.tools import UnattendedRun
+from domain.characters.models import Character
+from infra.cache.chat_history import record_thread_messages
+from infra.clients import slack
+from service.access_control import review, submission
+from service.agent.agent import AgentReply, run_agent, summarize_answer
+from service.pr_reminders import run_reminder
 from worker import wiring
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -129,7 +129,7 @@ def reply_to_mention(
     thinking = wiring.thinking_service().start(channel, thread_ts, bot)
 
     try:
-        answer, character = run_agent(question, thread_ts, channel, user_id=user, bot=bot, services=wiring.tool_services())
+        answer, character = run_agent(question, thread_ts, channel, user_id=user, bot=bot, characters=wiring.character_service(), tool_runner=wiring.tool_dispatcher())
     except Exception as exc:
         log.exception("Agent error: %s", exc)
         answer, character = AgentReply("Sorry, I ran into an error while processing your question. Please try again :hugging_face:.")
@@ -183,7 +183,13 @@ def process_scheduled_question(channel: str, question: str, bot_id: str, run_as:
 
     try:
         answer, character = run_agent(
-            question, header_ts, channel, bot=bot, services=wiring.tool_services(), unattended=UnattendedRun(frozenset({"channel_analysis"}), run_as)
+            question,
+            header_ts,
+            channel,
+            bot=bot,
+            characters=wiring.character_service(),
+            tool_runner=wiring.tool_dispatcher(),
+            unattended=UnattendedRun(frozenset({"channel_analysis"}), run_as),
         )
         summary = summarize_answer(question, answer, character)
     except Exception as exc:
@@ -211,7 +217,7 @@ def process_scheduled_question(channel: str, question: str, bot_id: str, run_as:
 
 
 def process_pr_reminder(schedule_id: str, bot_id: str) -> None:
-    """Run one tick of the PR reminder in the `schedules` row `schedule_id`; see agent.pr_reminders.service.run_reminder.
+    """Run one tick of the PR reminder in the `schedules` row `schedule_id`; see service.pr_reminders.run_reminder.
 
     It posts into the PRs' own threads, so there is no reply to return.
     """
@@ -219,7 +225,7 @@ def process_pr_reminder(schedule_id: str, bot_id: str) -> None:
 
 
 def process_dataset_sync(schedule_id: str, bot_id: str) -> None:
-    """Run one tick of the dataset sync in the `schedules` row `schedule_id`; see dataset_sync.core.service.DatasetSyncService.run_scheduled_sync.
+    """Run one tick of the dataset sync in the `schedules` row `schedule_id`; see service.dataset_sync.DatasetSyncService.run_scheduled_sync.
 
     It is silent on success and reports a failure in the schedule's channel, so there is no reply to return.
     """
@@ -254,7 +260,7 @@ def process_data_access_submission(
 ) -> str:
     """Load the bot and hand a submitted data access request form to the access-control flow.
 
-    See agent.access_control.submission.submit_data_access_request for what this does.
+    See service.access_control.submission.submit_data_access_request for what this does.
 
     Returns:
         The Slack message timestamp (ts) of the last posted review-request chunk.

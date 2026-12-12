@@ -72,4 +72,4 @@ docker compose logs -f worker
 - `settings.skills` lists the routed skills the bot may use; an empty or missing list means none. A skill added later reaches the bot only when its name is added to the list (`/add-skill`)
 - Multiple bots can run against the same receiver/worker/scheduler deployment
 - Admin users listed in `settings.admin_users` can manage schedules (and use the other admin tools) via the bot
-- To let this bot handle data access requests (the `request_data_access` tool / `11_data_access_requests.md` skill), also insert a row per request type into `access_request_categories` (`bot_id`, `request_type`, `channel_ids`, `reviewers`) — see `src/migrations/V2__access_request_categories.sql`. Without a matching row, the tool always refuses.
+- To let this bot handle data access requests (the `request_data_access` tool / `11_data_access_requests.md` skill), also insert a row per request type into `access_request_categories` (`bot_id`, `request_type`, `channel_ids`, `reviewers`) — see `src/infra/db/migrations/V2__access_request_categories.sql`. Without a matching row, the tool always refuses.

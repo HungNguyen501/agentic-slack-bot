@@ -23,11 +23,11 @@ import pytest
 from psycopg import errors
 from psycopg.rows import dict_row
 
-from bots.core.errors import BotNotFoundError
-from bots.core.models import BotSettings, BotSettingsChange, ThinkingAnimation, ThinkingChange
-from bots.infra.supabase_bots import SupabaseBotRepository
+from domain.bots.errors import BotNotFoundError
+from domain.bots.models import BotSettings, BotSettingsChange, ThinkingAnimation, ThinkingChange
+from infra.db.bots import SupabaseBotRepository
 
-MIGRATIONS = Path(__file__).parents[2] / "src" / "migrations"
+MIGRATIONS = Path(__file__).parents[2] / "src" / "infra" / "db" / "migrations"
 V18 = MIGRATIONS / "V18__bots_thinking_animation.sql"
 V19 = MIGRATIONS / "V19__bots_settings.sql"
 DB_URL = os.environ.get("MIGRATION_TEST_DB_URL")
@@ -173,7 +173,7 @@ def repo(conn):
     def connect():
         yield conn  # the fixture owns the connection (and its rollback); the adapter's `with` must not close it
 
-    with patch("bots.infra.supabase_bots.connect", connect):
+    with patch("infra.db.bots.connect", connect):
         yield SupabaseBotRepository()
 
 

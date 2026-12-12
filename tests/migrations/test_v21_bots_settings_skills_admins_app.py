@@ -17,10 +17,10 @@ import pytest
 from psycopg import errors
 from psycopg.rows import dict_row
 
-from bots.core.models import BotSettingsChange, ThinkingChange
-from bots.infra.supabase_bots import SupabaseBotRepository
+from domain.bots.models import BotSettingsChange, ThinkingChange
+from infra.db.bots import SupabaseBotRepository
 
-MIGRATIONS = Path(__file__).parents[2] / "src" / "migrations"
+MIGRATIONS = Path(__file__).parents[2] / "src" / "infra" / "db" / "migrations"
 V18, V19, V20, V21 = (next(MIGRATIONS.glob(f"V{number}__*.sql")) for number in (18, 19, 20, 21))
 DB_URL = os.environ.get("MIGRATION_TEST_DB_URL")
 
@@ -266,7 +266,7 @@ def repo(conn):
     def connect():
         yield conn  # the fixture owns the connection (and its rollback); the adapter's `with` must not close it
 
-    with patch("bots.infra.supabase_bots.connect", connect):
+    with patch("infra.db.bots.connect", connect):
         yield SupabaseBotRepository()
 
 

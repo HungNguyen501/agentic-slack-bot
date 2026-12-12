@@ -6,7 +6,7 @@ starting together is harmless. A character an admin deleted comes back on the ne
 """
 import logging
 
-from characters.core.errors import CharacterStorageError, InvalidSeedError
+from domain.characters.errors import CharacterStorageError, InvalidSeedError
 from worker import wiring
 
 log = logging.getLogger("worker.seed_characters")

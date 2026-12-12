@@ -12,7 +12,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-MIGRATION = Path(__file__).parents[2] / "src" / "migrations" / "V12__schedules_timezone.sql"
+MIGRATION = Path(__file__).parents[2] / "src" / "infra" / "db" / "migrations" / "V12__schedules_timezone.sql"
 DB_URL = os.environ.get("MIGRATION_TEST_DB_URL")
 
 pytestmark = pytest.mark.skipif(not DB_URL, reason="needs MIGRATION_TEST_DB_URL pointing at a throwaway Postgres")

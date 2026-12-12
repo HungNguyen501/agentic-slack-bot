@@ -1,31 +1,32 @@
 """Composition root of the worker service: the one place that builds adapters and the use cases that run on them."""
 import functools
 
-from characters.core.configs import CharactersConfigs
-from agent.dispatch import ToolServices
-from agent.pr_reminders.message import VOICE_SPEC as PR_REMINDER_VOICE_SPEC
-from bots.core.ports import BotRepository
-from bots.core.service import BotSettingsService
-from bots.core.thinking import ThinkingService
-from bots.infra.slack_thinking import SlackThinkingMessages
-from bots.infra.supabase_bots import SupabaseBotRepository
-from channel_analysis.core.service import ChannelAnalysisService
-from channel_analysis.infra.openai_extraction import OpenAIExtractionModel
-from channel_analysis.infra.slack_files import SlackChannelFiles
-from channel_analysis.infra.slack_history import SlackChannelHistory
-from characters.core.service import CharacterService
-from characters.infra.files_source import FilesCharacterSource
-from characters.infra.known_skills import SupabaseKnownSkills
-from characters.infra.redis_thread_characters import RedisThreadCharacterStore
-from characters.infra.supabase_characters import SupabaseCharacterRepository
-from common.configs import AgentConfigs, Configs
-from connectors.redis_client import client as redis_client
-from dataset_sync.core.service import DatasetSyncService
-from dataset_sync.infra.databricks_fetcher import DatabricksDatasetFetcher
-from dataset_sync.infra.slack_notifier import SlackFailureNotifier
-from dataset_sync.infra.supabase_datasets import SupabaseDatasetRepository
-from schedules.core.ports import ScheduleRepository
-from schedules.infra.supabase_schedules import SupabaseScheduleRepository
+from api.dispatch import ToolDispatcher, ToolServices
+from domain.bots.ports import BotRepository
+from domain.characters.configs import CharactersConfigs
+from domain.pr_reminders.message import VOICE_SPEC as PR_REMINDER_VOICE_SPEC
+from domain.schedules.ports import ScheduleRepository
+from infra.cache.redis_client import client as redis_client
+from infra.cache.redis_thread_characters import RedisThreadCharacterStore
+from infra.clients.databricks_fetcher import DatabricksDatasetFetcher
+from infra.clients.openai_extraction import OpenAIExtractionModel
+from infra.clients.slack_files import SlackChannelFiles
+from infra.clients.slack_history import SlackChannelHistory
+from infra.clients.slack_notifier import SlackFailureNotifier
+from infra.clients.slack_thinking import SlackThinkingMessages
+from infra.db.bots import SupabaseBotRepository
+from infra.db.characters import SupabaseCharacterRepository
+from infra.db.datasets import SupabaseDatasetRepository
+from infra.db.known_skills import SupabaseKnownSkills
+from infra.db.schedules import SupabaseScheduleRepository
+from infra.files.character_files_source import FilesCharacterSource
+from service.access_control.request_form import DataAccessFormService
+from service.bots.settings import BotSettingsService
+from service.bots.thinking import ThinkingService
+from service.channel_analysis.service import ChannelAnalysisService
+from service.characters import CharacterService
+from service.dataset_sync import DatasetSyncService
+from shared.configs import AgentConfigs, Configs
 
 
 @functools.cache
@@ -73,6 +74,11 @@ def channel_analysis_service() -> ChannelAnalysisService:
 
 
 @functools.cache
+def data_access_form_service() -> DataAccessFormService:
+    return DataAccessFormService(SupabaseDatasetRepository())
+
+
+@functools.cache
 def tool_services() -> ToolServices:
     return ToolServices(
         schedules=schedule_repository(),
@@ -80,4 +86,10 @@ def tool_services() -> ToolServices:
         characters=character_service(),
         channel_analysis=channel_analysis_service(),
         bot_settings=bot_settings_service(),
+        data_access=data_access_form_service(),
     )
+
+
+@functools.cache
+def tool_dispatcher() -> ToolDispatcher:
+    return ToolDispatcher(tool_services())

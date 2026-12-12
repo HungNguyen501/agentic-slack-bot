@@ -27,9 +27,9 @@ jobs:
         with:
           filters: |
             migrations:
-              - 'src/migrations/**'
+              - 'src/infra/db/migrations/**'
             skills:
-              - 'src/agent/skills/files/**'
+              - 'src/resources/skills/**'
 
   migrate-dev:
     name: Flyway migrate (development)

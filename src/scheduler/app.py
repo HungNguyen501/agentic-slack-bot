@@ -2,16 +2,16 @@
 import hashlib
 import logging
 import time
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import redis
 import rq
 from croniter import croniter
 
-from common.configs import Configs
-from schedules.core.models import Schedule
+from domain.schedules.models import Schedule
 from scheduler import wiring
+from shared.configs import Configs
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("scheduler")
