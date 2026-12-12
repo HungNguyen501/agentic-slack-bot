@@ -2,8 +2,6 @@
 import functools
 import logging
 import re
-import threading
-import time
 
 from slack_sdk.errors import SlackApiError, SlackClientError
 
@@ -12,7 +10,6 @@ from agent.agent import AgentReply, run_agent, summarize_answer
 from agent.dispatch import UnattendedRun
 from agent.history import record_thread_messages
 from agent.pr_reminders.service import run_reminder
-from bots.core.models import BotConfig
 from characters.core.models import Character
 from connectors import slack
 from worker import wiring
@@ -22,23 +19,10 @@ log = logging.getLogger("worker")
 
 
 class WorkerConfigs:
-    """The mention pattern and the pacing of the thinking animation."""
+    """The mention pattern."""
 
     # Any Slack mention token like <@U12345>; the fallback when the bot's own user id can't be looked up.
     MENTION_RE = re.compile(r"<@[^>]+>\s*", re.UNICODE)
-
-    THINKING_INTERVAL_SECONDS = 1.0
-    MIN_GLOBAL_UPDATE_GAP_SECONDS = 1.0
-
-
-# Every conversation's animation thread shares this lock/timestamp so this worker process
-# never fires more than one chat.update per _MIN_GLOBAL_UPDATE_GAP_SECONDS in total, no matter
-# how many conversations are animating at once — otherwise N concurrent conversations means N
-# concurrent update loops with no coordination, which is what actually burns Slack's shared
-# per-workspace chat.update rate limit. This is per-process only (each worker replica has its
-# own budget); fine at this app's scale, but move to a Redis-backed limiter if that stops holding.
-_animation_lock = threading.Lock()
-_last_animation_update = 0.0
 
 
 @functools.cache
@@ -57,75 +41,6 @@ def _strip_bot_mention(text: str, bot_token: str) -> str:
         log.warning("Could not look up the bot's user id; stripping every mention from the request")
         return WorkerConfigs.MENTION_RE.sub("", text).strip()
     return bot_mention.sub("", text).strip()
-
-
-def _throttled_animation_update(channel: str, ts: str, text: str, token: str) -> None:
-    """Send one animation frame, dropping it (not queuing it) if another thread just updated.
-
-    A dropped frame just means this conversation's dots don't advance this tick — harmless,
-    since it's decorative. Raises SlackApiError on an actual Slack-side failure (including a
-    429), left for the caller to handle.
-    """
-    global _last_animation_update
-    with _animation_lock:
-        now = time.monotonic()
-        if now - _last_animation_update < WorkerConfigs.MIN_GLOBAL_UPDATE_GAP_SECONDS:
-            return
-        _last_animation_update = now
-    slack.update_message(channel, ts, text, token=token)
-
-
-def _animate_thinking(channel: str, ts: str, token: str, stop_event: threading.Event, emoji: str) -> None:
-    """Grow the placeholder message by one `emoji` every THINKING_INTERVAL_SECONDS until stop_event is set.
-
-    Runs on its own thread alongside the (potentially slow) agent loop so the user sees the
-    bot visibly working rather than a static message. stop_event.wait() doubles as the sleep,
-    so setting the event both ends the loop and skips any remaining wait immediately.
-    """
-    frame = 0
-    while not stop_event.wait(WorkerConfigs.THINKING_INTERVAL_SECONDS):
-        frame += 1
-        text = " ".join([emoji] * frame)
-        try:
-            _throttled_animation_update(channel, ts, text, token)
-        except SlackApiError as exc:
-            if exc.response is not None and exc.response.status_code == 429:
-                # Actually rate-limited despite the throttle (e.g. other traffic on this
-                # token) — back off for exactly as long as Slack says, then keep animating
-                # rather than giving up on the rest of this conversation's animation.
-                retry_after = float(exc.response.headers.get("Retry-After", 1))
-                log.warning("Thinking-animation rate-limited; backing off %.1fs", retry_after)
-                stop_event.wait(retry_after)
-                continue
-            log.exception("Thinking-animation update failed")
-            return
-        except Exception:
-            log.exception("Thinking-animation update failed")
-            return
-
-
-def _start_thinking(channel: str, thread_ts: str, bot: BotConfig) -> tuple[str, threading.Event, threading.Thread | None]:
-    """Post the bot's thinking placeholder and, unless an admin turned the animation off, start animating it.
-
-    Returns the placeholder's ts, the event that stops the animation and the animation thread (None when it is off).
-    """
-    thinking_ts = slack.post_message(channel, bot.settings.thinking.emoji, thread_ts, token=bot.bot_token)
-    stop_animation = threading.Event()
-    if not bot.settings.thinking.enabled:
-        return thinking_ts, stop_animation, None
-    animation_thread = threading.Thread(
-        target=_animate_thinking,
-        args=(channel, thinking_ts, bot.bot_token, stop_animation, bot.settings.thinking.emoji),
-        daemon=True,
-    )
-    animation_thread.start()
-    return thinking_ts, stop_animation, animation_thread
-
-
-def _stop_thinking(stop_animation: threading.Event, animation_thread: threading.Thread | None) -> None:
-    stop_animation.set()
-    if animation_thread:
-        animation_thread.join()
 
 
 def _post_as_character(channel: str, thread_ts: str, chunks: list[str], character: Character, token: str) -> str:
@@ -182,7 +97,7 @@ def reply_to_mention(
         # Approval does real I/O (Databricks principal resolution, GitHub PR creation) that
         # can take a few seconds, so give the same "working on it" feedback as the agent loop
         # below rather than leaving the reviewer staring at silence.
-        thinking_ts, stop_animation, animation_thread = _start_thinking(channel, thread_ts, bot)
+        thinking = wiring.thinking_service().start(channel, thread_ts, bot)
 
         try:
             result = review.handle_review_decision(bot, channel, thread_ts, user, decision, request_id)
@@ -190,15 +105,15 @@ def reply_to_mention(
             log.exception("Review decision error: %s", exc)
             result = "Sorry, something went wrong while processing that review decision."
         finally:
-            _stop_thinking(stop_animation, animation_thread)
+            thinking.stop()
 
-        slack.update_message(channel, thinking_ts, result, token=bot.bot_token)
+        slack.update_message(channel, thinking.ts, result, token=bot.bot_token)
         record_thread_messages(
             thread_ts,
             {"role": "user", "content": f"<@{user}> said: {question}"},
             {"role": "assistant", "content": result},
         )
-        return thinking_ts
+        return thinking.ts
 
     if not question:
         answer = (
@@ -211,7 +126,7 @@ def reply_to_mention(
     # Posted immediately (before the potentially slow agent loop) and animated in place while
     # it runs, so the user sees the bot visibly working rather than staring at silence for
     # however long the tool-calling loop takes.
-    thinking_ts, stop_animation, animation_thread = _start_thinking(channel, thread_ts, bot)
+    thinking = wiring.thinking_service().start(channel, thread_ts, bot)
 
     try:
         answer, character = run_agent(question, thread_ts, channel, user_id=user, bot=bot, services=wiring.tool_services())
@@ -219,14 +134,14 @@ def reply_to_mention(
         log.exception("Agent error: %s", exc)
         answer, character = AgentReply("Sorry, I ran into an error while processing your question. Please try again :hugging_face:.")
     finally:
-        # Stop and join before touching thinking_ts ourselves — otherwise a final animation
+        # Stop and join before touching thinking.ts ourselves — otherwise a final animation
         # edit still in flight could land after (and clobber) the real answer below.
-        _stop_thinking(stop_animation, animation_thread)
+        thinking.stop()
 
     if not answer:
         # run_agent returns "" when a tool call already posted everything the user needs
         # (e.g. the data access request button) — remove the placeholder, nothing left to reply with.
-        slack.delete_message(channel, thinking_ts, token=bot.bot_token)
+        slack.delete_message(channel, thinking.ts, token=bot.bot_token)
         return thread_ts
 
     chunks = slack.split_message(answer)
@@ -234,10 +149,10 @@ def reply_to_mention(
         # chat.update can't change a message's sender, so the placeholder (posted before the router picked the character)
         # is replaced by new messages under the character's name and icon.
         ts = _post_as_character(channel, thread_ts, chunks, character, bot.bot_token)
-        _delete_placeholder(channel, thinking_ts, bot.bot_token)
+        _delete_placeholder(channel, thinking.ts, bot.bot_token)
     else:
-        slack.update_message(channel, thinking_ts, chunks[0], token=bot.bot_token)
-        ts = thinking_ts
+        slack.update_message(channel, thinking.ts, chunks[0], token=bot.bot_token)
+        ts = thinking.ts
         for chunk in chunks[1:]:
             ts = slack.post_message(channel, chunk, thread_ts, token=bot.bot_token)
     log.info("Posted reply (%d chunk(s)) to %s (thread %s)", len(chunks), channel, thread_ts)

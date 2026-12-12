@@ -1,5 +1,4 @@
-import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from rq.timeouts import JobTimeoutException
@@ -7,11 +6,18 @@ from slack_sdk.errors import SlackApiError, SlackRequestError
 
 from agent.agent import AgentReply
 from agent.dispatch import UnattendedRun
-from bots.core.models import BotConfig, BotSettings, ThinkingAnimation
+from bots.core.models import BotConfig
 from characters.core.models import Character
 from worker import tasks
 
 BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret")
+
+
+def with_placeholder(wiring, ts="placeholder-ts"):
+    """Make the patched wiring's thinking service hand out a placeholder with this ts; returns the placeholder."""
+    placeholder = wiring.thinking_service.return_value.start.return_value
+    placeholder.ts = ts
+    return placeholder
 
 
 def test_process_pr_reminder_runs_the_reminder_for_the_loaded_bot():
@@ -74,10 +80,10 @@ def test_reply_to_mention_gives_the_agent_the_other_people_the_request_names():
     with (
         patch("worker.tasks.wiring", autospec=True) as wiring,
         patch("worker.tasks.slack", autospec=True) as slack,
-        patch("worker.tasks._animate_thinking", autospec=True),
         patch("worker.tasks.run_agent", autospec=True, return_value=AgentReply("done")) as run_agent,
     ):
         wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        with_placeholder(wiring)
         slack.get_bot_user_id.return_value = "UBOT"
         slack.split_message.side_effect = lambda text: [text]
         tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> remind <@U1> <@U2> about this PR")
@@ -104,13 +110,13 @@ def mention():
         with (
             patch("worker.tasks.wiring", autospec=True) as wiring,
             patch("worker.tasks.slack", autospec=True) as slack,
-            patch("worker.tasks._animate_thinking", autospec=True),
-            patch("worker.tasks.run_agent", autospec=True, return_value=reply, side_effect=error),
+                patch("worker.tasks.run_agent", autospec=True, return_value=reply, side_effect=error),
         ):
             wiring.bot_repository.return_value.get_by_id.return_value = BOT
+            with_placeholder(wiring)
             slack.get_bot_user_id.return_value = "UBOT"
             slack.split_message.side_effect = lambda text: text.split("|")
-            slack.post_message.side_effect = ["placeholder-ts", "reply-ts-1", "reply-ts-2"]
+            slack.post_message.side_effect = ["reply-ts-1", "reply-ts-2"]
             ts = tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> which tables?")
         return slack, ts
 
@@ -129,7 +135,7 @@ def test_a_reply_without_a_character_replaces_the_placeholder_in_place(mention):
 def test_a_reply_with_a_character_is_posted_under_its_name_and_icon_and_the_placeholder_removed(mention):
     slack, ts = mention(AgentReply("one|two", ANNA))
 
-    posted = slack.post_message.call_args_list[1:]
+    posted = slack.post_message.call_args_list
     assert [call.args[1] for call in posted] == ["one", "two"]
     assert all(call.args[2] == "1.0" and call.kwargs == {"token": "xoxb-test", "username": "Anna", "icon_emoji": ":star:"} for call in posted)
     slack.update_message.assert_not_called()
@@ -141,7 +147,7 @@ def test_the_placeholder_is_deleted_after_the_answer_is_posted(mention):
     slack, _ = mention(AgentReply("one", ANNA))
 
     names = [name for name, *_ in slack.mock_calls if name in {"post_message", "delete_message"}]
-    assert names == ["post_message", "post_message", "delete_message"]
+    assert names == ["post_message", "delete_message"]
 
 
 @pytest.mark.parametrize(
@@ -163,7 +169,7 @@ def test_a_reply_is_posted_once_even_when_the_placeholder_cannot_be_deleted(ment
         slack, ts = mention(AgentReply("one", ANNA))
 
     assert ts == "reply-ts-1"
-    assert [call.args[1] for call in slack.post_message.call_args_list[1:]] == ["one"]
+    assert [call.args[1] for call in slack.post_message.call_args_list] == ["one"]
 
 
 def test_an_agent_that_raises_gets_the_plain_apology_in_place(mention):
@@ -257,10 +263,10 @@ def test_a_mention_never_gets_unattended_categories():
     with (
         patch("worker.tasks.wiring", autospec=True) as wiring,
         patch("worker.tasks.slack", autospec=True) as slack,
-        patch("worker.tasks._animate_thinking", autospec=True),
         patch("worker.tasks.run_agent", autospec=True, return_value=AgentReply("done")) as run_agent,
     ):
         wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        with_placeholder(wiring)
         slack.get_bot_user_id.return_value = "UBOT"
         slack.split_message.side_effect = lambda text: [text]
         tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> hi")
@@ -272,10 +278,10 @@ def test_a_job_timeout_in_the_agent_is_one_apology_and_not_a_failed_job_that_rq_
     with (
         patch("worker.tasks.wiring", autospec=True) as wiring,
         patch("worker.tasks.slack", autospec=True) as slack,
-        patch("worker.tasks._animate_thinking", autospec=True),
         patch("worker.tasks.run_agent", autospec=True, side_effect=JobTimeoutException("Task exceeded maximum timeout value (600 seconds)")),
     ):
         wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        with_placeholder(wiring)
         slack.get_bot_user_id.return_value = "UBOT"
         slack.split_message.side_effect = lambda text: [text]
         slack.post_message.return_value = "thinking-ts"
@@ -284,77 +290,55 @@ def test_a_job_timeout_in_the_agent_is_one_apology_and_not_a_failed_job_that_rq_
     assert "Sorry, I ran into an error" in slack.update_message.call_args.args[2]
 
 
-# --- the thinking animation of a bot ---------------------------------------------------------------
+# --- the thinking placeholder in a mention ---------------------------------------------------------
 
-def test_the_animation_grows_by_one_of_the_bots_emoji_each_tick(monkeypatch):
-    monkeypatch.setattr(tasks.WorkerConfigs, "THINKING_INTERVAL_SECONDS", 0)
-    stop = threading.Event()
-    frames = []
-
-    def record(channel, ts, text, token):
-        frames.append(text)
-        if len(frames) == 3:
-            stop.set()
-
-    with patch("worker.tasks._throttled_animation_update", autospec=True, side_effect=record):
-        tasks._animate_thinking("C1", "1.5", "xoxb-test", stop, ":eyes:")
-
-    assert frames == [":eyes:", ":eyes: :eyes:", ":eyes: :eyes: :eyes:"]
-
-
-def test_a_new_mention_posts_and_animates_the_bots_emoji():
-    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(ThinkingAnimation(":hourglass:")))
+def test_a_new_mention_starts_the_placeholder_for_the_loaded_bot_and_stops_it_before_the_answer():
     with (
-        patch("worker.tasks.threading.Thread", autospec=True) as thread,
         patch("worker.tasks.wiring", autospec=True) as wiring,
         patch("worker.tasks.slack", autospec=True) as slack,
         patch("worker.tasks.run_agent", autospec=True, return_value=AgentReply("done")),
     ):
-        wiring.bot_repository.return_value.get_by_id.return_value = bot
+        wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        thinking = with_placeholder(wiring)
         slack.get_bot_user_id.return_value = "UBOT"
         slack.split_message.side_effect = lambda text: [text]
-        slack.post_message.return_value = "placeholder-ts"
+        calls = Mock()
+        calls.attach_mock(thinking.stop, "stop")
+        calls.attach_mock(slack.update_message, "update_message")
         tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> which tables?")
 
-    assert slack.post_message.call_args_list[0].args[:3] == ("C1", ":hourglass:", "1.0")
-    assert thread.call_args.kwargs["args"][-1] == ":hourglass:"
-    thread.return_value.start.assert_called_once_with()
-    thread.return_value.join.assert_called_once_with()
-
-
-def test_with_the_animation_off_the_placeholder_stays_static_and_is_still_replaced_by_the_answer():
-    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(ThinkingAnimation(":eyes:", False)))
-    with (
-        patch("worker.tasks.threading.Thread", autospec=True) as thread,
-        patch("worker.tasks.wiring", autospec=True) as wiring,
-        patch("worker.tasks.slack", autospec=True) as slack,
-        patch("worker.tasks.run_agent", autospec=True, return_value=AgentReply("done")),
-    ):
-        wiring.bot_repository.return_value.get_by_id.return_value = bot
-        slack.get_bot_user_id.return_value = "UBOT"
-        slack.split_message.side_effect = lambda text: [text]
-        slack.post_message.return_value = "placeholder-ts"
-        tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> which tables?")
-
-    thread.assert_not_called()
-    assert slack.post_message.call_args_list[0].args[:3] == ("C1", ":eyes:", "1.0")
+    wiring.thinking_service.return_value.start.assert_called_once_with("C1", "1.0", BOT)
+    assert [name for name, *_ in calls.mock_calls] == ["stop", "update_message"]
     slack.update_message.assert_called_once_with("C1", "placeholder-ts", "done", token="xoxb-test")
 
 
-def test_a_review_decision_uses_the_same_placeholder():
-    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(ThinkingAnimation(":eyes:", False)))
+def test_the_placeholder_is_stopped_even_when_the_agent_raises():
     with (
-        patch("worker.tasks.threading.Thread", autospec=True) as thread,
+        patch("worker.tasks.wiring", autospec=True) as wiring,
+        patch("worker.tasks.slack", autospec=True) as slack,
+        patch("worker.tasks.run_agent", autospec=True, side_effect=RuntimeError("boom")),
+    ):
+        wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        thinking = with_placeholder(wiring)
+        slack.get_bot_user_id.return_value = "UBOT"
+        slack.split_message.side_effect = lambda text: [text]
+        tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> which tables?")
+
+    thinking.stop.assert_called_once_with()
+
+
+def test_a_review_decision_uses_the_same_placeholder():
+    with (
         patch("worker.tasks.wiring", autospec=True) as wiring,
         patch("worker.tasks.slack", autospec=True) as slack,
         patch("worker.tasks.review.handle_review_decision", autospec=True, return_value="approved"),
         patch("worker.tasks.record_thread_messages", autospec=True),
     ):
-        wiring.bot_repository.return_value.get_by_id.return_value = bot
+        wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        thinking = with_placeholder(wiring)
         slack.get_bot_user_id.return_value = "UBOT"
-        slack.post_message.return_value = "placeholder-ts"
         tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> approve 6f1c2a9e-1b7d-4c1e-9a55-3f0c2d7e8a11")
 
-    thread.assert_not_called()
-    assert slack.post_message.call_args_list[0].args[:3] == ("C1", ":eyes:", "1.0")
+    wiring.thinking_service.return_value.start.assert_called_once_with("C1", "1.0", BOT)
+    thinking.stop.assert_called_once_with()
     slack.update_message.assert_called_once_with("C1", "placeholder-ts", "approved", token="xoxb-test")

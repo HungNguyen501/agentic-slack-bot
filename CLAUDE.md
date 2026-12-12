@@ -220,8 +220,9 @@ src/
     wiring.py                # Composition root: builds the migrated features' adapters + use cases, and the `ToolServices` the agent loop's tools run on
   # Migrated to the layered layout (layered-architecture.md): <feature>/{core,infra,presentation}/
   bots/
-    core/                    # BotConfig model (with its `BotSettings`), BotSettingsChange / ThinkingChange (what an update asks for), BotRepository port, BotNotFoundError / ThinkingAnimationError, configs.py (BotsConfigs: the registry query, the default thinking emoji and its wording), thinking.py (emoji shortcode rule, pure), BotSettingsService (get / update the thinking animation)
+    core/                    # BotConfig model (with its `BotSettings`), BotSettingsChange / ThinkingChange (what an update asks for), BotRepository port, BotNotFoundError / ThinkingAnimationError, configs.py (BotsConfigs: the registry query, the default thinking emoji and its wording), thinking.py (emoji shortcode rule, and `ThinkingService`: posts the placeholder and animates it behind the `ThinkingMessages` port, with the per-process update throttle), BotSettingsService (get / update the thinking animation)
     infra/supabase_bots.py   # Bot registry in Supabase; token + signing secret from Vault
+    infra/slack_thinking.py  # ThinkingMessages on connectors/slack.py (a 429 becomes MessageRateLimitedError)
     presentation/tools.py    # get_thinking_animation / update_thinking_animation handlers
   schedules/
     core/                    # Schedule / AddedReminder / AddedDatasetSync models, ScheduleRepository port
