@@ -37,7 +37,7 @@ description: <one sentence starting with "Use when...">
 ---
 ```
 
-- `name` must be unique across all skills; it's used for per-bot `enabled_skills` allowlisting
+- `name` must be unique across all skills; it's what a bot's `settings.skills` list names
 - `always: true` loads the skill on every request regardless of routing
 - `description` is the only text the router model sees when selecting skills — write it precisely
 
@@ -53,7 +53,7 @@ description: <one sentence starting with "Use when...">
 - Router model is `gpt-6.1-sol` by default (`ROUTER_MODEL` env var)
 - Router receives: skill descriptions + the user's question + last few conversation turns
 - If the router errors, all enabled skills are loaded (fail-open)
-- Per-bot `enabled_skills` array in Supabase gates which skills are available; empty array = all skills enabled
+- The per-bot `settings.skills` list in Supabase gates which routed (`always: false`) skills the router may pick; an empty or missing list = none, and `always: true` skills load for every bot. A new skill is in no bot's list until an operator adds its name (`/add-skill`)
 
 ## Updating Skills
 

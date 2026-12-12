@@ -117,7 +117,7 @@ def collect_links(
         raise
 
     finished_reactions = (AgentConfigs.PR_REMINDER_APPROVED_REACTION, AgentConfigs.PR_REMINDER_CLOSED_REACTION)
-    scanned = links_from_messages(messages, channel, own_app_id=bot.app_id, finished_reactions=finished_reactions)
+    scanned = links_from_messages(messages, channel, own_app_id=bot.settings.app_id, finished_reactions=finished_reactions)
     return ScanResult(merge_links(scanned, links_from_urls(typed_urls or [], channel, thread_ts)), truncated)
 
 

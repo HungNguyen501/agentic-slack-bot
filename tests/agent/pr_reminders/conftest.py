@@ -1,11 +1,11 @@
 import pytest
 
-from bots.core.models import BotConfig
+from bots.core.models import BotConfig, BotSettings
 
 
 @pytest.fixture
 def bot():
-    return BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", app_id="A_BOT")
+    return BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(app_id="A_BOT"))
 
 
 @pytest.fixture

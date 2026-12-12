@@ -86,7 +86,7 @@ def dispatch_tool(
         args: Parsed JSON arguments from the LLM tool call.
         user_id: Slack user ID of the requester.
         admin_users: Per-bot set of Slack user IDs allowed to manage schedules.
-        bot: Per-bot config carrying bot_id, bot_token, admin_users, enabled_skills.
+        bot: Per-bot config carrying bot_id, bot_token and the settings (admin_users, skills, thinking animation).
         channel: Slack channel ID the request was made in.
         thread_ts: Thread timestamp of the conversation.
         services: Use cases and stores for the tools that run on them.

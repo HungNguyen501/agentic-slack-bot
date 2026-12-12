@@ -51,7 +51,7 @@ def get_all() -> list[AgentSkill]:
 - `src/migrations/V<N>__<name>.sql` (Flyway, plain Postgres, lower-case). Pick the next free number. Never edit a migration that has run anywhere — add a new one.
 - `create table if not exists public.<table>`, timestamps as `timestamp with time zone`, and the shared `_set_updated_at()` trigger for `updated_at`.
 - A column named after a SQL keyword (`name`, `always`, `groups`) must be added to `ignore_words` under `references.keywords` in `.sqlfluff`, or `make lint-sql` fails.
-- Per-bot settings are columns on `bots`, never env vars. Reference data shared by every bot is its own table.
+- Per-bot settings are keys of the `bots.settings` document (RFC-008, RFC-009), never env vars and no longer new columns. Reference data shared by every bot is its own table.
 - Update the table's entry in `CLAUDE.md` "Data Models" in the same change.
 
 ## Tests

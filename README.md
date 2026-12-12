@@ -64,17 +64,27 @@ The bot token and signing secret are stored encrypted in [Supabase Vault](https:
 ```sql
 WITH token AS (SELECT vault.create_secret('xoxb-...', 'bot-my-bot-bot-token') AS id),
      signing AS (SELECT vault.create_secret('your_signing_secret', 'bot-my-bot-signing-secret') AS id)
-INSERT INTO bots (id, bot_token_secret_id, signing_secret_secret_id, enabled_skills, admin_users, app_id, active)
+INSERT INTO bots (id, bot_token_secret_id, signing_secret_secret_id, settings, active)
 SELECT
   'my-bot',                          -- unique slug
   token.id,                          -- OAuth bot token from Slack app config
   signing.id,                        -- signing secret from Slack app config
-  '{}',                              -- empty = all skills; or e.g. '{"jobs","billing"}'
-  ARRAY['U08UQ1FG39S'],              -- Slack user IDs allowed to manage schedules
-  'A08XXXXXX',                       -- Slack App ID
+  jsonb_build_object(
+    'skills', '[]'::jsonb,                                -- a new bot starts with no routed skill; give it some below
+    'admin_users', jsonb_build_array('U08UQ1FG39S'),      -- Slack user IDs allowed to manage the bot
+    'app_id', 'A08XXXXXX'                                 -- Slack App ID, unique among active bots
+  ),
   true
 FROM token, signing;
 ```
+
+A bot answers with only the always-loaded skills until its `settings.skills` list names the routed skills it may use. To give it all of them (or list a subset):
+
+```sql
+UPDATE bots SET settings = jsonb_set(settings, '{skills}', (SELECT to_jsonb(array_agg(name ORDER BY filename)) FROM agent_skills WHERE NOT always)) WHERE id = 'my-bot';
+```
+
+Change these values by merging into `settings` (`jsonb_set` or `settings || '{...}'`); replacing the whole document erases the admin list and the app id.
 
 - **Bot token** and **signing secret**: Slack app config → Basic Information / OAuth & Permissions
 - **App ID**: shown as `api_app_id` in any Slack event payload, or on the Slack app's Basic Information page
@@ -132,11 +142,11 @@ Follow-up questions work — the bot remembers the thread conversation for 24 ho
 2. Insert another row into the `bots` table with its token, signing secret, and app ID
 3. No deployment changes needed — the receiver resolves bots dynamically at runtime
 
-Each bot can have its own `enabled_skills` (to restrict what it can answer) and `admin_users` (to control who can manage its schedules).
+Each bot has its own `settings.skills` (the routed skills it may use) and `settings.admin_users` (who can manage it, including its schedules).
 
 ## Scheduled reports
 
-Admins (users in `bot.admin_users`) can ask the bot to repeat a question on a cron cadence: "schedule a report every weekday at 9am UTC in #data-alerts asking about failed jobs" calls the `add_schedule`/`list_schedules`/`update_schedule`/`remove_schedule` agent tools like any other request. A separate `scheduler` service polls the `schedules` table every `SCHEDULER_INTERVAL` seconds and, when one is due, runs the same agent loop and posts the question + answer as a new Slack thread.
+Admins (users in the bot's `settings.admin_users`) can ask the bot to repeat a question on a cron cadence: "schedule a report every weekday at 9am UTC in #data-alerts asking about failed jobs" calls the `add_schedule`/`list_schedules`/`update_schedule`/`remove_schedule` agent tools like any other request. A separate `scheduler` service polls the `schedules` table every `SCHEDULER_INTERVAL` seconds and, when one is due, runs the same agent loop and posts the question + answer as a new Slack thread.
 
 See [`docs/rfc/RFC-001-scheduled-reports.md`](docs/rfc/RFC-001-scheduled-reports.md) for the full design (firing/dedup logic, schema, known gaps).
 
@@ -189,7 +199,7 @@ description: Use when the question is about X, Y, or Z.
 
 The router uses the `description` field to decide when to load it. Set `always: true` to load it on every request regardless.
 
-To restrict a skill to specific bots, set `enabled_skills` on the bot's row in Supabase. An empty array means all skills are available.
+A routed (`always: false`) skill is used by a bot only when its name is in that bot's `settings.skills` list in Supabase; an empty or missing list means no routed skill, and a new skill is in no bot's list until you add it (see `.claude/commands/add-skill.md` for the statement). `always: true` skills load for every bot.
 
 ## Data access requests
 

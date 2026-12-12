@@ -7,7 +7,7 @@ class BotsConfigs:
     # Secrets live in Supabase Vault (see V7 migration); inner joins mean a bot whose secret id
     # no longer resolves is treated as not found rather than half-configured.
     SELECT_BOT = """
-        SELECT b.id, b.enabled_skills, b.admin_users, b.app_id, b.settings,
+        SELECT b.id, b.settings,
                token.decrypted_secret AS bot_token,
                signing.decrypted_secret AS signing_secret
         FROM bots b
@@ -20,6 +20,11 @@ class BotsConfigs:
     SETTINGS_THINKING_KEY = "thinking"
     SETTINGS_EMOJI_KEY = "emoji"
     SETTINGS_ENABLED_KEY = "enabled"
+    # Single values with no feature object around them (RFC-009): the skills the router may pick from for this bot (a list of names), the
+    # Slack users who may manage it, and the Slack app that reaches it.
+    SETTINGS_SKILLS_KEY = "skills"
+    SETTINGS_ADMIN_USERS_KEY = "admin_users"
+    SETTINGS_APP_ID_KEY = "app_id"
 
     # The placeholder a bot posts while the agent works, for a bot that never changed it.
     DEFAULT_THINKING_EMOJI = ":pepe-pray:"

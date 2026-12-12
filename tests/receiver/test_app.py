@@ -1,10 +1,12 @@
 import asyncio
+import json
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from bots.core.models import BotConfig, BotSettings
 from receiver.app import ReceiverConfigs
 from agent.forms.access_request_options import FormOptions
 from receiver import app
@@ -74,3 +76,48 @@ def test_a_redis_error_becomes_a_lookup_failure_rather_than_a_server_error():
         pytest.raises(app.FormOptionsUnavailableError, match="down"),
     ):
         asyncio.run(app._form_options_within_deadline({"options_token": "tok"}))
+
+
+class FakeRequest:
+    def __init__(self, payload: dict) -> None:
+        self._body = json.dumps(payload).encode()
+        self.headers: dict = {}
+
+    async def body(self) -> bytes:
+        return self._body
+
+
+def mention(**event) -> dict:
+    base = {"type": "app_mention", "channel": "C1", "ts": "1.0", "user": "U1", "text": "hi"}
+    return {"type": "event_callback", "event_id": "Ev1", "api_app_id": "A_BOT", "event": {**base, **event}}
+
+
+@pytest.fixture
+def events():
+    bot = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(app_id="A_BOT"))
+    with (
+        patch("receiver.app._resolve_bot", autospec=True, return_value=bot),
+        patch("receiver.app.verify_slack_signature", autospec=True, return_value=True),
+        patch("receiver.app.already_seen", autospec=True, return_value=False),
+        # Not autospecced: reading attributes of the module's rq Queue opens a Redis connection.
+        patch("receiver.app.queue", MagicMock(spec_set=["enqueue"])) as queue,
+    ):
+        yield queue
+
+
+def test_a_mention_from_a_user_is_enqueued_for_the_bot(events):
+    asyncio.run(app.slack_events(FakeRequest(mention())))
+
+    assert events.enqueue.call_args.kwargs["bot_id"] == "bot-a"
+
+
+def test_an_event_posted_by_the_bots_own_slack_app_is_ignored(events):
+    asyncio.run(app.slack_events(FakeRequest(mention(app_id="A_BOT"))))
+
+    events.enqueue.assert_not_called()
+
+
+def test_an_event_from_another_slack_app_is_not_taken_for_the_bots_own(events):
+    asyncio.run(app.slack_events(FakeRequest(mention(app_id="A_OTHER"))))
+
+    events.enqueue.assert_called_once()
