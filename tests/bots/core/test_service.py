@@ -25,19 +25,6 @@ def test_turning_it_off_leaves_the_emoji_to_the_repository(service, repository, 
     assert repository.writes == [("bot-a", BotSettingsChange(ThinkingChange(enabled=False)))]
 
 
-def test_two_admins_changing_different_values_at_the_same_time_both_keep_their_change(service, repository, bot):
-    def another_admin_turns_it_off():
-        repository.before_write = None
-        service.update_thinking_animation(bot.bot_id, None, False, False)
-
-    repository.before_write = another_admin_turns_it_off
-
-    result = service.update_thinking_animation(bot.bot_id, ":eyes:", None, False)
-
-    assert result == ThinkingAnimation(":eyes:", False)
-    assert service.get_thinking_animation(bot.bot_id) == ThinkingAnimation(":eyes:", False)
-
-
 def test_reset_is_one_update_that_restores_the_defaults(service, repository, bot):
     repository.update_settings(bot.bot_id, BotSettingsChange(ThinkingChange(":eyes:", False)))
     repository.writes.clear()

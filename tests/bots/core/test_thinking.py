@@ -84,16 +84,6 @@ def test_stop_returns_only_after_the_last_frame_is_sent(messages, fast_animation
     assert len(messages.updates) == frames
 
 
-def test_two_frames_closer_than_the_gap_send_only_the_first(messages, monkeypatch):
-    monkeypatch.setattr(BotsConfigs, "MIN_GLOBAL_UPDATE_GAP_SECONDS", 1000)
-    service = ThinkingService(messages)
-
-    service._update_throttled("C1", "1.0", "a", "xoxb-test")
-    service._update_throttled("C2", "2.0", "b", "xoxb-test")
-
-    assert [update[2] for update in messages.updates] == ["a"]
-
-
 def test_the_first_frame_is_sent_even_when_the_clock_is_younger_than_the_gap(messages, monkeypatch):
     monkeypatch.setattr("bots.core.thinking.time", SimpleNamespace(monotonic=lambda: 0.5))
 

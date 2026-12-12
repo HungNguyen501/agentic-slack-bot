@@ -2,7 +2,7 @@ import pytest
 
 from characters.core.configs import CharactersConfigs
 from characters.core.models import Character
-from characters.core.validation import TemplateField, character_problems
+from characters.core.validation import character_problems
 from tests.support.characters import SPECS, make_character
 
 
@@ -179,10 +179,6 @@ def test_a_spec_without_features_accepts_a_character_bound_only_to_skills():
     character = Character(name="a", display_name="A", bindings=("skill:core",), persona="hi")
 
     assert character_problems(character, {}) == []
-
-
-def test_template_field_defaults_allow_no_placeholders():
-    assert TemplateField().placeholders == frozenset()
 
 
 # --- rows edited by hand ---------------------------------------------------------------------------

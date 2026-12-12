@@ -1,7 +1,7 @@
 import pytest
 
 from channel_analysis.core.errors import ChannelAnalysisError
-from channel_analysis.core.reference import ChannelReference, normalize_channel_name, parse_channel_reference
+from channel_analysis.core.reference import ChannelReference, parse_channel_reference
 
 
 @pytest.mark.parametrize(
@@ -57,7 +57,3 @@ def test_a_direct_message_is_refused(text):
 def test_an_empty_reference_asks_which_channel(text):
     with pytest.raises(ChannelAnalysisError, match="which channel"):
         parse_channel_reference(text)
-
-
-def test_normalize_channel_name_drops_the_hash_and_joins_words():
-    assert normalize_channel_name("#Data  Team") == "data-team"

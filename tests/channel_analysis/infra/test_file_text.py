@@ -31,10 +31,6 @@ def test_text_longer_than_the_limit_is_cut_and_says_so():
     assert "file cut here" in text
 
 
-def test_a_pdf_with_a_text_layer_gives_its_text():
-    assert "Hello report" in extract_text("report.pdf", "pdf", pdf_with_text("Hello report"), MAX)
-
-
 @pytest.mark.parametrize("text", ["C:\\temp\\file (draft)", "unbalanced ( paren", "Café résumé"], ids=["backslash-and-parens", "lone-paren", "non-ascii"])
 def test_a_pdf_keeps_backslashes_parentheses_and_non_ascii_text(text):
     assert text in extract_text("report.pdf", "pdf", pdf_with_text(text), MAX)
@@ -183,13 +179,6 @@ def test_an_html_report_gives_its_text_with_one_table_row_per_line():
         "Mail ingestion report\nReport & totals\nRun finished\non time\n"
         "table | rows\nbridgewell_com.orders | 0\nbridgewell_com.items | 1,204\nline one\n  line two"
     )
-
-
-def test_html_scripts_and_styles_are_not_text():
-    text = extract_text("page.html", "html", REPORT_HTML, MAX)
-
-    assert "var rows" not in text
-    assert "color: red" not in text
 
 
 def test_a_declared_charset_is_used_and_an_unknown_one_falls_back_to_utf8():

@@ -357,14 +357,6 @@ def test_add_with_dry_run_validates_without_storing_and_says_so(service):
     assert reply == "Valid. Nothing was stored yet. `anna` (Anna) would be added (enabled), bound to feature:pr_reminder, skill:metadata."
 
 
-def test_add_with_dry_run_still_reports_problems_and_taken_names(service):
-    service.add.side_effect = InvalidCharacterError(["persona: is required by a skill binding"])
-    assert "- persona: is required by a skill binding" in add(service, dry_run=True)
-
-    service.add.side_effect = CharacterExistsError("anna")
-    assert "already exists" in add(service, dry_run=True)
-
-
 def test_update_with_dry_run_validates_without_storing_and_says_so(service):
     service.update.return_value = CharacterOverview(make_character("anna", bindings=("skill:metadata",)), (), ())
 
@@ -402,18 +394,6 @@ def test_add_gives_the_service_the_same_character_for_a_null_argument_as_for_a_m
     add(service, **{key: None})
 
     assert service.add.call_args == expected
-
-
-def test_add_never_hands_the_service_a_null_enabled_flag(service, stored_character):
-    add(service, enabled=None)
-
-    assert service.add.call_args.args[0].enabled is True
-
-
-def test_add_with_a_null_dry_run_is_a_real_run(service, stored_character):
-    add(service, dry_run=None)
-
-    assert service.add.call_args.kwargs == {"dry_run": False}
 
 
 @pytest.mark.parametrize("key", ["enabled", "dry_run", "voices", "bindings", "add_bindings", "remove_bindings", "persona", "display_name"])

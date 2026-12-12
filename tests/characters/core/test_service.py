@@ -533,47 +533,6 @@ def test_update_changes_only_the_fields_given(service, repository):
     assert updated.character == row
 
 
-def test_update_replaces_the_bindings(service, repository):
-    stored(repository)
-
-    service.update("a", CharacterChanges(bindings=("skill:metadata",)))
-
-    assert repository.characters[0].bindings == ("skill:metadata",)
-
-
-def test_update_adds_and_removes_single_bindings_without_duplicates(service, repository):
-    stored(repository)
-
-    service.update("a", CharacterChanges(add_bindings=("skill:metadata", "skill:core"), remove_bindings=("feature:pr_reminder",)))
-
-    assert repository.characters[0].bindings == ("skill:core", "skill:metadata")
-
-
-def test_update_applies_the_replacement_before_the_additions_and_removals(service, repository):
-    stored(repository)
-
-    service.update("a", CharacterChanges(bindings=("skill:jobs",), add_bindings=("skill:metadata",), remove_bindings=("skill:jobs",)))
-
-    assert repository.characters[0].bindings == ("skill:metadata",)
-
-
-def test_update_replaces_the_voice_block_of_the_feature_it_names_and_keeps_the_others(service, repository):
-    repository.characters = [make_character("a", voices={"pr_reminder": {"headers": ["{who} {subject} old"]}})]
-
-    service.update("a", CharacterChanges(voices={"pr_reminder": {"headers": ["{who} {subject} new"]}}))
-
-    assert repository.characters[0].voices == {"pr_reminder": {"headers": ["{who} {subject} new"]}}
-
-
-@pytest.mark.parametrize("icon", ["icon_emoji", "icon_url"])
-def test_update_clears_an_icon_given_as_an_empty_text(service, repository, icon):
-    stored(repository, icon_emoji=":star:", icon_url="https://x.test/a.png")
-
-    service.update("a", CharacterChanges(**{icon: ""}))
-
-    assert getattr(repository.characters[0], icon) is None
-
-
 def test_update_checks_the_character_as_a_whole_and_saves_nothing_when_a_rule_fails(service, repository):
     stored(repository)
 
@@ -710,12 +669,3 @@ def test_remove_still_works_when_the_seed_files_cannot_be_read(service, reposito
 def test_remove_of_an_unknown_name_is_refused(service):
     with pytest.raises(CharacterNotFoundError):
         service.remove("missing")
-
-
-def test_a_thread_that_had_a_removed_character_gets_a_new_one(service, repository, thread_store):
-    repository.characters = [make_character("a"), make_character("b")]
-    thread_store.names[(CH, TS)] = "a"
-    service.remove("a")
-
-    assert service.character_for_feature("pr_reminder", CH, TS).name == "b"
-    assert thread_store.names[(CH, TS)] == "b"

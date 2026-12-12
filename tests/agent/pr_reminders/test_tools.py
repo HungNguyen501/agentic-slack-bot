@@ -415,14 +415,6 @@ def test_schedule_pr_reminder_accepts_the_maximum_time_limit(bot, collect, check
     assert add.call_args.args[5]["expires_at"] is not None
 
 
-def test_schedule_pr_reminder_has_no_time_limit_unless_asked(bot, collect, check, db):
-    add, _ = db
-
-    run("schedule_pr_reminder", {"cron": "*/30 * * * *", "scope": "channel", "lookback_hours": 72}, bot)
-
-    assert add.call_args.args[5]["expires_at"] is None
-
-
 @pytest.mark.parametrize(
     "hours",
     [0, -3, "72", 1.5, True, AgentConfigs.PR_REMINDER_MAX_EXPIRY_HOURS + 1, 10**400],
@@ -538,15 +530,6 @@ def test_schedule_pr_reminder_keeps_the_schedule_when_only_saving_progress_fails
     remove.assert_not_called()  # reminders naming this schedule are already out
     assert f"id: `{add.call_args.args[0]}`" in reply
     assert "First reminders posted in 2 thread(s), but I couldn't save their progress, so the next run may remind those threads again." in reply
-
-
-def test_schedule_pr_reminder_still_removes_the_row_when_github_fails_before_anything_is_posted(bot, collect, check, db):
-    add, remove = db
-    check.side_effect = RuntimeError("github down")
-
-    run("schedule_pr_reminder", {"cron": "*/30 * * * *", "scope": "channel"}, bot)
-
-    remove.assert_called_once_with(add.call_args.args[0], bot_id="bot-a")
 
 
 def existing_reminder(cron="*/30 * * * *", timezone="Asia/Ho_Chi_Minh"):

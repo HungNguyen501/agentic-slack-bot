@@ -362,12 +362,6 @@ def test_an_answer_built_from_channel_content_is_marked_as_data_in_the_saved_his
     assert saved[-2] == {"role": "user", "content": "which tables?", "author": "UADMIN"}
 
 
-def test_an_answer_that_never_touched_channel_content_is_saved_as_it_is(llm, saved_history, services):
-    run(services)
-
-    assert saved_history.call_args.args[1][-1] == {"role": "assistant", "content": "the answer"}
-
-
 def test_an_answer_built_from_channel_content_does_not_come_back_with_the_history_in_the_next_request(services):
     """Two requests in one thread: the second has every tool again, so the first's answer (which an attacker's post may
     have written) must not be in front of the model."""

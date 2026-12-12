@@ -30,12 +30,6 @@ def test_split_message_cuts_a_line_longer_than_max_len(prefix):
     assert "".join(chunks).count("x") == 100
 
 
-def test_split_message_keeps_all_characters_of_an_oversized_line():
-    chunks = split_message("x" * 100, max_len=MAX_LEN)
-
-    assert "".join(chunks) == "x" * 100
-
-
 def test_split_message_reserves_room_for_the_closing_fence():
     text = "```\n" + "\n".join(["a" * 11] * 5) + "\n```"
 

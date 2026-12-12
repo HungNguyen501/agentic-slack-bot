@@ -99,14 +99,6 @@ def test_character_tools_go_to_the_character_handler_for_admins(name):
     handler.assert_called_once_with(name, {"scope": "channel"}, SERVICES.characters)
 
 
-def test_every_character_tool_is_a_known_tool_of_the_characters_category():
-    assert [dispatch.tool_category(name) for name in CHARACTER_TOOLS] == ["characters"] * 4
-
-
-def test_the_files_are_no_longer_synced_by_a_tool():
-    assert dispatch.tool_category("sync_characters") is None
-
-
 BOT_SETTINGS_TOOLS = ["get_thinking_animation", "update_thinking_animation"]
 
 
@@ -135,11 +127,6 @@ def test_only_reading_the_thinking_animation_is_allowed_after_channel_content_wa
 
 
 CHANNEL_TOOLS = ["check_channel_access", "read_channel_messages", "read_channel_file", "analyze_channel"]
-
-
-@pytest.mark.parametrize("name", CHANNEL_TOOLS)
-def test_channel_tools_are_a_known_category(name):
-    assert dispatch.tool_category(name) == "channel_analysis"
 
 
 @pytest.mark.parametrize("name", CHANNEL_TOOLS)

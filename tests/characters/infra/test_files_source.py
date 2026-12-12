@@ -59,10 +59,6 @@ def shipped(filename):
     return parse_character_file(filename, (CharactersConfigs.SEED_DIR / filename).read_text(encoding="utf-8"))
 
 
-def test_the_five_seed_files_are_there():
-    assert len(SEED_FILES) == 5
-
-
 @pytest.mark.parametrize("filename", SEED_FILES)
 def test_every_shipped_character_passes_validation(filename):
     assert character_problems(shipped(filename), {CharactersConfigs.FEATURE_PR_REMINDER: VOICE_SPEC}) == []

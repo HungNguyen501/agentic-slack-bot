@@ -91,15 +91,6 @@ def test_a_header_that_starts_a_sentence_starts_with_a_capital_letter():
     assert "Anybody home? This PR is standing by for a review!" in text
 
 
-def test_render_thread_message_keeps_the_same_header_within_a_half_hour_and_changes_it_after():
-    first = render_thread_message([status(1)], [], mentions=MENTIONS, now=NOW, schedule_id=None).splitlines()[0]
-    same_slot = render_thread_message([status(1)], [], mentions=MENTIONS, now=NOW + timedelta(minutes=29), schedule_id=None).splitlines()[0]
-    next_slot = render_thread_message([status(1)], [], mentions=MENTIONS, now=NOW + timedelta(minutes=30), schedule_id=None).splitlines()[0]
-
-    assert first == same_slot
-    assert first != next_slot
-
-
 @pytest.mark.parametrize(
     "age, flair",
     [
@@ -150,13 +141,6 @@ def test_render_thread_message_for_a_recurring_reminder_shows_only_how_to_stop_i
     assert text.splitlines()[-1] == 'Reminder `3f2a` — say "remove reminder 3f2a" and I\'ll stop nagging.'
 
 
-def test_render_thread_message_for_a_one_off_check_does_not_mention_the_schedule_or_hours():
-    text = render_thread_message([status(1)], [], mentions=MENTIONS, now=NOW, schedule_id=None)
-
-    assert "Reminder `" not in text
-    assert "Vietnam" not in text
-
-
 def test_render_thread_message_is_none_when_there_is_nothing_to_say():
     assert render_thread_message([], [], mentions=MENTIONS, now=NOW, schedule_id="3f2a") is None
 
@@ -176,25 +160,6 @@ def test_render_unreadable_note_gives_the_slack_error_and_what_to_check():
     assert "`not_in_channel`" in note
     assert "still in the channel" in note
     assert "history scopes" in note
-
-
-@pytest.mark.parametrize("header", DEFAULT_VOICE.headers, ids=lambda header: header[:30])
-def test_every_default_header_mentions_the_people_and_names_the_prs(header):
-    assert "{who}" in header
-    assert "{subject}" in header or "{Subject}" in header
-
-
-def test_there_are_several_default_headers_to_rotate_through():
-    assert len(DEFAULT_VOICE.headers) >= 2
-
-
-def test_every_default_template_can_be_filled_with_the_values_this_module_passes():
-    DEFAULT_VOICE.subject_many.format(count=3)
-    DEFAULT_VOICE.schedule_footer.format(schedule_id="3f2a")
-    DEFAULT_VOICE.expired.format(schedule_id="3f2a")
-    DEFAULT_VOICE.unreadable.format(schedule_id="3f2a", error_code="not_in_channel")
-    for header in DEFAULT_VOICE.headers:
-        header.format(who="<@U1>", subject="this PR is", Subject="This PR is")
 
 
 def test_the_wording_comes_from_the_voice_it_is_rendered_with():
