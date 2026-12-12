@@ -6,9 +6,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from bots.core.models import BotConfig, BotSettings
+from domain.bots.models import BotConfig, BotSettings
 from receiver.app import ReceiverConfigs
-from agent.forms.access_request_options import FormOptions
+from domain.access_control.access_request_options import FormOptions
 from receiver import app
 
 OPTIONS = FormOptions(locations_by_company={"Eaze": ["Eaze"]}, market_codes=["CA"], company_keys=["eaze_com"], tags=["transaction"])

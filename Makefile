@@ -17,7 +17,7 @@ test:
 # SUPABASE_DB_URL comes from the environment (CI) or, when unset, from ./.env, so SUPABASE_DB_URL=... make skills-sync targets another database.
 skills-sync:
 	@if [ -z "$$SUPABASE_DB_URL" ] && [ -f ./.env ]; then set -a; . ./.env; set +a; fi; \
-		PYTHONPATH=src uv run python -m agent.skills.sync
+		PYTHONPATH=src uv run python -m service.skills.sync
 
 lint-sql:
 	@sqlfluff lint src/migrations/ src/databricks/metric_views/
@@ -76,7 +76,7 @@ help:
 	@echo "                                 e.g. make db-migrate-baseline VERSION=4"
 	@echo ""
 	@echo "Agent skills:"
-	@echo "  make skills-sync             Replace the Supabase agent_skills table with src/agent/skills/files/"
+	@echo "  make skills-sync             Replace the Supabase agent_skills table with src/resources/skills/"
 	@echo "                                 (SUPABASE_DB_URL from the env or .env; CI runs it on merge)"
 	@echo ""
 	@echo "Image publishing:"

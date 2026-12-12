@@ -9,8 +9,8 @@ import redis
 import rq
 from croniter import croniter
 
-from common.configs import Configs
-from schedules.core.models import Schedule
+from shared.configs import Configs
+from domain.schedules.models import Schedule
 from scheduler import wiring
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

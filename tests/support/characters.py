@@ -1,6 +1,6 @@
 """Test helpers for the characters feature, shared by its layers and by the features that use it."""
-from characters.core.models import Character
-from characters.core.validation import TemplateField, VoiceSpec
+from domain.characters.models import Character
+from domain.characters.validation import TemplateField, VoiceSpec
 
 SPEC = VoiceSpec(
     fields={

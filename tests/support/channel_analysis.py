@@ -1,6 +1,6 @@
 """Constants and builders the channel analysis tests share."""
-from bots.core.models import BotConfig
-from channel_analysis.core.models import ChannelInfo, ChannelMessage
+from domain.bots.models import BotConfig
+from domain.channel_analysis.models import ChannelInfo, ChannelMessage
 
 NOW = 1_800_000_000.0
 WINDOW_START = f"{NOW - 30 * 86400:.6f}"

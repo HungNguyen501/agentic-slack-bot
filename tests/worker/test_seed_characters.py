@@ -3,8 +3,8 @@ from unittest.mock import patch
 
 import pytest
 
-from characters.core.errors import CharacterStorageError, InvalidSeedError
-from characters.core.models import SeedResult
+from domain.characters.errors import CharacterStorageError, InvalidSeedError
+from domain.characters.models import SeedResult
 from worker import seed_characters
 
 

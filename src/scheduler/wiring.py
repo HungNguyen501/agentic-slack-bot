@@ -1,8 +1,8 @@
 """Composition root of the scheduler service."""
 import functools
 
-from schedules.core.ports import ScheduleRepository
-from schedules.infra.supabase_schedules import SupabaseScheduleRepository
+from domain.schedules.ports import ScheduleRepository
+from infra.db.schedules import SupabaseScheduleRepository
 
 
 @functools.cache

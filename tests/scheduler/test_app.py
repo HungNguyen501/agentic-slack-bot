@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from schedules.core.models import Schedule
+from domain.schedules.models import Schedule
 from scheduler import app
 
 

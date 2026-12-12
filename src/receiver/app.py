@@ -15,11 +15,11 @@ from redis.exceptions import RedisError
 from redis.retry import Retry as RedisRetry
 from rq import Queue, Retry
 
-from agent.forms.access_request_options import FormOptions, options_redis_key
-from agent.forms.access_request_view import build_access_request_view, validate_submission
-from bots.core.models import BotConfig
-from common.configs import Configs
-from connectors import slack
+from domain.access_control.access_request_options import FormOptions, options_redis_key
+from api.access_request_view import build_access_request_view, validate_submission
+from domain.bots.models import BotConfig
+from shared.configs import Configs
+from infra.clients import slack
 from receiver import wiring
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
