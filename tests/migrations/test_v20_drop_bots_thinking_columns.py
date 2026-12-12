@@ -12,7 +12,7 @@ import pytest
 from psycopg import errors
 from psycopg.rows import dict_row
 
-MIGRATIONS = Path(__file__).parents[2] / "src" / "migrations"
+MIGRATIONS = Path(__file__).parents[2] / "src" / "infra" / "db" / "migrations"
 V18 = MIGRATIONS / "V18__bots_thinking_animation.sql"
 V19 = MIGRATIONS / "V19__bots_settings.sql"
 V20 = MIGRATIONS / "V20__drop_bots_thinking_columns.sql"

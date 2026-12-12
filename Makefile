@@ -24,7 +24,7 @@ skills-sync:
 		PYTHONPATH=src uv run python -m service.skills.sync
 
 lint-sql:
-	@sqlfluff lint src/migrations/ src/databricks/metric_views/
+	@sqlfluff lint src/infra/db/migrations/
 
 build-image:
 	docker buildx build -t $(IMAGE):latest .
@@ -39,16 +39,16 @@ compose-down-clean:
 	@docker compose down --volumes --remove-orphans
 
 db-migrate:
-	@docker run --rm -v $(PWD)/src/migrations:/flyway/sql $(FLYWAY_IMAGE) -url="$(FLYWAY_URL)" -baselineOnMigrate=true -baselineVersion=0 migrate
+	@docker run --rm -v $(PWD)/src/infra/db/migrations:/flyway/sql $(FLYWAY_IMAGE) -url="$(FLYWAY_URL)" -baselineOnMigrate=true -baselineVersion=0 migrate
 
 db-migrate-info:
-	@docker run --rm -v $(PWD)/src/migrations:/flyway/sql $(FLYWAY_IMAGE) -url="$(FLYWAY_URL)" info
+	@docker run --rm -v $(PWD)/src/infra/db/migrations:/flyway/sql $(FLYWAY_IMAGE) -url="$(FLYWAY_URL)" info
 
 db-migrate-validate:
-	@docker run --rm -v $(PWD)/src/migrations:/flyway/sql $(FLYWAY_IMAGE) -url="$(FLYWAY_URL)" validate
+	@docker run --rm -v $(PWD)/src/infra/db/migrations:/flyway/sql $(FLYWAY_IMAGE) -url="$(FLYWAY_URL)" validate
 
 db-migrate-baseline:
-	@docker run --rm -v $(PWD)/src/migrations:/flyway/sql $(FLYWAY_IMAGE) -url="$(FLYWAY_URL)" -baselineVersion=$(or $(VERSION),4) baseline
+	@docker run --rm -v $(PWD)/src/infra/db/migrations:/flyway/sql $(FLYWAY_IMAGE) -url="$(FLYWAY_URL)" -baselineVersion=$(or $(VERSION),4) baseline
 
 docker-login:
 	@docker login -u hungwnguyen
@@ -64,7 +64,7 @@ help:
 	@echo "  make install              Install dependencies + pre-commit hooks (make lint, make lint-sql)"
 	@echo "  make lint                 Run ruff + flake8 + the layer contracts"
 	@echo "  make lint-imports         Check only the layer contracts (import-linter)"
-	@echo "  make lint-sql             Run sqlfluff against migrations + metric views"
+	@echo "  make lint-sql             Run sqlfluff against the migrations"
 	@echo "  make test                 Run the pytest suite with coverage (threshold 0%)"
 	@echo "  make build-image          Build local image, tagged latest"
 	@echo "  make compose-up           docker compose up -d --build"
@@ -72,7 +72,7 @@ help:
 	@echo "  make compose-down-clean   docker compose down --volumes --remove-orphans"
 	@echo ""
 	@echo "Database migrations (Flyway, reads SUPABASE_DB_URL from .env):"
-	@echo "  make db-migrate              Apply pending migrations in src/migrations/"
+	@echo "  make db-migrate              Apply pending migrations in src/infra/db/migrations/"
 	@echo "  make db-migrate-info         Show applied/pending migration status"
 	@echo "  make db-migrate-validate     Validate applied migrations against local files"
 	@echo "  make db-migrate-baseline     Mark schema as already at VERSION (default 4)"

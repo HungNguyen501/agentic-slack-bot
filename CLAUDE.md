@@ -107,14 +107,14 @@ scheduled: an admin schedules a self-contained question (add_schedule records th
 ```bash
 make install          # uv sync --all-groups + pre-commit install
 make lint             # ruff + flake8
-make lint-sql         # sqlfluff against migrations + metric views
+make lint-sql         # sqlfluff against the migrations
 make test             # pytest (tests/ mirrors src/)
 make build-image      # docker buildx build
 make compose-up       # docker compose up -d --build
 make compose-down     # docker compose down --remove-orphans
 make compose-down-clean  # + remove volumes
 
-make db-migrate       # apply pending Flyway migrations in src/migrations/ (reads SUPABASE_DB_URL)
+make db-migrate       # apply pending Flyway migrations in src/infra/db/migrations/ (reads SUPABASE_DB_URL)
 make db-migrate-info  # show applied/pending migration status
 make skills-sync      # replace the Supabase agent_skills table with src/resources/skills/ (reads SUPABASE_DB_URL)
 
@@ -133,7 +133,7 @@ Remote deployment is not in this repo. Pushing a tag matching `agentic-slack-bot
 
 Image tags are created with the *Create Tag* workflow (`.github/workflows/create-tag.yaml`, run from `master`; pick the `type`, currently only `agentic-slack-bot`). A tag is `<type>-vYYYY.MM.DD.<sha>`, so a second tag of the same type for the same commit on the same day can't be created — to retry a failed run, use "Re-run jobs" on it instead.
 
-DB migrations run automatically from `.github/workflows/db-migrate.yaml` (Flyway via `make db-migrate`) on every push to `master`. A `dorny/paths-filter` job checks whether the push touched `src/migrations/**`; if so, `migrate-dev` migrates the `development` database and then `migrate-staging` migrates `staging` (it needs `migrate-dev` to succeed). Each job reads the `SUPABASE_DB_URL` secret of the GitHub Environment of the same name. Flyway applies only the pending versions, so re-running is safe.
+DB migrations run automatically from `.github/workflows/db-migrate.yaml` (Flyway via `make db-migrate`) on every push to `master`. A `dorny/paths-filter` job checks whether the push touched `src/infra/db/migrations/**`; if so, `migrate-dev` migrates the `development` database and then `migrate-staging` migrates `staging` (it needs `migrate-dev` to succeed). Each job reads the `SUPABASE_DB_URL` secret of the GitHub Environment of the same name. Flyway applies only the pending versions, so re-running is safe.
 
 The same workflow syncs agent skills: a second path filter watches `src/resources/skills/**`, and when either filter matches, the same two jobs run `make skills-sync` (via `.github/actions/skills-sync`) *after* Flyway, replacing that environment's `agent_skills` table with the files. Running services pick the change up on their next request — no image tag or redeploy. The push that adds V13 runs the sync too, so the table is filled before the image that reads it is rolled out; if a sync fails, re-run the job or run `make skills-sync` by hand (until the table is filled every request fails).
 
@@ -259,7 +259,7 @@ src/
     channel_analysis/        # models, configs (`ChannelAnalysisConfigs`: every constant of the feature, among them `ACCESS_MESSAGES`), errors, ports (ChannelHistory, ChannelFiles, ExtractionModel), extraction (the pure side of analyze_channel: spec checks, chunk packing, the prompt, record checks, counting), reference (channel ID / link / name parsing), file_pages (page cutting), read_scope
 
   infra/                     # Everything that leaves the process, by technology
-    db/                      # Supabase (Postgres, psycopg): connection.py, bots.py (registry; token + signing secret from Vault), schedules.py (CRUD, atomic reminder / dataset-sync inserts), datasets.py (registry + snapshots; get_rows is what other features read), characters.py, known_skills.py, agent_skills.py, access_requests.py, access_request_categories.py, service_principal_secrets.py
+    db/                      # Supabase (Postgres, psycopg): migrations/ (Flyway SQL, applied via `make db-migrate`), connection.py, bots.py (registry; token + signing secret from Vault), schedules.py (CRUD, atomic reminder / dataset-sync inserts), datasets.py (registry + snapshots; get_rows is what other features read), characters.py, known_skills.py, agent_skills.py, access_requests.py, access_request_categories.py, service_principal_secrets.py
     clients/                 # Generic clients: slack.py (Web API: messages, history / replies / channel info / members / files reads, size-capped file download, modal views, mrkdwn chunking), github.py (REST primitives for 100xteam-ai/vireox-data-platform + a GraphQL call), openai_client.py (shared client + Chat Completions / Responses wrappers), databricks/ (client, sql: SELECT-only Statement API with run_query capped and Slack-formatted and fetch_rows for dataset sync, jobs, scim, service_principal_secrets)
                              # ... and the adapters built on them: slack_thinking.py, slack_notifier.py, slack_history.py (Slack errors -> ChannelAccessError), slack_files.py, message_text.py (blocks / attachments / rich text -> text), openai_extraction.py, databricks_fetcher.py
     cache/                   # redis_client.py (shared Redis client), chat_history.py (per-thread conversation history), redis_thread_characters.py
@@ -273,8 +273,6 @@ src/
   resources/                 # Data shipped in the image, not code
     skills/                  # The agent (runtime) skill files (01–17) — NOT Claude Code skills; `make skills-sync` copies them to Supabase
     characters/              # Character seed files, inserted into the table by worker.seed_characters when a worker starts
-  databricks/metric_views/   # SQL views for semantic layer
-  migrations/                # DB schema SQL (Flyway, applied via `make db-migrate`)
 tests/                       # Mirrors src/: tests/{api,service,domain,infra,shared}/…; fakes shared across layers in tests/support/
 docs/                        # prd/ and rfc/ design documents, indexed in docs/README.md (rules: .claude/rules/planning-docs.md)
 .claude/

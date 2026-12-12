@@ -46,7 +46,7 @@ An RFC for this repo answers these in its Proposal, because reviewers will ask:
 1. **Layer placement.** Which module in each layer (`api/<feature>.py`, `service/<feature>`, `domain/<feature>/`, `infra/db|clients|cache|files/…`), which ports, which composition root (`worker/wiring.py`, `receiver/wiring.py`, `scheduler/wiring.py`). New code follows [layered-architecture.md](layered-architecture.md).
 2. **Service boundaries.** What the receiver, worker and scheduler each do. The receiver stays at "verify the signature and enqueue" unless the RFC asks for an exception and argues it (see [architecture.md](architecture.md) "Service Boundaries").
 3. **Stable contracts.** Any change to an RQ job path, a Redis key pattern, the `access_form_options` / button `value` shape, or a migration, and the rollout order that keeps jobs already in the queue working.
-4. **Data.** Tables and migrations (`src/migrations/V<N>__`), with the `CLAUDE.md` "Data Models" entry the change must update.
+4. **Data.** Tables and migrations (`src/infra/db/migrations/V<N>__`), with the `CLAUDE.md` "Data Models" entry the change must update.
 5. **Agent surface.** New tool schemas (`AgentConfigs.TOOLS`), the `category`, who may call it (admin / channel / reviewer), whether it joins `ToolPolicy.READ_ONLY_TOOLS` or `UNTRUSTED_CONTENT_TOOLS`, and the agent skill file it needs.
 6. **Configs and env vars.** Each new constant goes in its feature's `<Feature>Configs`; each new env var in `shared/configs.py`, `.env.example` and the `ansible-infra` repo (see CLAUDE.md "Deployment").
 7. **Security and privacy.** Always filled in, never "not affected" without a reason: this bot holds Slack, Databricks, GitHub and OpenAI credentials and reads private channels.

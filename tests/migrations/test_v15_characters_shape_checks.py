@@ -17,7 +17,7 @@ import psycopg
 import pytest
 from psycopg import errors
 
-MIGRATIONS = Path(__file__).parents[2] / "src" / "migrations"
+MIGRATIONS = Path(__file__).parents[2] / "src" / "infra" / "db" / "migrations"
 V14 = MIGRATIONS / "V14__characters.sql"
 V15 = MIGRATIONS / "V15__characters_shape_checks.sql"
 DB_URL = os.environ.get("MIGRATION_TEST_DB_URL")

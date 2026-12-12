@@ -12,14 +12,13 @@ src/
   service/              use cases: orchestration, permission checks, the unit of work (one module or package per feature)
   domain/               pure: models, errors, ports (Protocols), rules, each feature's configs class (`domain/<feature>/`)
   infra/
-    db/                 Supabase / Postgres: connection, row dataclasses, queries (one module per table or aggregate)
+    db/                 Supabase / Postgres: connection, row dataclasses, queries (one module per table or aggregate), `migrations/` (Flyway SQL)
     clients/            external systems: Slack, GitHub, Databricks, OpenAI, and the adapters built on them
     cache/              Redis: the shared client, keys written by the app
     files/              reading files: Slack attachments (PDF, Excel, HTML, CSV) and the character seed files
   shared/               env-backed settings (`configs.py`), cron and crypto helpers; no rules
   resources/            data shipped in the image, not code: `skills/` (agent skill files) and `characters/` (seed files)
   receiver/ worker/ scheduler/    service entry points: transport glue + that service's composition root (`wiring.py`)
-  databricks/metric_views/  migrations/    SQL (unchanged)
 tests/                  mirrors src
 ```
 

@@ -27,7 +27,7 @@ jobs:
         with:
           filters: |
             migrations:
-              - 'src/migrations/**'
+              - 'src/infra/db/migrations/**'
             skills:
               - 'src/resources/skills/**'
 

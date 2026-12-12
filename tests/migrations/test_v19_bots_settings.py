@@ -27,7 +27,7 @@ from domain.bots.errors import BotNotFoundError
 from domain.bots.models import BotSettings, BotSettingsChange, ThinkingAnimation, ThinkingChange
 from infra.db.bots import SupabaseBotRepository
 
-MIGRATIONS = Path(__file__).parents[2] / "src" / "migrations"
+MIGRATIONS = Path(__file__).parents[2] / "src" / "infra" / "db" / "migrations"
 V18 = MIGRATIONS / "V18__bots_thinking_animation.sql"
 V19 = MIGRATIONS / "V19__bots_settings.sql"
 DB_URL = os.environ.get("MIGRATION_TEST_DB_URL")

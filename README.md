@@ -33,7 +33,6 @@ Multiple independent bots (one per Slack workspace or use-case) are supported. A
 | `src/scheduler/` | Cron scheduler — reads schedules from Supabase, evaluates firing windows, and enqueues periodic questions per bot. |
 | `src/shared/` | `configs.py` (env-backed config classes shared across services — `Configs`, `GithubConfigs`, and `AgentConfigs`, including the agent's OpenAI tool schemas), cron and crypto helpers. |
 | `src/resources/` | Data shipped in the image: `skills/` (the Markdown agent skill files loaded into the system prompt; the router selects which ones to include) and `characters/` (seed files). |
-| `src/databricks/metric_views/` | SQL view definitions for the semantic layer (`vw_dbu_cost`, `vw_job_run_stats`, `vw_query_perf`) deployed to `vireox_infra.semantic` in Databricks. |
 
 ## What it can answer
 
@@ -55,7 +54,7 @@ Data window: **last 180 days** for all event and history tables.
 
 ### 1. Create the database tables
 
-Run `make db-migrate` to apply the [Flyway migrations](src/migrations/) and create the `bots`, `schedules`, `access_request_categories`, and `access_requests` tables.
+Run `make db-migrate` to apply the [Flyway migrations](src/infra/db/migrations/) and create the `bots`, `schedules`, `access_request_categories`, and `access_requests` tables.
 
 ### 2. Register your bot in Supabase
 

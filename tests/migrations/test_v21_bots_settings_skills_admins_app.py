@@ -20,7 +20,7 @@ from psycopg.rows import dict_row
 from domain.bots.models import BotSettingsChange, ThinkingChange
 from infra.db.bots import SupabaseBotRepository
 
-MIGRATIONS = Path(__file__).parents[2] / "src" / "migrations"
+MIGRATIONS = Path(__file__).parents[2] / "src" / "infra" / "db" / "migrations"
 V18, V19, V20, V21 = (next(MIGRATIONS.glob(f"V{number}__*.sql")) for number in (18, 19, 20, 21))
 DB_URL = os.environ.get("MIGRATION_TEST_DB_URL")
 
