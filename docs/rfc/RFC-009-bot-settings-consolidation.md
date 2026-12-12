@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Status | Accepted |
+| Status | Implemented |
 | Authors | hungnguyen (requester), drafted with Claude |
 | Reviewers | hungnguyen (requester), who accepted it on 2026-12-12. No other reviewer is recorded: the owners of the Supabase project, of the receiver and of the `ansible-infra` rollout have not been recorded as having read section 7 and the SQL in section 4.3 |
 | Created | 2026-12-12 |
@@ -304,12 +304,15 @@ Release checklist (needs a person or another machine):
 - Two changes after the pull request's review (2026-12-12), both deviations from sections 4.3, 4.4 and 9:
   - **The generated `enabled_skills` shows an empty or absent `settings.skills` as the one name `(none)`**, which no skill has, instead of `{}`. The previous image reads an empty list as "all skills", so `{}` would have let old workers (during a rolling deploy, or after a rollback) route every skill for a bot whose skills were revoked. With `(none)` that image routes nothing too. This removes the "`skills = []` means different things to the two images" risk of section 9; a list that names skills is read as it is. Tests: `test_the_previous_image_is_never_widened_by_an_empty_or_absent_skills_list`.
   - **The empty-`agent_skills` guard applies only when bots exist.** A fresh database has no bots to give skills to, and its `agent_skills` is filled by the sync that runs after Flyway, so a guard on the table alone made V21 fail there. With bots but no skills it still aborts, and then `make skills-sync` can be run by hand. The "new environment" row of section 4.4 therefore applies to a database that has bots; a fresh one migrates. Test: `test_a_fresh_database_with_no_bots_and_no_skills_yet_migrates`.
-- Not done: V22; AC-12 (the previous image against V21) and the rest of the release checklist; the lookup timing (NFR-4); a check on Supabase's Postgres version. The status becomes `Implemented` in the pull request that ships V22.
+- Not done at that point: V22; AC-12 (the previous image against V21) and the rest of the release checklist; the lookup timing (NFR-4); a check on Supabase's Postgres version. The status becomes `Implemented` in the pull request that ships V22.
+
+2026-12-12, V22 (its own pull request, as section 7 requires): `src/migrations/V22__drop_bots_settings_columns.sql` drops the three generated columns and then the helper function `_bots_settings_text_array` (the columns depend on it, so they go first); the unique index on the active app id and the checks on `settings` stay. `tests/migrations/test_v22_drop_bots_settings_columns.py` runs V18 to V22 on Postgres 16 (AC-14: the columns are gone, the document, index and checks remain, and a write to a dropped column fails). **This pull request must be merged only after the image that reads `settings` runs in every environment, production included, for a working day: it is the irreversible point of section 7.** The status is `Implemented` on that assumption; AC-12, the lookup timing (NFR-4) and the Supabase Postgres version check of the release checklist are still to be done by whoever deploys the bot.
 
 ## 12. Revision log
 
 | Date | Change | Reason |
 |---|---|---|
+| 2026-12-12 | Status `Implemented`; implementation notes for V22 | V22 drops the three compatibility columns and the helper, as sections 4.3 and 7 planned |
 | 2026-12-12 | Implementation notes: `(none)` for an empty skills list in the old column; the empty-skills guard only when bots exist | Pull request review (an automated reviewer): the first was a window in which the previous image widened a bot; the second broke provisioning of a fresh database |
 | 2026-12-12 | Implementation notes for V21 and the code; one release-checklist item ticked | Records what was built, the one deviation (required `skills` parameter) and what was run |
 | 2026-12-12 | Status `Accepted`; Decision section filled; reviewer and deadline rows updated; AC-15 traces to the new PRD-008 FR-14; two rows of section 9 resolved | Approved by hungnguyen in the session together with PRD-008. No change to the design or to the other criteria. The unrun SQL stays a recorded risk |
