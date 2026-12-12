@@ -92,9 +92,11 @@ Tests mirror `src/` (`src/service/characters.py` → `tests/service/test_charact
 
 ## Existing code
 
-The tree was migrated from the earlier feature-first layout (`src/<feature>/{presentation,core,infra}`) and the task-first `agent/` and `connectors/` packages. Keep stable through any further move: RQ job paths (`worker.tasks.<fn>`), Redis key patterns, the `access_form_options` / button `value` contract, migrations, and the child-process entry `python -m infra.files.file_text`.
+The tree was migrated from the earlier feature-first layout (`src/<feature>/{presentation,core,infra}`) and the task-first `agent/` and `connectors/` packages, with no behaviour change. Keep stable through any further move: RQ job paths (`worker.tasks.<fn>`), Redis key patterns, the `access_form_options` / button `value` contract, migrations, and the child-process entry `python -m infra.files.file_text`.
 
-Known deviations, frozen by the contracts and each a candidate for its own change (no behaviour change):
+Known deviations, each frozen in `pyproject.toml` and a candidate for its own change:
 
-- The entry points `receiver/app.py` and `worker/tasks.py` call `infra/clients/slack.py` and `infra/cache/redis_client.py` directly (the receiver's documented exceptions, and the worker's Slack UX); they should go through a service.
-- Services that call `infra` directly instead of through a port: `service/pr_reminders.py`, `service/access_control/*`, `service/agent/*`, `service/skills/*`. Add a port when a test needs a fake, not before.
+- `receiver/app.py` calls `infra/clients/slack.py` (the receiver's documented `views.open` exception) and `worker/tasks.py` calls `infra/clients/slack.py` (the Slack UX of a reply) and `infra/cache/chat_history.py` directly; they should go through a service. These three imports are the `ignore_imports` of the entry-point contract.
+- Services that call an `infra` module directly instead of through a port: `service/pr_reminders.py` (it holds a module-level `SupabaseScheduleRepository`), `service/access_control/*`, `service/agent/*`, `service/skills/*`, `service/service_principal_secrets.py`, `service/access_control/request_form.py` (Slack and Redis). The skill allows it; add a port when a test needs a fake, and move the module-level repository to the wiring then.
+- `shared/configs.py` still holds the agent tool schemas (`AgentConfigs.TOOLS`) and a PR reminder's `ReminderConfig` / `ReminderMessages`; they belong with the agent and `domain/pr_reminders/` and move there in their own change.
+- Logger names are the old dotted module names in places (`bots.tools`, `agent`); they are operational identifiers, not imports.
