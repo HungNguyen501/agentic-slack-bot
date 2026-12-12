@@ -27,7 +27,11 @@ def load_all_skills() -> list[AgentSkill]:
 
 
 class SystemPrompt(NamedTuple):
-    """The assembled prompt and the names of the skills it was built from, which decide the character that speaks."""
+    """The assembled prompt and the names of the skills it was built from, which decide the character that speaks.
+
+    `routed` holds only skills the router chose for the question: when it failed and every skill was loaded instead,
+    it is empty, so a router outage doesn't make the bot speak as whichever character is bound to some skill.
+    """
 
     text: str
     routed: tuple[str, ...]
@@ -59,8 +63,9 @@ def load_system_prompt(
     always_skills = [s for s in all_skills if s.always]
     selectable = [s for s in all_skills if not s.always and s.name in skills]
 
-    selected_names = select_skills(question, selectable, history)
-    active = always_skills + [s for s in selectable if s.name.lower() in selected_names]
+    selection = select_skills(question, selectable, history)
+    active = always_skills + [s for s in selectable if s.name.lower() in selection.names]
+    routed = () if selection.from_fallback else tuple(s.name for s in active if not s.always)
 
     base = "\n\n---\n\n".join(s.body for s in active)
     text = (
@@ -68,4 +73,4 @@ def load_system_prompt(
         f"180-day window cutoff: {cutoff.isoformat()} — any date on or after this is within the allowed window.\n\n"
         f"{base}"
     )
-    return SystemPrompt(text, tuple(s.name for s in active if not s.always), tuple(s.name for s in always_skills))
+    return SystemPrompt(text, routed, tuple(s.name for s in always_skills))

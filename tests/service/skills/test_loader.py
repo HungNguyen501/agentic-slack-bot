@@ -4,6 +4,7 @@ import pytest
 
 from domain.skills.models import AgentSkill
 from service.skills import loader
+from service.skills.router import SkillSelection
 
 SKILL = AgentSkill(name="core", filename="01_core.md", body="from db", always=True)
 
@@ -37,7 +38,10 @@ def _skills():
 
 
 def test_the_system_prompt_reports_the_skills_it_was_built_from():
-    with patch("service.skills.loader.agent_skills", autospec=True) as table, patch("service.skills.loader.select_skills", autospec=True, return_value={"metadata"}):
+    with (
+        patch("service.skills.loader.agent_skills", autospec=True) as table,
+        patch("service.skills.loader.select_skills", autospec=True, return_value=SkillSelection({"metadata"})),
+    ):
         table.get_all.return_value = _skills()
 
         prompt = loader.load_system_prompt("which tables?", skills={"metadata", "jobs"})
@@ -47,7 +51,10 @@ def test_the_system_prompt_reports_the_skills_it_was_built_from():
 
 
 def test_the_system_prompt_reports_no_routed_skill_when_the_router_picks_none():
-    with patch("service.skills.loader.agent_skills", autospec=True) as table, patch("service.skills.loader.select_skills", autospec=True, return_value=set()):
+    with (
+        patch("service.skills.loader.agent_skills", autospec=True) as table,
+        patch("service.skills.loader.select_skills", autospec=True, return_value=SkillSelection(set())),
+    ):
         table.get_all.return_value = _skills()
 
         prompt = loader.load_system_prompt("hello", skills={"metadata", "jobs"})
@@ -56,10 +63,23 @@ def test_the_system_prompt_reports_no_routed_skill_when_the_router_picks_none():
     assert prompt.always == ("core", "formatting")
 
 
+def test_skills_loaded_by_the_router_fallback_are_not_reported_as_routed():
+    with (
+        patch("service.skills.loader.agent_skills", autospec=True) as table,
+        patch("service.skills.loader.select_skills", autospec=True, return_value=SkillSelection({"metadata", "jobs"}, from_fallback=True)),
+    ):
+        table.get_all.return_value = _skills()
+
+        prompt = loader.load_system_prompt("hello", skills={"metadata", "jobs"})
+
+    assert prompt.routed == ()
+    assert "META" in prompt.text and "JOBS" in prompt.text
+
+
 def test_a_skill_the_bot_does_not_enable_is_not_reported_as_routed():
     with (
         patch("service.skills.loader.agent_skills", autospec=True) as table,
-        patch("service.skills.loader.select_skills", autospec=True, return_value={"metadata", "jobs"}),
+        patch("service.skills.loader.select_skills", autospec=True, return_value=SkillSelection({"metadata", "jobs"})),
     ):
         table.get_all.return_value = _skills()
 
@@ -71,7 +91,7 @@ def test_a_skill_the_bot_does_not_enable_is_not_reported_as_routed():
 def test_the_router_is_offered_only_the_skills_in_the_bots_list():
     with (
         patch("service.skills.loader.agent_skills", autospec=True) as table,
-        patch("service.skills.loader.select_skills", autospec=True, return_value={"jobs"}) as router,
+        patch("service.skills.loader.select_skills", autospec=True, return_value=SkillSelection({"jobs"})) as router,
     ):
         table.get_all.return_value = _skills()
 
@@ -94,7 +114,7 @@ def test_a_bot_with_an_empty_list_gets_the_always_loaded_skills_and_no_routed_on
 def test_a_name_in_the_list_that_matches_no_skill_is_ignored():
     with (
         patch("service.skills.loader.agent_skills", autospec=True) as table,
-        patch("service.skills.loader.select_skills", autospec=True, return_value={"jobs"}) as router,
+        patch("service.skills.loader.select_skills", autospec=True, return_value=SkillSelection({"jobs"})) as router,
     ):
         table.get_all.return_value = _skills()
 
@@ -104,7 +124,10 @@ def test_a_name_in_the_list_that_matches_no_skill_is_ignored():
 
 
 def test_the_always_loaded_skills_load_whatever_the_list_holds():
-    with patch("service.skills.loader.agent_skills", autospec=True) as table, patch("service.skills.loader.select_skills", autospec=True, return_value=set()):
+    with (
+        patch("service.skills.loader.agent_skills", autospec=True) as table,
+        patch("service.skills.loader.select_skills", autospec=True, return_value=SkillSelection(set())),
+    ):
         table.get_all.return_value = _skills()
 
         prompt = loader.load_system_prompt("q", skills=frozenset({"jobs"}))

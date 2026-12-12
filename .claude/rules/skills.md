@@ -52,7 +52,7 @@ description: <one sentence starting with "Use when...">
 
 - Router model is `gpt-6.1-sol` by default (`ROUTER_MODEL` env var)
 - Router receives: skill descriptions + the user's question + last few conversation turns
-- If the router errors, all enabled skills are loaded (fail-open)
+- If the router errors or its reply is unusable, all enabled skills are loaded (fail-open), but none counts as routed, so no character is picked from them. An empty `skills` list from the router is a valid answer (a greeting needs none): only the always-loaded skills load
 - The per-bot `settings.skills` list in Supabase gates which routed (`always: false`) skills the router may pick; an empty or missing list = none, and `always: true` skills load for every bot. A new skill is in no bot's list until an operator adds its name (`/add-skill`)
 
 ## Updating Skills

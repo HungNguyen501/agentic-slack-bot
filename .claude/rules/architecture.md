@@ -82,7 +82,7 @@ New OpenAI tool schemas go in `AgentConfigs.TOOLS` (`src/shared/configs.py`) as 
 
 Skill text is loaded by `load_all_skills()` from Supabase only (`infra/db/agent_skills.py`); the files in the image are just the input to `make skills-sync`, and an empty table fails the request. `skills/sync.py` imports only `source` and the `agent_skills` connector (not the router/OpenAI) so CI can run it without an OpenAI key.
 
-Router calls must use `response_format={"type": "json_object"}` so the response is always parseable. If the router call fails for any reason, fall back to loading all enabled skills — never block the request.
+Router calls must use `response_format={"type": "json_object"}` so the response is always parseable. If the router call fails for any reason or its reply is unusable, fall back to loading all enabled skills — never block the request; skills loaded that way are not "routed" (`SkillSelection.from_fallback`), so they don't pick a character. A valid empty `skills` list is not a failure: it means no routed skill.
 
 ## Data Access Requests
 
