@@ -3,12 +3,12 @@ from functools import partial
 
 import psycopg
 import pytest
+from tests.support.characters import make_character
+from tests.support.db import fake_connect as shared_fake_connect
 
 from domain.characters.errors import CharacterStorageError
 from domain.characters.models import Character
 from infra.db.characters import SupabaseCharacterRepository
-from tests.support.characters import make_character
-from tests.support.db import fake_connect as shared_fake_connect
 
 repository = SupabaseCharacterRepository()
 fake_connect = partial(shared_fake_connect, "infra.db.characters.connect")

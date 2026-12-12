@@ -3,12 +3,14 @@ from unittest.mock import create_autospec, patch
 import pytest
 
 from api import dispatch
+from domain.agent.tools import ToolPolicy, UnattendedRun, get_agent_tools
 from domain.bots.models import BotConfig
+from domain.schedules.ports import ScheduleRepository
+from service.access_control.request_form import DataAccessFormService
 from service.bots.settings import BotSettingsService
 from service.channel_analysis.service import ChannelAnalysisService
 from service.characters import CharacterService
 from service.dataset_sync import DatasetSyncService
-from domain.schedules.ports import ScheduleRepository
 
 BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret")
 SERVICES = dispatch.ToolServices(
@@ -17,6 +19,7 @@ SERVICES = dispatch.ToolServices(
     characters=create_autospec(CharacterService),
     channel_analysis=create_autospec(ChannelAnalysisService),
     bot_settings=create_autospec(BotSettingsService),
+    data_access=create_autospec(DataAccessFormService),
 )
 
 
@@ -121,8 +124,8 @@ def test_bot_settings_tools_go_to_their_handler_for_admins(name):
 
 
 def test_only_reading_the_thinking_animation_is_allowed_after_channel_content_was_read():
-    assert "get_thinking_animation" in dispatch.ToolPolicy.READ_ONLY_TOOLS
-    assert "update_thinking_animation" not in dispatch.ToolPolicy.READ_ONLY_TOOLS
+    assert "get_thinking_animation" in ToolPolicy.READ_ONLY_TOOLS
+    assert "update_thinking_animation" not in ToolPolicy.READ_ONLY_TOOLS
     assert [dispatch.tool_category(name) for name in BOT_SETTINGS_TOOLS] == ["bot_settings"] * 2
 
 
@@ -148,7 +151,7 @@ def test_channel_tools_go_to_their_handler_for_admins_with_the_requester(name):
 
 
 ADMINS = frozenset({"UADMIN"})
-SCHEDULED = dispatch.UnattendedRun(frozenset({"channel_analysis"}), "UADMIN")
+SCHEDULED = UnattendedRun(frozenset({"channel_analysis"}), "UADMIN")
 
 
 def unattended_call(name, unattended, admins=ADMINS, args=None):
@@ -180,7 +183,7 @@ def test_a_scheduled_run_whose_owner_is_no_longer_an_admin_is_refused_on_every_r
 
 
 def test_a_scheduled_run_without_an_owner_may_not_read_channels():
-    legacy = dispatch.UnattendedRun(frozenset({"channel_analysis"}), None)
+    legacy = UnattendedRun(frozenset({"channel_analysis"}), None)
     with patch("api.dispatch.dispatch_channel_analysis_tool", autospec=True) as handler:
         reply = unattended_call("check_channel_access", legacy)
 
@@ -203,16 +206,16 @@ def test_a_requester_who_is_not_an_admin_gains_nothing_from_an_unattended_run_se
 
 
 def test_every_tool_that_returns_what_a_channel_holds_narrows_the_run_afterwards():
-    assert {"read_channel_messages", "read_channel_file", "analyze_channel"} == dispatch.ToolPolicy.UNTRUSTED_CONTENT_TOOLS
-    assert dispatch.ToolPolicy.UNTRUSTED_CONTENT_TOOLS <= dispatch.ToolPolicy.READ_ONLY_TOOLS
+    assert {"read_channel_messages", "read_channel_file", "analyze_channel"} == ToolPolicy.UNTRUSTED_CONTENT_TOOLS
+    assert ToolPolicy.UNTRUSTED_CONTENT_TOOLS <= ToolPolicy.READ_ONLY_TOOLS
 
 
 def test_after_channel_content_was_read_only_read_only_tools_are_offered():
-    every = {tool["name"] for tool in dispatch.get_agent_tools()}
-    read_only = {tool["name"] for tool in dispatch.get_agent_tools(read_only=True)}
+    every = {tool["name"] for tool in get_agent_tools()}
+    read_only = {tool["name"] for tool in get_agent_tools(read_only=True)}
 
     writes = {"remove_schedule", "add_character", "schedule_pr_reminder", "check_pr_approvals", "request_data_access", "generate_service_principal_secret"}
     assert writes <= every - read_only
     assert "execute_query" in every - read_only
-    assert read_only == dispatch.ToolPolicy.READ_ONLY_TOOLS
-    assert every >= dispatch.ToolPolicy.READ_ONLY_TOOLS
+    assert read_only == ToolPolicy.READ_ONLY_TOOLS
+    assert every >= ToolPolicy.READ_ONLY_TOOLS

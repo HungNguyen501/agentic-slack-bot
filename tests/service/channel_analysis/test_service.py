@@ -1,10 +1,10 @@
 import pytest
+from tests.support.channel_analysis import BOT, CHANNEL, NOW, WINDOW_START, make_info, make_message, resume_at, ts_ago
 
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ChannelAccessError, ChannelAnalysisError
 from domain.channel_analysis.models import FileMeta, FileRef, HistoryBatch
 from service.channel_analysis.service import ChannelAnalysisService
-from tests.support.channel_analysis import BOT, CHANNEL, NOW, WINDOW_START, make_info, make_message, resume_at, ts_ago
 
 ADMIN = "UADMIN"
 

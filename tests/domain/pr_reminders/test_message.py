@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
+from domain.characters.models import Character
+from domain.characters.validation import character_problems
 from domain.pr_reminders.message import (
     DEFAULT_VOICE,
     VOICE_SPEC,
@@ -16,8 +18,6 @@ from domain.pr_reminders.message import (
 )
 from domain.pr_reminders.pr_links import PrLink, PrRef
 from domain.pr_reminders.status import Bucket, PrStatus
-from domain.characters.models import Character
-from domain.characters.validation import character_problems
 from shared.configs import ReminderMessages
 
 NOW = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)

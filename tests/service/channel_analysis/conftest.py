@@ -1,11 +1,11 @@
 from dataclasses import dataclass, field, replace
 
 import pytest
+from tests.support.channel_analysis import CHANNEL, NOW, make_info
 
 from domain.channel_analysis.errors import ChannelAccessError
 from domain.channel_analysis.models import ChannelInfo, ChannelMessage, FileMeta, HistoryBatch, ModelAnswer
 from service.channel_analysis.service import ChannelAnalysisService
-from tests.support.channel_analysis import CHANNEL, NOW, make_info
 
 
 class FakeHistory:

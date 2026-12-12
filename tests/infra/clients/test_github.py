@@ -3,8 +3,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from shared.configs import GithubConfigs
 from infra.clients import github
+from shared.configs import GithubConfigs
 
 
 def test_graphql_posts_the_query_to_the_graphql_endpoint_and_returns_the_body():

@@ -2,9 +2,9 @@ from unittest.mock import patch
 
 import pytest
 
-from infra.clients.databricks import DatabricksQueryError, RowSet
 from domain.dataset_sync.errors import DatasetFetchError
 from domain.dataset_sync.models import FetchedRows
+from infra.clients.databricks import DatabricksQueryError, RowSet
 from infra.clients.databricks_fetcher import DatabricksDatasetFetcher
 
 

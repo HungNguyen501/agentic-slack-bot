@@ -4,10 +4,10 @@ from functools import partial
 from uuid import UUID
 
 import pytest
+from tests.support.db import fake_connect as shared_fake_connect
 
 from domain.schedules.models import Schedule
 from infra.db.schedules import SupabaseScheduleRepository
-from tests.support.db import fake_connect as shared_fake_connect
 
 repo = SupabaseScheduleRepository()
 

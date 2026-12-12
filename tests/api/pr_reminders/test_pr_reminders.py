@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, create_autospec, patch
 
@@ -6,11 +7,12 @@ from slack_sdk.errors import SlackApiError
 
 from api import pr_reminders as tools
 from domain.pr_reminders.pr_links import PrLink, PrRef
-from service.pr_reminders import ChannelReadError, CheckResult, ScanResult
 from domain.pr_reminders.status import Bucket, PrStatus
-from service.characters import CharacterService
-from shared.configs import AgentConfigs
 from domain.schedules.models import AddedReminder, Schedule
+from service import pr_reminders as pr_service
+from service.characters import CharacterService
+from service.pr_reminders import ChannelReadError, CheckResult, ScanResult
+from shared.configs import AgentConfigs
 
 LINK = PrLink(PrRef("org", "repo", 1), "C1", "1.0", "1.0")
 A, B = "U01ABCDEF", "U02GHIJKL"  # realistic Slack user IDs: at least 9 characters
@@ -22,37 +24,44 @@ def result(*buckets, posted=(), truncated=0, failed_posts=0, marked=0):
     return CheckResult(statuses, truncated, list(posted), failed_posts, marked=marked)
 
 
+@contextmanager
+def seam(name, mock):
+    """Replace one of the service's functions where both the handler (one-off check) and the service (first check) call it."""
+    with patch(f"api.pr_reminders.{name}", mock), patch(f"service.pr_reminders.{name}", mock):
+        yield mock
+
+
 @pytest.fixture
 def collect():
-    with patch("api.pr_reminders.collect_links", autospec=True, return_value=ScanResult([LINK], False)) as collect:
+    with seam("collect_links", create_autospec(pr_service.collect_links, return_value=ScanResult([LINK], False))) as collect:
         yield collect
 
 
 @pytest.fixture
 def check():
-    with patch("api.pr_reminders.check_and_remind", autospec=True) as check:
+    with seam("check_and_remind", create_autospec(pr_service.check_and_remind)) as check:
         check.return_value = result(Bucket.WAITING, posted=[("C1", "1.0")])
         yield check
 
 
 @pytest.fixture
 def slack():
-    with patch("api.pr_reminders.slack", autospec=True) as slack:
+    with patch("service.pr_reminders.slack", autospec=True) as slack:
         slack.get_permalink.return_value = "https://slack.test/p1"
         yield slack
 
 
 @pytest.fixture
 def save():
-    with patch("api.pr_reminders.save_progress", autospec=True) as save:
+    with patch("service.pr_reminders.save_progress", autospec=True) as save:
         yield save
 
 
 @pytest.fixture
 def db(save):
     with (
-        patch("api.pr_reminders._schedules.add_pr_reminder", autospec=True) as add,
-        patch("api.pr_reminders._schedules.remove_schedule", autospec=True) as remove,
+        patch("service.pr_reminders._schedules.add_pr_reminder", autospec=True) as add,
+        patch("service.pr_reminders._schedules.remove_schedule", autospec=True) as remove,
     ):
         yield add, remove
 
@@ -60,7 +69,7 @@ def db(save):
 @pytest.fixture(autouse=True)
 def in_cron_window():
     """Creating a reminder reads the clock; by default it is inside the hours the cron describes."""
-    with patch("api.pr_reminders.is_in_cron_window", autospec=True, return_value=True) as within:
+    with patch("service.pr_reminders.is_in_cron_window", autospec=True, return_value=True) as within:
         yield within
 
 
@@ -398,7 +407,7 @@ def test_schedule_pr_reminder_thread_scope_has_no_lookback(bot, collect, check, 
 def test_schedule_pr_reminder_stores_the_time_limit_the_request_asked_for(bot, collect, check, db):
     add, _ = db
 
-    with patch("api.pr_reminders.datetime", autospec=True) as clock:
+    with patch("service.pr_reminders.datetime", autospec=True) as clock:
         clock.now.return_value = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
         reply = run("schedule_pr_reminder", {"cron": "*/30 * * * *", "scope": "channel", "expires_in_hours": 72}, bot)
 

@@ -2,12 +2,12 @@ from datetime import UTC, datetime
 from unittest.mock import create_autospec
 
 import pytest
+from tests.support.characters import make_character
 
+from api import characters as tools
 from domain.characters.errors import CharacterConflictError, CharacterExistsError, CharacterNotFoundError, CharacterStorageError, InvalidCharacterError
 from domain.characters.models import CharacterChanges, CharacterOverview, RemovedCharacter
 from service.characters import CharacterService
-from api import characters as tools
-from tests.support.characters import make_character
 
 
 @pytest.fixture

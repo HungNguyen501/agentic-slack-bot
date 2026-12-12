@@ -1,6 +1,6 @@
-from infra.clients.databricks import DatabricksQueryError, fetch_rows
 from domain.dataset_sync.errors import DatasetFetchError
 from domain.dataset_sync.models import FetchedRows
+from infra.clients.databricks import DatabricksQueryError, fetch_rows
 
 
 class DatabricksDatasetFetcher:

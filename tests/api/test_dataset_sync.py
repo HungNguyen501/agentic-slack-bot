@@ -3,12 +3,12 @@ from unittest.mock import create_autospec
 
 import pytest
 
+from api import dataset_sync as tools
 from domain.bots.models import BotConfig
 from domain.dataset_sync.errors import DatasetSyncError
 from domain.dataset_sync.models import DatasetOverview, DatasetSource, SyncResult
-from service.dataset_sync import DatasetSyncService
-from api import dataset_sync as tools
 from domain.schedules.models import AddedDatasetSync, Schedule
+from service.dataset_sync import DatasetSyncService
 
 BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret")
 

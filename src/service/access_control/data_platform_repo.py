@@ -2,8 +2,8 @@
 import re
 
 from domain.access_control.configs import AccessControlConfigs
-from shared.configs import GithubConfigs
 from infra.clients import github
+from shared.configs import GithubConfigs
 
 
 def _branch_name(ticket_id: str) -> str:

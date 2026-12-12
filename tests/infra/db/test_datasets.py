@@ -2,10 +2,10 @@ from datetime import UTC, datetime
 from functools import partial
 
 import pytest
+from tests.support.db import fake_connect as shared_fake_connect
 
 from domain.dataset_sync.errors import DatasetBusyError, DatasetNotSyncedError
 from infra.db.datasets import SupabaseDatasetRepository
-from tests.support.db import fake_connect as shared_fake_connect
 
 store = SupabaseDatasetRepository()
 fake_connect = partial(shared_fake_connect, "infra.db.datasets.connect")

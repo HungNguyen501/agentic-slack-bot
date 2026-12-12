@@ -8,8 +8,8 @@ import pytest
 from domain.bots.models import BotConfig
 from domain.dataset_sync.errors import DatasetBusyError, DatasetNotSyncedError
 from domain.dataset_sync.models import DatasetSource, FetchedRows
-from service.dataset_sync import DatasetSyncService
 from domain.schedules.models import AddedDatasetSync, Schedule
+from service.dataset_sync import DatasetSyncService
 
 BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret")
 

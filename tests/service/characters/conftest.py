@@ -1,11 +1,11 @@
 import random
 
 import pytest
+from tests.support.characters import SPECS
 
 from domain.characters.errors import CharacterStorageError
 from domain.characters.models import Character
 from service.characters import CharacterService
-from tests.support.characters import SPECS
 
 
 class FakeRepository:

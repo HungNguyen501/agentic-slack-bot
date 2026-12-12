@@ -9,7 +9,11 @@ install:
 		&& pre-commit install
 
 lint:
-	@ruff check . && flake8 --show-source --statistics .
+	@ruff check . && flake8 --show-source --statistics . && $(MAKE) --no-print-directory lint-imports
+
+# The layer contracts in pyproject.toml ([tool.importlinter]); see .claude/rules/layered-architecture.md "Enforcement".
+lint-imports:
+	@PYTHONPATH=src lint-imports
 
 test:
 	@pytest --disable-warnings -vv --cov src --cov-report term-missing --cov-fail-under=0
@@ -58,7 +62,8 @@ help:
 	@echo ""
 	@echo "Local development:"
 	@echo "  make install              Install dependencies + pre-commit hooks (make lint, make lint-sql)"
-	@echo "  make lint                 Run ruff + flake8"
+	@echo "  make lint                 Run ruff + flake8 + the layer contracts"
+	@echo "  make lint-imports         Check only the layer contracts (import-linter)"
 	@echo "  make lint-sql             Run sqlfluff against migrations + metric views"
 	@echo "  make test                 Run the pytest suite with coverage (threshold 0%)"
 	@echo "  make build-image          Build local image, tagged latest"

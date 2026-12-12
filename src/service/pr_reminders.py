@@ -1,29 +1,32 @@
 """PR review reminders: find PR links in Slack, check them on GitHub, and remind in the thread of each PR still waiting."""
 import logging
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import NamedTuple
 
 from slack_sdk.errors import SlackApiError, SlackClientError
 
-from domain.pr_reminders.configs import PrRemindersConfigs
+from domain.bots.models import BotConfig
 from domain.characters.configs import CharactersConfigs
+from domain.characters.models import Character
 from domain.pr_reminders import message, queries
-from domain.pr_reminders.limits import is_reminder_expired
+from domain.pr_reminders.configs import PrRemindersConfigs
+from domain.pr_reminders.limits import ReminderRequestError, is_reminder_expired
+from domain.pr_reminders.models import ScheduleRequest
 from domain.pr_reminders.pr_links import PrLink, limit_links, links_from_messages, links_from_urls, merge_links
 from domain.pr_reminders.status import Bucket, PrStatus, build_status, is_approved_or_merged
-from domain.bots.models import BotConfig
-from domain.characters.models import Character
+from domain.schedules.models import Schedule
+from infra.clients import github, slack
+from infra.db.schedules import SupabaseScheduleRepository
 from service.characters import CharacterService
 from shared.configs import AgentConfigs, ReminderConfig
-from infra.clients import github, slack
-from domain.schedules.models import Schedule
-from infra.db.schedules import SupabaseScheduleRepository
+from shared.cron import is_in_cron_window
 
 log = logging.getLogger("agent.pr_reminders")
 
-# Built here until this feature is migrated and receives its repository from the worker's composition root.
+# Used directly: no test fakes the schedule store through a port, they patch this instance. Take it from the worker's wiring when one needs a fake.
 _schedules = SupabaseScheduleRepository()
 
 
@@ -383,3 +386,89 @@ def run_reminder(bot: BotConfig, schedule_id: str, now: datetime | None = None, 
         schedule.id, len(result.statuses), result.bucket_summary() or "none", len(result.posted), result.marked,
     )
     save_progress(schedule.id, config, result, now)
+
+
+def thread_permalinks(bot: BotConfig, posted: list[tuple[str, str]]) -> list[str]:
+    """Slack links to the threads a check posted in; a thread whose permalink Slack won't give is left out."""
+    links = []
+    for channel, thread_ts in posted:
+        try:
+            links.append(f"<{slack.get_permalink(channel, thread_ts, token=bot.bot_token)}|thread>")
+        except SlackApiError:
+            log.warning("Could not get a permalink for %s/%s", channel, thread_ts)
+    return links
+
+
+class FirstCheck(NamedTuple):
+    """The check that follows scheduling. `result` is None when it did not run because now is outside the hours and days of the cron;
+    `progress_saved` is False when reminders went out but their progress could not be saved."""
+
+    result: CheckResult | None
+    scan_truncated: bool
+    progress_saved: bool
+
+
+class ScheduledReminder(NamedTuple):
+    """What scheduling a reminder did. `existing` is set when an equal reminder was already there: nothing was created, posted or checked."""
+
+    schedule_id: str
+    existing: Schedule | None
+    first_check: FirstCheck | None
+
+
+def _first_check(
+    bot: BotConfig, request: ScheduleRequest, config: ReminderConfig, schedule_id: str, thread_ts: str, characters: CharacterService
+) -> FirstCheck:
+    """Run the check that follows scheduling and post any first reminders.
+
+    Outside the hours and days the cron describes nothing is read or posted: the first tick inside them does it, so
+    scheduling at night doesn't ping anyone.
+
+    Raises only before anything is posted (Slack can't be read, GitHub can't be queried): `check_and_remind` handles
+    its own post failures. A failure to save progress afterwards is reported in the result instead, because by then
+    reminders may be out and the schedule they name must stay.
+    """
+    now = datetime.now(UTC)
+    if not is_in_cron_window(request.cron, request.timezone, now):
+        return FirstCheck(None, False, True)
+
+    scan = collect_links(bot, scope=request.scope, channel=request.channel, thread_ts=thread_ts, lookback_hours=request.lookback_hours)
+    result = check_and_remind(bot, scan.links, mentions=request.mentions, schedule_id=schedule_id, characters=characters)
+    try:
+        save_progress(schedule_id, config, result, now)
+    except Exception:
+        log.exception("Could not save the progress of PR reminder %s after its first check", schedule_id)
+        return FirstCheck(result, scan.truncated, False)
+    return FirstCheck(result, scan.truncated, True)
+
+
+def schedule_reminder(bot: BotConfig, request: ScheduleRequest, user_id: str | None, channel: str, thread_ts: str, characters: CharacterService) -> ScheduledReminder:
+    """Store a recurring PR reminder and, if now is inside its hours, run its first check.
+
+    The schedule is kept even when nothing is waiting yet, since a PR can be shared later. The row goes in before the first
+    check posts, so the schedule id in those messages is real, and comes out again if that check fails.
+
+    Args:
+        request: The checked request; `request.channel` is the channel to watch and `channel` / `thread_ts` where it was made.
+
+    Raises:
+        ReminderRequestError: the channel already has the most active reminders it may.
+    """
+    expires_at = datetime.now(UTC).timestamp() + request.expires_in_hours * 3600 if request.expires_in_hours else None
+    config = ReminderConfig(request.scope, channel, thread_ts, tuple(request.mentions), request.lookback_hours, user_id, expires_at=expires_at)
+
+    schedule_id = str(uuid.uuid4())
+    quota = AgentConfigs.PR_REMINDER_MAX_ACTIVE_PER_CHANNEL
+    added = _schedules.add_pr_reminder(
+        schedule_id, request.cron, request.channel, config.label(), bot.bot_id, config.to_dict(), max_active=quota, timezone=request.timezone
+    )
+    if added is None:
+        raise ReminderRequestError(f"This channel already has {quota} active PR reminders. Remove one first.")
+    if not added.created:
+        return ScheduledReminder(schedule_id, added.schedule, None)
+    try:
+        first = _first_check(bot, request, config, schedule_id, thread_ts, characters)
+    except Exception:
+        _schedules.remove_schedule(schedule_id, bot_id=bot.bot_id)
+        raise
+    return ScheduledReminder(schedule_id, None, first)

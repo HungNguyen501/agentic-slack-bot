@@ -3,10 +3,10 @@ from slack_sdk.errors import SlackApiError
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ChannelAnalysisError, FileUnreadableError
 from domain.channel_analysis.models import FileMeta
+from infra.clients import slack
+from infra.clients.slack_history import slack_access_errors
 from infra.files import file_parser
 from infra.files.file_kinds import kind_of
-from infra.clients.slack_history import slack_access_errors
-from infra.clients import slack
 
 
 def _shared_in(raw: dict) -> frozenset[str]:

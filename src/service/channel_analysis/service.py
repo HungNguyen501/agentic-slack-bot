@@ -8,7 +8,6 @@ from domain.bots.models import BotConfig
 from domain.channel_analysis import extraction
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ChannelAccessError, ChannelAnalysisError
-from service.channel_analysis.extraction_run import ChunkOutcome, Totals, count_outcomes, run_extraction
 from domain.channel_analysis.file_pages import cut_page, is_tabular, repeated_header
 from domain.channel_analysis.models import (
     AccessProblem,
@@ -25,6 +24,7 @@ from domain.channel_analysis.models import (
 )
 from domain.channel_analysis.ports import ChannelFiles, ChannelHistory, ExtractionModel
 from domain.channel_analysis.reference import parse_channel_reference
+from service.channel_analysis.extraction_run import ChunkOutcome, Totals, count_outcomes, run_extraction
 
 log = logging.getLogger("channel_analysis.service")
 

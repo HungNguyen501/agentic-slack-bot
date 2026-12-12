@@ -7,15 +7,14 @@ control flow rather than another agent tool.
 import logging
 from datetime import UTC, datetime
 
-from domain.access_control.configs import AccessControlConfigs
-from service.access_control import principals, service_principals
-from infra.db.access_request_categories import channel_authorized, get_access_request_category
-from infra.db.access_requests import AccessRequest, get_access_request, list_approved_access_requests, update_access_request_status
-from domain.access_control.access_request_submission import VerifiedAccessRequest
-from service.access_control import data_platform_repo
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
 from domain.access_control.access_request_pr import PrEntry, build_pr
+from domain.access_control.access_request_submission import VerifiedAccessRequest
+from domain.access_control.configs import AccessControlConfigs
 from domain.bots.models import BotConfig
+from infra.db.access_request_categories import channel_authorized, get_access_request_category
+from infra.db.access_requests import AccessRequest, get_access_request, list_approved_access_requests, update_access_request_status
+from service.access_control import data_platform_repo, principals, service_principals
 
 log = logging.getLogger("service.access_control.review")
 

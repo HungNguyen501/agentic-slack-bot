@@ -4,10 +4,10 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
+from tests.support.characters import make_character
 
 from domain.characters.errors import CharacterConflictError, CharacterExistsError, CharacterNotFoundError, CharacterStorageError, InvalidCharacterError, InvalidSeedError
 from domain.characters.models import CharacterChanges
-from tests.support.characters import make_character
 
 CH, TS = "C1", "1.0"
 EARLIER = datetime(2026, 11, 18, 3, 0, tzinfo=UTC)

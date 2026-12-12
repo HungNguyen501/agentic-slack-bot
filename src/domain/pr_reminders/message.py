@@ -10,11 +10,11 @@ mentions); everything that comes from GitHub is escaped first so a PR title can'
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta
 
-from domain.pr_reminders.configs import PrRemindersConfigs
 from domain.characters.configs import CharactersConfigs
-from domain.pr_reminders.status import PrStatus
 from domain.characters.models import Character
 from domain.characters.validation import TemplateField, VoiceSpec
+from domain.pr_reminders.configs import PrRemindersConfigs
+from domain.pr_reminders.status import PrStatus
 from shared.configs import ReminderMessages
 
 

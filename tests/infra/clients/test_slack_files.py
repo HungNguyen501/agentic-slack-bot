@@ -5,8 +5,8 @@ from slack_sdk.errors import SlackApiError
 
 from domain.channel_analysis.errors import ChannelAccessError, ChannelAnalysisError, FileUnreadableError
 from domain.channel_analysis.models import FileMeta
-from infra.clients.slack_files import SlackChannelFiles
 from infra.clients.slack import FileDownloadError
+from infra.clients.slack_files import SlackChannelFiles
 
 TOKEN = "xoxb-test"
 RAW = {

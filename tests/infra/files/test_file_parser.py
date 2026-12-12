@@ -4,12 +4,12 @@ import subprocess
 from unittest.mock import patch
 
 import pytest
+from tests.support.channel_analysis_files import pdf_with_text, xlsx_with
 
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import FileUnreadableError
 from infra.files import file_text
 from infra.files.file_parser import extract_text_isolated
-from tests.support.channel_analysis_files import pdf_with_text, xlsx_with
 
 MAX = 10_000
 

@@ -2,14 +2,14 @@
 import logging
 from dataclasses import asdict
 
-from service.access_control import principals
+from domain.access_control.access_request_submission import VerifiedAccessRequest
+from domain.access_control.emails import parse_emails
+from domain.bots.models import BotConfig
+from infra.cache.chat_history import record_thread_messages
+from infra.clients import slack
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
 from infra.db.access_requests import AccessRequest, add_access_request
-from domain.access_control.access_request_submission import VerifiedAccessRequest
-from api.access_request_view import parse_emails
-from infra.cache.chat_history import record_thread_messages
-from domain.bots.models import BotConfig
-from infra.clients import slack
+from service.access_control import principals
 
 log = logging.getLogger("service.access_control.submission")
 

@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-from infra.db.agent_skills import AgentSkill
+from domain.skills.models import AgentSkill
 
 
 class SkillSourceConfigs:

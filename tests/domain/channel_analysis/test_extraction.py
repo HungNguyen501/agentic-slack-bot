@@ -1,10 +1,10 @@
 import pytest
+from tests.support.channel_analysis import make_message, ts_ago
 
 from domain.channel_analysis import extraction
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ChannelAnalysisError, ExtractionShapeError
 from domain.channel_analysis.models import ExtractionField, ExtractionItem, ExtractionSpec, FileRef, Record
-from tests.support.channel_analysis import make_message, ts_ago
 
 TABLE = ExtractionField("table", "the table name")
 STATUS = ExtractionField("status", "what happened to it", ("skipped", "failed", "loaded"))

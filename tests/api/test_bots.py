@@ -2,10 +2,10 @@ from unittest.mock import create_autospec
 
 import pytest
 
+from api import bots as tools
 from domain.bots.errors import BotNotFoundError, ThinkingAnimationError
 from domain.bots.models import BotConfig, ThinkingAnimation
 from service.bots.settings import BotSettingsService
-from api import bots as tools
 
 BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret")
 

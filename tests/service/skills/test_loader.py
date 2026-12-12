@@ -2,8 +2,8 @@ from unittest.mock import patch
 
 import pytest
 
+from domain.skills.models import AgentSkill
 from service.skills import loader
-from infra.db.agent_skills import AgentSkill
 
 SKILL = AgentSkill(name="core", filename="01_core.md", body="from db", always=True)
 

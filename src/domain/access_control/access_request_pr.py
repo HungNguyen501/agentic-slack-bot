@@ -6,8 +6,8 @@ checkbox are filled in; everything else is left exactly as the template provides
 """
 from dataclasses import dataclass
 
-from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.access_request_submission import VerifiedAccessRequest
+from domain.access_control.configs import AccessControlConfigs
 
 
 @dataclass

@@ -2,6 +2,7 @@ from unittest.mock import create_autospec
 
 import pytest
 
+from api import channel_analysis as tools
 from domain.bots.models import BotConfig
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ChannelAnalysisError
@@ -22,7 +23,6 @@ from domain.channel_analysis.models import (
 )
 from domain.channel_analysis.read_scope import ReadScope
 from service.channel_analysis.service import ChannelAnalysisService
-from api import channel_analysis as tools
 
 BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret")
 START, END = 1_799_000_000.0, 1_800_000_000.0

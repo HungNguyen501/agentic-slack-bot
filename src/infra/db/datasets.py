@@ -4,10 +4,10 @@ from contextlib import contextmanager
 
 from psycopg.types.json import Jsonb
 
-from infra.db.connection import connect
 from domain.dataset_sync.configs import DatasetSyncConfigs
 from domain.dataset_sync.errors import DatasetBusyError, DatasetNotSyncedError
 from domain.dataset_sync.models import DatasetSource
+from infra.db.connection import connect
 
 
 def _row_to_source(row: dict) -> DatasetSource:

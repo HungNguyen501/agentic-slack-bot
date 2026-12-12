@@ -1,6 +1,7 @@
 """The synced reference data the data access request form's dropdowns are built from. Pure, no I/O."""
 import json
 from dataclasses import asdict, dataclass
+
 from domain.access_control.configs import AccessControlConfigs
 
 

@@ -1,5 +1,5 @@
+from domain.skills.models import AgentSkill
 from domain.skills.source import parse_skill, read_skill_files
-from infra.db.agent_skills import AgentSkill
 
 
 def test_parse_skill_reads_frontmatter_and_body():

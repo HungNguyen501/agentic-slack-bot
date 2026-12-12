@@ -3,9 +3,9 @@ import json
 import logging
 import traceback
 
-from shared.configs import Configs
+from domain.skills.models import AgentSkill
 from infra.clients import openai_client
-from infra.db.agent_skills import AgentSkill
+from shared.configs import Configs
 
 log = logging.getLogger("service.skills.router")
 

@@ -4,8 +4,8 @@ import psycopg
 import pytest
 
 from domain.characters.errors import CharacterStorageError
+from domain.skills.models import AgentSkill
 from infra.db.known_skills import SupabaseKnownSkills
-from infra.db.agent_skills import AgentSkill
 
 
 def test_the_known_skills_are_the_names_in_the_agent_skills_table():

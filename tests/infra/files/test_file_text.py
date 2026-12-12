@@ -4,13 +4,13 @@ from unittest.mock import patch
 
 import pytest
 from pypdf import PdfWriter
+from tests.support.channel_analysis_files import pdf_with_text, xlsx_with
 
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import FileUnreadableError
 from domain.channel_analysis.file_pages import sheet_header
 from infra.files import html_text
 from infra.files.file_text import extract_text
-from tests.support.channel_analysis_files import pdf_with_text, xlsx_with
 
 MAX = 10_000
 

@@ -4,15 +4,16 @@ from unittest.mock import MagicMock, create_autospec, patch
 import pytest
 from slack_sdk.errors import SlackApiError, SlackRequestError
 
+from domain.characters.models import Character
 from domain.pr_reminders.configs import PrRemindersConfigs
-from service import pr_reminders as service
 from domain.pr_reminders.pr_links import PrLink, PrRef
 from domain.pr_reminders.queries import GithubQueryError
 from domain.pr_reminders.status import Bucket, PrStatus
-from domain.characters.models import Character
+from domain.schedules.models import Schedule
+from service import pr_reminders as service
 from service.characters import CharacterService
 from shared.configs import AgentConfigs
-from domain.schedules.models import Schedule
+
 PR1, PR2, PR3 = (PrRef("org", "repo", n) for n in (1, 2, 3))
 NOW = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
 IN_HOURS = datetime(2026, 11, 4, 5, 0, tzinfo=UTC)  # 12:00 in Vietnam

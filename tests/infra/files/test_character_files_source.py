@@ -1,9 +1,9 @@
 import pytest
 
 from domain.characters.configs import CharactersConfigs
-from domain.pr_reminders.message import VOICE_SPEC
 from domain.characters.errors import InvalidSeedError
 from domain.characters.validation import character_problems
+from domain.pr_reminders.message import VOICE_SPEC
 from infra.files.character_file_format import parse_character_file
 from infra.files.character_files_source import FilesCharacterSource
 

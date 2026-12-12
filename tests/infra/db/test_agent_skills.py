@@ -1,10 +1,10 @@
 from functools import partial
 
 import pytest
-
-from infra.db import agent_skills
-from infra.db.agent_skills import AgentSkill
 from tests.support.db import fake_connect as shared_fake_connect
+
+from domain.skills.models import AgentSkill
+from infra.db import agent_skills
 
 ROW = {"name": "metadata", "filename": "03_metadata.md", "always": False, "description": "d", "body": "b"}
 SKILL = AgentSkill(name="metadata", filename="03_metadata.md", body="b", description="d")

@@ -7,8 +7,8 @@ from slack_sdk.errors import SlackApiError
 
 from domain.channel_analysis.errors import ChannelAccessError
 from domain.channel_analysis.models import ChannelMessage
-from infra.clients.slack_history import SlackChannelHistory
 from infra.clients.slack import ChannelListIncompleteError
+from infra.clients.slack_history import SlackChannelHistory
 
 TOKEN = "xoxb-test"
 CHANNEL = "C0123456789"

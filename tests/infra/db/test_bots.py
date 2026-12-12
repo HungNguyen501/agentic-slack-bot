@@ -3,12 +3,12 @@ from functools import partial
 
 import pytest
 from psycopg.types.json import Jsonb
+from tests.support.db import fake_connect as shared_fake_connect
 
 from domain.bots.configs import BotsConfigs
 from domain.bots.errors import BotNotFoundError
 from domain.bots.models import BotSettings, BotSettingsChange, ThinkingAnimation, ThinkingChange
 from infra.db.bots import SupabaseBotRepository
-from tests.support.db import fake_connect as shared_fake_connect
 
 repo = SupabaseBotRepository()
 

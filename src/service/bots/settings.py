@@ -3,7 +3,7 @@ from domain.bots.configs import BotsConfigs
 from domain.bots.errors import ThinkingAnimationError
 from domain.bots.models import BotSettingsChange, ThinkingAnimation, ThinkingChange
 from domain.bots.ports import BotRepository
-from service.bots.thinking import normalize_emoji
+from domain.bots.thinking import normalize_emoji
 
 
 class BotSettingsService:

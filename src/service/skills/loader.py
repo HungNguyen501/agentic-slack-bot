@@ -3,9 +3,9 @@ from collections.abc import Collection
 from datetime import date, timedelta
 from typing import NamedTuple
 
-from service.skills.router import select_skills
+from domain.skills.models import AgentSkill
 from infra.db import agent_skills
-from infra.db.agent_skills import AgentSkill
+from service.skills.router import select_skills
 
 
 def load_all_skills() -> list[AgentSkill]:

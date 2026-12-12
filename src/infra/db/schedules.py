@@ -4,9 +4,9 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from infra.db.connection import connect
 from domain.schedules.models import AddedDatasetSync, AddedReminder, Schedule
 from domain.schedules.rules import is_same_reminder
+from infra.db.connection import connect
 
 
 def _columns() -> str:

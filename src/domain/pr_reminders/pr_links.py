@@ -2,6 +2,7 @@
 import json
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+
 from domain.pr_reminders.configs import PrRemindersConfigs
 
 

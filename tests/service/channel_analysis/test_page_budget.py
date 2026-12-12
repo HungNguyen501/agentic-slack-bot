@@ -1,10 +1,10 @@
 """The size estimate that fills a page (core) must cover what the page really shows (presentation)."""
 import pytest
+from tests.support.channel_analysis import BOT, CHANNEL, make_message
 
+from api.channel_analysis import _format_message, _format_slice
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.models import ChannelMessage, FileRef
-from api.channel_analysis import _format_message, _format_slice
-from tests.support.channel_analysis import BOT, CHANNEL, make_message
 
 ADMIN = "UADMIN"
 

@@ -3,8 +3,8 @@ from unittest.mock import patch
 
 import pytest
 
+from domain.skills.models import AgentSkill
 from service.skills.router import _parse_selection, select_skills
-from infra.db.agent_skills import AgentSkill
 
 SELECTABLE = [
     AgentSkill(name="metadata", filename="03_metadata.md", body="b", description="catalogs and tables"),

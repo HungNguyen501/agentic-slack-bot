@@ -6,8 +6,8 @@ from openai import APITimeoutError
 
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ExtractionError, ExtractionShapeError
-from infra.clients.openai_extraction import OpenAIExtractionModel
 from infra.clients.openai_client import ChatResult
+from infra.clients.openai_extraction import OpenAIExtractionModel
 
 
 @pytest.fixture

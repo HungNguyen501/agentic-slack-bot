@@ -1,9 +1,9 @@
 import pytest
+from tests.support.characters import SPECS, make_character
 
 from domain.characters.configs import CharactersConfigs
 from domain.characters.models import Character
 from domain.characters.validation import character_problems
-from tests.support.characters import SPECS, make_character
 
 
 def problems(**overrides) -> list[str]:

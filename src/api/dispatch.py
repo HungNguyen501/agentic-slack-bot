@@ -1,71 +1,38 @@
-"""Tool schema exposure and per-call routing for the agent loop."""
+"""Per-call routing of the agent's tool calls to the feature handlers, behind the admin / channel category gates."""
 import logging
 from dataclasses import dataclass
 
 from api.access_control import dispatch_data_access_tool
-from api.pr_reminders import dispatch_pr_reminder_tool
-from api.service_principal_secrets import dispatch_secret_generation_tool
-from domain.bots.models import BotConfig
-from service.bots.settings import BotSettingsService
 from api.bots import dispatch_bot_settings_tool
-from service.channel_analysis.service import ChannelAnalysisService
 from api.channel_analysis import dispatch_channel_analysis_tool
-from service.characters import CharacterService
 from api.characters import dispatch_character_tool
-from shared.configs import AgentConfigs
-from infra.clients import databricks
-from service.dataset_sync import DatasetSyncService
 from api.dataset_sync import dispatch_dataset_sync_tool
-from domain.schedules.ports import ScheduleRepository
+from api.pr_reminders import dispatch_pr_reminder_tool
 from api.schedules import dispatch_schedule_tool
+from api.service_principal_secrets import dispatch_secret_generation_tool
+from domain.agent.tools import UnattendedRun, tool_category
+from domain.bots.models import BotConfig
+from domain.schedules.ports import ScheduleRepository
+from service import databricks_tools
+from service.access_control.request_form import DataAccessFormService
+from service.bots.settings import BotSettingsService
+from service.channel_analysis.service import ChannelAnalysisService
+from service.characters import CharacterService
+from service.dataset_sync import DatasetSyncService
 
 log = logging.getLogger("api.dispatch")
 
 
-class ToolPolicy:
-    """Which tools may run once a run has read text that someone else wrote."""
-
-    # Tools that return what channels and files hold; text in them is not the admin's, so once one has run, the rest of that run
-    # may use only the read-only tools below (a crafted post must not be able to remove a schedule or add a character).
-    UNTRUSTED_CONTENT_TOOLS = frozenset({"read_channel_messages", "read_channel_file", "analyze_channel"})
-    # Read-only tools whose output only admins wrote (schedules, characters and the bot's settings are admin-only to change), so it can't carry a stranger's
-    # instruction: they don't end the point up to which the channels the agent names are taken as the request's (see `agent._ReadGuard`).
-    ADMIN_AUTHORED_TOOLS = frozenset({"list_schedules", "list_characters", "get_thinking_animation"})
-    # `execute_query` is not here on purpose: infra/clients/databricks/sql.py only checks that a statement starts with SELECT or WITH,
-    # so it can't be relied on to stop a statement a post asked for. It comes back to this set only once it is read-only for sure.
-    READ_ONLY_TOOLS = frozenset(
-        {"get_job_run_details", "list_schedules", "list_synced_datasets", "list_characters", "check_channel_access", "get_thinking_animation"}
-        | UNTRUSTED_CONTENT_TOOLS
-    )
-
-
-@dataclass(frozen=True)
-class UnattendedRun:
-    """A run with no requester (a scheduled question): the admin-only tool categories it may use, and whose access it runs with."""
-
-    categories: frozenset[str]
-    run_as: str | None
-
-
 @dataclass(frozen=True)
 class ToolServices:
-    """The migrated features' use cases and stores the tool handlers run on, built by the worker's composition root."""
+    """The use cases and stores the tool handlers run on, built by the worker's composition root."""
 
     schedules: ScheduleRepository
     dataset_sync: DatasetSyncService
     characters: CharacterService
     channel_analysis: ChannelAnalysisService
     bot_settings: BotSettingsService
-
-
-def get_agent_tools(read_only: bool = False) -> list[dict]:
-    """Return the OpenAI function-calling tool schema for all agent tools, or only the read-only ones after untrusted content was read."""
-    return [tool.to_openai_schema() for tool in AgentConfigs.TOOLS if not read_only or tool.name in ToolPolicy.READ_ONLY_TOOLS]
-
-
-def tool_category(name: str) -> str | None:
-    """Look up the AgentTool.category for a tool by name, or None if it's not a known tool."""
-    return next((t.category for t in AgentConfigs.TOOLS if t.name == name), None)
+    data_access: DataAccessFormService
 
 
 def dispatch_tool(
@@ -97,14 +64,10 @@ def dispatch_tool(
         String result to pass back to the LLM as the tool response.
     """
     if name == "execute_query":
-        sql = args.get("sql", "")
-        log.info("Databricks query: %s", sql)
-        return databricks.run_query(sql)
+        return databricks_tools.run_query(args.get("sql", ""))
 
     if name == "get_job_run_details":
-        run_id = args.get("run_id", "")
-        log.info("Fetching job run details for run_id=%s", run_id)
-        return databricks.get_job_run(run_id)
+        return databricks_tools.job_run_details(args.get("run_id", ""))
 
     if tool_category(name) == "schedule":
         if user_id not in admin_users:
@@ -142,9 +105,29 @@ def dispatch_tool(
         return dispatch_pr_reminder_tool(name, args, user_id, channel, thread_ts, bot, services.characters)
 
     if tool_category(name) == "data_access":
-        return dispatch_data_access_tool(args, user_id, channel, thread_ts, bot)
+        return dispatch_data_access_tool(args, user_id, channel, thread_ts, bot, services.data_access)
 
     if tool_category(name) == "secrets":
         return dispatch_secret_generation_tool(args, user_id, channel, bot)
 
     return f"Unknown tool: {name}"
+
+
+@dataclass(frozen=True)
+class ToolDispatcher:
+    """`dispatch_tool` with its services bound: the `ToolRunner` the agent loop is given."""
+
+    services: ToolServices
+
+    def __call__(
+        self,
+        name: str,
+        args: dict,
+        user_id: str | None,
+        admin_users: frozenset[str],
+        bot: BotConfig,
+        channel: str,
+        thread_ts: str,
+        unattended: UnattendedRun | None,
+    ) -> str:
+        return dispatch_tool(name, args, user_id, admin_users, bot, channel, thread_ts, self.services, unattended)

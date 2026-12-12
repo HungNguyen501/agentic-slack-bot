@@ -5,13 +5,13 @@ import re
 
 from slack_sdk.errors import SlackApiError, SlackClientError
 
+from domain.agent.tools import UnattendedRun
+from domain.characters.models import Character
+from infra.cache.chat_history import record_thread_messages
+from infra.clients import slack
 from service.access_control import review, submission
 from service.agent.agent import AgentReply, run_agent, summarize_answer
-from api.dispatch import UnattendedRun
-from infra.cache.chat_history import record_thread_messages
 from service.pr_reminders import run_reminder
-from domain.characters.models import Character
-from infra.clients import slack
 from worker import wiring
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -129,7 +129,7 @@ def reply_to_mention(
     thinking = wiring.thinking_service().start(channel, thread_ts, bot)
 
     try:
-        answer, character = run_agent(question, thread_ts, channel, user_id=user, bot=bot, services=wiring.tool_services())
+        answer, character = run_agent(question, thread_ts, channel, user_id=user, bot=bot, characters=wiring.character_service(), tool_runner=wiring.tool_dispatcher())
     except Exception as exc:
         log.exception("Agent error: %s", exc)
         answer, character = AgentReply("Sorry, I ran into an error while processing your question. Please try again :hugging_face:.")
@@ -183,7 +183,13 @@ def process_scheduled_question(channel: str, question: str, bot_id: str, run_as:
 
     try:
         answer, character = run_agent(
-            question, header_ts, channel, bot=bot, services=wiring.tool_services(), unattended=UnattendedRun(frozenset({"channel_analysis"}), run_as)
+            question,
+            header_ts,
+            channel,
+            bot=bot,
+            characters=wiring.character_service(),
+            tool_runner=wiring.tool_dispatcher(),
+            unattended=UnattendedRun(frozenset({"channel_analysis"}), run_as),
         )
         summary = summarize_answer(question, answer, character)
     except Exception as exc:

@@ -2,9 +2,9 @@
 import logging
 from collections import Counter
 
+from domain.skills.models import AgentSkill
 from domain.skills.source import read_skill_files
 from infra.db import agent_skills
-from infra.db.agent_skills import AgentSkill
 
 log = logging.getLogger("service.skills.sync")
 

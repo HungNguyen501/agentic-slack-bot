@@ -5,8 +5,8 @@ than being swallowed — this is called from the reviewer-approval workflow, not
 """
 import logging
 
-from service.access_control.principals import find_service_principal_by_email
 from infra.clients.databricks import add_group_member, create_service_principal, list_scim_resources
+from service.access_control.principals import find_service_principal_by_email
 
 log = logging.getLogger("service.access_control.service_principals")
 

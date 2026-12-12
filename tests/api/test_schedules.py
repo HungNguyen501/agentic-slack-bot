@@ -2,9 +2,9 @@ from unittest.mock import create_autospec
 
 import pytest
 
+from api import schedules as tools
 from domain.schedules.models import Schedule
 from domain.schedules.ports import ScheduleRepository
-from api import schedules as tools
 
 
 @pytest.fixture

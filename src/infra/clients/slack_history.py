@@ -9,8 +9,7 @@ from slack_sdk.errors import SlackApiError
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ChannelAccessError
 from domain.channel_analysis.models import ChannelInfo, ChannelMessage, HistoryBatch
-from infra.clients import message_text
-from infra.clients import slack
+from infra.clients import message_text, slack
 
 log = logging.getLogger("channel_analysis.slack_history")
 
@@ -195,7 +194,7 @@ class SlackChannelHistory:
 
     @staticmethod
     def _normalize(raw: dict, **extra: object) -> ChannelMessage:
-        """A message or a reply as the core type; `extra` are what only a root has (link, reply count, replies)."""
+        """A message or a reply as the domain type; `extra` are what only a root has (link, reply count, replies)."""
         return ChannelMessage(
             ts=raw["ts"],
             author=message_text.author_of(raw),

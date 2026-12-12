@@ -1,5 +1,5 @@
-from domain.access_control.access_request_options import FormOptions
 from api.access_request_view import FormField, build_access_request_view, build_form_fields
+from domain.access_control.access_request_options import FormOptions
 
 OPTIONS = FormOptions(
     locations_by_company={"Eaze": ["Eaze"], "Schwazze": ["SB - Boulder"]},

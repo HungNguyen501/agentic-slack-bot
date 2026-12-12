@@ -3,11 +3,11 @@ import re
 import time
 
 import pytest
+from tests.support.channel_analysis import BOT, CHANNEL, NOW, WINDOW_START, make_info, make_message, resume_at, ts_ago
 
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ChannelAccessError, ChannelAnalysisError, ExtractionError, ExtractionShapeError, FileUnreadableError
 from domain.channel_analysis.models import ExtractionField, ExtractionSpec, FileRef
-from tests.support.channel_analysis import BOT, CHANNEL, NOW, WINDOW_START, make_info, make_message, resume_at, ts_ago
 
 ADMIN = "UADMIN"
 SPEC = ExtractionSpec(

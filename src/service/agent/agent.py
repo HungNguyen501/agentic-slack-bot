@@ -7,16 +7,18 @@ from functools import partial
 from typing import NamedTuple
 
 from domain.access_control.configs import AccessControlConfigs
-from api.dispatch import ToolPolicy, ToolServices, UnattendedRun, dispatch_tool, get_agent_tools, tool_category
-from infra.cache.chat_history import load_history, save_history
-from service.skills.loader import load_system_prompt
+from domain.agent.ports import ToolRunner
+from domain.agent.tools import ToolPolicy, UnattendedRun, get_agent_tools, tool_category
 from domain.bots.models import BotConfig
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.read_scope import ReadScope
 from domain.characters.models import Character
 from domain.characters.persona import build_voice_block
-from shared.configs import AgentConfigs, Configs
+from infra.cache.chat_history import load_history, save_history
 from infra.clients import openai_client
+from service.characters import CharacterService
+from service.skills.loader import load_system_prompt
+from shared.configs import AgentConfigs, Configs
 
 log = logging.getLogger("agent")
 
@@ -239,7 +241,8 @@ def run_agent(
     user_id: str | None = None,
     bot: BotConfig | None = None,
     *,
-    services: ToolServices,
+    characters: CharacterService,
+    tool_runner: ToolRunner,
     unattended: UnattendedRun | None = None,
 ) -> AgentReply:
     """Run the OpenAI agentic loop with per-thread conversation history.
@@ -251,8 +254,9 @@ def run_agent(
             interactive messages (e.g. request_data_access) into the same thread.
         user_id: Slack user ID of the requester; used for schedule tool authorization.
         bot: Per-bot config; its settings carry admin_users and the skills the router may pick from.
-        services: Use cases and stores for the tools that run on them.
-        unattended: Set for a run with no `user_id` (a scheduled question): what it may use and whose access it runs with; see `dispatch_tool`.
+        characters: Picks the voice of the thread's reply.
+        tool_runner: Runs each tool call the model makes (built by the worker's composition root).
+        unattended: Set for a run with no `user_id` (a scheduled question): what it may use and whose access it runs with; see `api.dispatch.dispatch_tool`.
 
     Returns:
         The agent's final answer as a Slack-formatted string, with the character it was written as. The character is
@@ -268,7 +272,7 @@ def run_agent(
     log.info("Loaded %d history messages for thread %s", len(history), thread_ts)
 
     prompt = load_system_prompt(question, history, skills=skills)
-    character = services.characters.character_for_skills(prompt.routed, prompt.always, channel, thread_ts)
+    character = characters.character_for_skills(prompt.routed, prompt.always, channel, thread_ts)
     instructions = f"{prompt.text}\n\n---\n\n{build_voice_block(character)}" if character else prompt.text
     messages: list[dict] = _for_the_model(history)
 
@@ -296,7 +300,7 @@ def run_agent(
         messages.extend(item.model_dump(exclude_none=True) for item in response.output)
 
         posted = _run_tool_calls(
-            tool_calls, messages, guard, lambda name, args: partial(dispatch_tool, name, args, user_id, admin_users, bot, channel, thread_ts, services, unattended)
+            tool_calls, messages, guard, lambda name, args: partial(tool_runner, name, args, user_id, admin_users, bot, channel, thread_ts, unattended)
         )
         if posted is not None:
             _save_turn(thread_ts, history, question, user_id, posted)

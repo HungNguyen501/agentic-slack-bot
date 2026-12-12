@@ -1,16 +1,8 @@
 """Supabase agent_skills table — the skill files copied into the database."""
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, fields
 
+from domain.skills.models import AgentSkill
 from infra.db.connection import connect
-
-
-@dataclass
-class AgentSkill:
-    name: str
-    filename: str
-    body: str
-    always: bool = False
-    description: str = ""
 
 
 def _columns() -> str:
