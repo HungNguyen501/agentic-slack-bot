@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Status | Accepted |
+| Status | Implemented |
 | Authors | hungnguyen (requester), drafted with Claude |
 | Reviewers | hungnguyen (requester). No other reviewer is recorded; the owners of the Supabase project and of the `ansible-infra` rollout have not been recorded as having read section 7 |
 | Created | 2026-12-09 |
@@ -224,12 +224,20 @@ Release checklist (needs a person or another machine):
 - Changed after the pull request's review (2026-12-09), two deviations from sections 4.3, 4.4 and 7:
   - **V19 carries a trigger** (`bots_sync_thinking_columns`) that copies a change made through the V18 columns into `settings`, and a change made through `settings` into the columns, until V20. It closes the window that section 7 and the risk table of section 9 accepted: a change through the previous image between V19 and the rollout is no longer lost, and a rolled-back image sees the current values. When a statement changes both, `settings` wins. The cost is a second copy of the defaults in SQL and one more object V20 must drop first: V20 is `drop trigger bots_sync_thinking_columns on public.bots; drop function public._bots_sync_thinking_columns();` and then the two columns. The instruction "do not change a bot's thinking setting while the rollout is in progress" is no longer needed. Tested on Postgres 16, including a wrong-typed document, which the check still refuses.
   - **A reset removes only the `emoji` and `enabled` keys** (and the `thinking` object when nothing else is in it), not the whole object, so a key of it this version does not know is kept, as section 4.4 promises. Section 4.3's statement and the text of AC-7 describe the usual case, where nothing else is stored.
-- Not yet done: V20; AC-1 and AC-2 on a deployed environment; the rollout checks of section 7. The status becomes `Implemented` in the pull request that ships V20, with the index row.
+- Not yet done at that point: V20; AC-1 and AC-2 on a deployed environment; the rollout checks of section 7.
+
+2026-12-12, V20 (its own pull request, as section 7 requires):
+
+- Added `src/migrations/V20__drop_bots_thinking_columns.sql`: it drops the trigger `bots_sync_thinking_columns`, its function `_bots_sync_thinking_columns()` and then the columns `thinking_emoji` and `thinking_enabled` (the function names the columns, so it goes first; V18's check on `thinking_emoji` goes with its column). The statements use `if exists`, so running it again is safe. `CLAUDE.md` "Data Models" and `.claude/rules/architecture.md` "Thinking Animation" no longer mention the columns or the trigger as live.
+- `tests/migrations/test_v20_drop_bots_thinking_columns.py` runs V18, V19 and V20 on a throwaway Postgres (AC-8: the columns and the trigger are gone, the copied value and the checks on `settings` remain). It was written but **not run** in the session that added it: no Postgres server was available. Run it with `MIGRATION_TEST_DB_URL` before merging.
+- The code needed no change: nothing selects the columns since V19's pull request (`BotsConfigs.SELECT_BOT` is asserted not to name them).
+- This pull request must be merged only after the image that reads `settings` runs in every environment (section 7, step 3). The status is `Implemented` on the assumption that this holds; AC-1 and AC-2 on a deployed environment are still to be confirmed by whoever deploys the bot.
 
 ## 12. Revision log
 
 | Date | Change | Reason |
 |---|---|---|
+| 2026-12-12 | Status `Implemented`; implementation notes for V20 | V20 drops the two V18 columns and the sync trigger, as sections 4.3 and 7 planned |
 | 2026-12-09 | Implementation notes: sync trigger in V19 and a narrower reset | Pull request review: a change made between V19 and the rollout was lost, and a reset deleted unknown keys of the `thinking` object |
 | 2026-12-09 | Implementation notes (section 11) for V19 and the code | Records what was built and checked |
 | 2026-12-09 | Status `Accepted`; Decision section filled; reviewer and deadline rows updated | Approved by hungnguyen in the session. No change to the design, the criteria or the open items of section 9 |
