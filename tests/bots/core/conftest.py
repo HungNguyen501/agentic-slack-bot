@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from bots.core.errors import BotNotFoundError
@@ -32,7 +34,7 @@ class FakeBotRepository:
                     thinking.emoji if change.thinking.emoji is None else change.thinking.emoji,
                     thinking.enabled if change.thinking.enabled is None else change.thinking.enabled,
                 )
-        bot.settings = BotSettings(thinking=thinking)
+        bot.settings = replace(bot.settings, thinking=thinking)
         self.writes.append((bot_id, change))
         return bot.settings
 

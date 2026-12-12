@@ -24,7 +24,17 @@ Scaffold a new **agent** skill file in `src/agent/skills/files/` (not a Claude C
 
 3. Verify the frontmatter is valid YAML and `name` is unique across all skill files.
 
-4. If the new skill should be available only to specific bots, note that the `enabled_skills` array in the Supabase `bots` table must be updated for those bots.
+4. A bot uses a routed (`always: false`) skill only when its name is in the bot's `settings.skills` list in the Supabase `bots` table, and the list is a snapshot: **a new skill is in no bot's list until you add it**, and nothing reports a skill that is in none. After the skill is synced (step 5), add it to the bots that should use it:
+
+   ```sql
+   UPDATE bots
+   SET settings = jsonb_set(settings, '{skills}', coalesce(settings -> 'skills', '[]'::jsonb) || '"<skill-name>"')
+   WHERE NOT coalesce(settings -> 'skills', '[]'::jsonb) @> '"<skill-name>"'
+     -- AND id IN ('<bot-id>', ...)   -- only some bots
+   ;
+   ```
+
+   An `always: true` skill loads for every bot and needs no listing.
 
 5. No image rebuild needed, but the file alone does nothing: services read the Supabase `agent_skills` table. Merging to `master` syncs it (CI runs `make skills-sync` after the migrations); to try it earlier, run `make skills-sync` against your own database.
 

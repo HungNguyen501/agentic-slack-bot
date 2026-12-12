@@ -14,9 +14,21 @@ class ThinkingAnimation:
 
 @dataclass(frozen=True)
 class BotSettings:
-    """What an admin can set on a bot. A setting nobody changed has its default, so a new bot's settings are `BotSettings()`."""
+    """A bot's configuration, kept in its settings document. A value nobody set has its default, so a new bot's settings are `BotSettings()`:
+    the default thinking animation, no routed skill, no admin and no Slack app.
+
+    Only `thinking` can be changed through the agent (`BotSettingsChange`); the other three are set in the database.
+
+    Attributes:
+        skills: The names of the routed skills the router may pick for this bot. The always-loaded skills load for every bot whatever this holds.
+        admin_users: Slack user IDs allowed to manage the bot (schedules, characters, dataset syncs, channel analysis, settings).
+        app_id: The Slack app that reaches this bot; the receiver finds the bot by it and ignores the bot's own messages.
+    """
 
     thinking: ThinkingAnimation = field(default_factory=ThinkingAnimation)
+    skills: frozenset[str] = frozenset()
+    admin_users: frozenset[str] = frozenset()
+    app_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -41,7 +53,4 @@ class BotConfig:
     bot_id: str
     bot_token: str
     signing_secret: bytes
-    enabled_skills: list[str] = field(default_factory=list)
-    admin_users: frozenset[str] = field(default_factory=frozenset)
-    app_id: str | None = None
     settings: BotSettings = field(default_factory=BotSettings)

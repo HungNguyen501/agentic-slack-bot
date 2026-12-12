@@ -40,11 +40,38 @@ def _thinking_from_document(bot_id: str, document: Any) -> ThinkingAnimation:
     )
 
 
+def _texts_from_document(bot_id: str, document: dict, key: str) -> frozenset[str]:
+    """The list of texts under `key`, or an empty set when it is absent or is not a list of texts (the latter is logged)."""
+    if key not in document:
+        return frozenset()
+    value = document[key]
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return frozenset(value)
+    log.warning("Bot %s: settings.%s is not a list of texts, using an empty list", bot_id, key)
+    return frozenset()
+
+
+def _app_id_from_document(bot_id: str, document: dict) -> str | None:
+    key = BotsConfigs.SETTINGS_APP_ID_KEY
+    if key not in document:
+        return None
+    value = document[key]
+    if isinstance(value, str) and value:
+        return value
+    log.warning("Bot %s: settings.%s is not a non-empty text, so no Slack app reaches the bot", bot_id, key)
+    return None
+
+
 def _settings_from_document(bot_id: str, document: Any) -> BotSettings:
     if not isinstance(document, dict):
         log.warning("Bot %s: settings is not an object, using the defaults", bot_id)
         return BotSettings()
-    return BotSettings(thinking=_thinking_from_document(bot_id, document.get(BotsConfigs.SETTINGS_THINKING_KEY)))
+    return BotSettings(
+        thinking=_thinking_from_document(bot_id, document.get(BotsConfigs.SETTINGS_THINKING_KEY)),
+        skills=_texts_from_document(bot_id, document, BotsConfigs.SETTINGS_SKILLS_KEY),
+        admin_users=_texts_from_document(bot_id, document, BotsConfigs.SETTINGS_ADMIN_USERS_KEY),
+        app_id=_app_id_from_document(bot_id, document),
+    )
 
 
 def _row_to_config(row: Any) -> BotConfig:
@@ -53,9 +80,6 @@ def _row_to_config(row: Any) -> BotConfig:
         bot_id=bot_id,
         bot_token=str(row["bot_token"]),
         signing_secret=str(row["signing_secret"]).encode(),
-        enabled_skills=list(row.get("enabled_skills") or []),
-        admin_users=frozenset(row.get("admin_users") or []),
-        app_id=str(row["app_id"]) if row.get("app_id") else None,
         settings=_settings_from_document(bot_id, row.get("settings")),
     )
 
@@ -63,7 +87,7 @@ def _row_to_config(row: Any) -> BotConfig:
 class SupabaseBotRepository:
     def get_by_app_id(self, app_id: str) -> BotConfig | None:
         with connect() as conn, conn.cursor() as cur:
-            cur.execute(f"{BotsConfigs.SELECT_BOT} WHERE b.app_id = %s AND b.active = TRUE LIMIT 1", (app_id,))
+            cur.execute(f"{BotsConfigs.SELECT_BOT} WHERE b.settings ->> '{BotsConfigs.SETTINGS_APP_ID_KEY}' = %s AND b.active = TRUE LIMIT 1", (app_id,))
             row = cur.fetchone()
             return _row_to_config(row) if row else None
 

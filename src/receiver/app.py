@@ -122,7 +122,7 @@ async def slack_events(request: Request) -> dict:
             log.info("Duplicate event %s — skipped", event_id)
             return {"ok": True}
 
-        if event.get("app_id") == bot.app_id or event.get("subtype") == "bot_message":
+        if event.get("app_id") == bot.settings.app_id or event.get("subtype") == "bot_message":
             return {"ok": True}
 
         if event.get("type") == "app_mention":

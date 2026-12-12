@@ -40,7 +40,7 @@ def test_the_system_prompt_reports_the_skills_it_was_built_from():
     with patch("agent.skills.loader.agent_skills", autospec=True) as table, patch("agent.skills.loader.select_skills", autospec=True, return_value={"metadata"}):
         table.get_all.return_value = _skills()
 
-        prompt = loader.load_system_prompt("which tables?")
+        prompt = loader.load_system_prompt("which tables?", skills={"metadata", "jobs"})
 
     assert (prompt.routed, prompt.always) == (("metadata",), ("core", "formatting"))
     assert "CORE" in prompt.text and "META" in prompt.text and "JOBS" not in prompt.text
@@ -50,7 +50,7 @@ def test_the_system_prompt_reports_no_routed_skill_when_the_router_picks_none():
     with patch("agent.skills.loader.agent_skills", autospec=True) as table, patch("agent.skills.loader.select_skills", autospec=True, return_value=set()):
         table.get_all.return_value = _skills()
 
-        prompt = loader.load_system_prompt("hello")
+        prompt = loader.load_system_prompt("hello", skills={"metadata", "jobs"})
 
     assert prompt.routed == ()
     assert prompt.always == ("core", "formatting")
@@ -60,6 +60,44 @@ def test_a_skill_the_bot_does_not_enable_is_not_reported_as_routed():
     with patch("agent.skills.loader.agent_skills", autospec=True) as table, patch("agent.skills.loader.select_skills", autospec=True, return_value={"metadata", "jobs"}):
         table.get_all.return_value = _skills()
 
-        prompt = loader.load_system_prompt("q", enabled_skills=["jobs"])
+        prompt = loader.load_system_prompt("q", skills=frozenset({"jobs"}))
 
     assert prompt.routed == ("jobs",)
+
+
+def test_the_router_is_offered_only_the_skills_in_the_bots_list():
+    with patch("agent.skills.loader.agent_skills", autospec=True) as table, patch("agent.skills.loader.select_skills", autospec=True, return_value={"jobs"}) as router:
+        table.get_all.return_value = _skills()
+
+        loader.load_system_prompt("q", skills=frozenset({"jobs"}))
+
+    assert [skill.name for skill in router.call_args.args[1]] == ["jobs"]
+
+
+def test_a_bot_with_an_empty_list_gets_the_always_loaded_skills_and_no_routed_one_without_a_router_call():
+    with patch("agent.skills.loader.agent_skills", autospec=True) as table, patch("agent.skills.router.openai_client", autospec=True) as model:
+        table.get_all.return_value = _skills()
+
+        prompt = loader.load_system_prompt("which tables?", skills=frozenset())
+
+    assert (prompt.routed, prompt.always) == ((), ("core", "formatting"))
+    assert "CORE" in prompt.text and "META" not in prompt.text and "JOBS" not in prompt.text
+    model.chat_completion.assert_not_called()
+
+
+def test_a_name_in_the_list_that_matches_no_skill_is_ignored():
+    with patch("agent.skills.loader.agent_skills", autospec=True) as table, patch("agent.skills.loader.select_skills", autospec=True, return_value={"jobs"}) as router:
+        table.get_all.return_value = _skills()
+
+        loader.load_system_prompt("q", skills=frozenset({"jobs", "gone"}))
+
+    assert [skill.name for skill in router.call_args.args[1]] == ["jobs"]
+
+
+def test_the_always_loaded_skills_load_whatever_the_list_holds():
+    with patch("agent.skills.loader.agent_skills", autospec=True) as table, patch("agent.skills.loader.select_skills", autospec=True, return_value=set()):
+        table.get_all.return_value = _skills()
+
+        prompt = loader.load_system_prompt("q", skills=frozenset({"jobs"}))
+
+    assert prompt.always == ("core", "formatting")

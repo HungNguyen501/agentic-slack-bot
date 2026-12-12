@@ -6,7 +6,7 @@ from agent.agent import AgentLoopConfigs
 from agent import agent
 from agent.dispatch import ToolServices, UnattendedRun
 from agent.skills.loader import SystemPrompt
-from bots.core.models import BotConfig
+from bots.core.models import BotConfig, BotSettings
 from bots.core.service import BotSettingsService
 from channel_analysis.core.service import ChannelAnalysisService
 from characters.core.models import Character
@@ -14,7 +14,8 @@ from characters.core.service import CharacterService
 from dataset_sync.core.service import DatasetSyncService
 from schedules.core.ports import ScheduleRepository
 
-BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", admin_users=frozenset({"UADMIN"}))
+SETTINGS = BotSettings(skills=frozenset({"metadata", "jobs"}), admin_users=frozenset({"UADMIN"}))
+BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=SETTINGS)
 SCHEDULED = UnattendedRun(frozenset({"channel_analysis"}), "UADMIN")
 ANNA = Character(name="anna", display_name="Anna", bindings=("skill:core",), persona="Speak like Anna.")
 
@@ -56,6 +57,12 @@ def llm(saved_history):
 
 def run(services, question="which tables?", **kwargs):
     return agent.run_agent(question, "1.0", "C1", user_id="UADMIN", bot=BOT, services=services, **kwargs)
+
+
+def test_the_system_prompt_is_built_from_the_skills_in_the_bots_settings(llm, services):
+    run(services)
+
+    assert agent.load_system_prompt.call_args.kwargs["skills"] == frozenset({"metadata", "jobs"})
 
 
 def test_the_character_is_picked_from_the_skills_the_router_chose(llm, services, characters):

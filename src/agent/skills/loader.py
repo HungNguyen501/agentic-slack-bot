@@ -1,4 +1,5 @@
 """Skill loading from Supabase and system-prompt assembly."""
+from collections.abc import Collection
 from datetime import date, timedelta
 from typing import NamedTuple
 
@@ -36,15 +37,16 @@ class SystemPrompt(NamedTuple):
 def load_system_prompt(
     question: str,
     history: list[dict] | None = None,
-    enabled_skills: list[str] | None = None,
+    *,
+    skills: Collection[str],
 ) -> SystemPrompt:
     """Build the system prompt by combining always-on skills with router-selected domain skills.
 
     Args:
         question: The user's question, used by the skill router to pick relevant domain skills.
         history: Recent conversation messages passed to the router for follow-up context.
-        enabled_skills: If non-empty, restricts selectable skills to this allowlist. An empty
-            list (the default) means all skills are available.
+        skills: The routed skills the bot may use (its `settings.skills`). Required, because an empty
+            collection means no routed skill, not all of them; the always-loaded skills load regardless.
 
     Returns:
         The assembled system prompt text, including today's date, the 180-day window cutoff and the concatenated
@@ -55,10 +57,7 @@ def load_system_prompt(
 
     all_skills = load_all_skills()
     always_skills = [s for s in all_skills if s.always]
-    selectable = [s for s in all_skills if not s.always]
-
-    if enabled_skills:
-        selectable = [s for s in selectable if s.name in enabled_skills]
+    selectable = [s for s in all_skills if not s.always and s.name in skills]
 
     selected_names = select_skills(question, selectable, history)
     active = always_skills + [s for s in selectable if s.name.lower() in selected_names]

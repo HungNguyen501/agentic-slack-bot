@@ -250,7 +250,7 @@ def run_agent(
         channel: Slack channel ID the question was asked in; needed by tools that post
             interactive messages (e.g. request_data_access) into the same thread.
         user_id: Slack user ID of the requester; used for schedule tool authorization.
-        bot: Per-bot config carrying admin_users and enabled_skills.
+        bot: Per-bot config; its settings carry admin_users and the skills the router may pick from.
         services: Use cases and stores for the tools that run on them.
         unattended: Set for a run with no `user_id` (a scheduled question): what it may use and whose access it runs with; see `dispatch_tool`.
 
@@ -261,13 +261,13 @@ def run_agent(
     if bot is None:
         raise ValueError("bot is required — must be loaded from the bots registry")
 
-    admin_users = bot.admin_users
-    enabled_skills = bot.enabled_skills
+    admin_users = bot.settings.admin_users
+    skills = bot.settings.skills
 
     history = _without_untrusted_answers(load_history(thread_ts))
     log.info("Loaded %d history messages for thread %s", len(history), thread_ts)
 
-    prompt = load_system_prompt(question, history, enabled_skills)
+    prompt = load_system_prompt(question, history, skills=skills)
     character = services.characters.character_for_skills(prompt.routed, prompt.always, channel, thread_ts)
     instructions = f"{prompt.text}\n\n---\n\n{build_voice_block(character)}" if character else prompt.text
     messages: list[dict] = _for_the_model(history)

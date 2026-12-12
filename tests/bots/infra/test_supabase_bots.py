@@ -14,12 +14,9 @@ repo = SupabaseBotRepository()
 
 ROW = {
     "id": "b1",
-    "enabled_skills": None,
-    "admin_users": ["U1"],
-    "app_id": "A1",
     "bot_token": "xoxb-1",
     "signing_secret": "sig",
-    "settings": {"thinking": {"emoji": ":eyes:", "enabled": False}},
+    "settings": {"thinking": {"emoji": ":eyes:", "enabled": False}, "skills": ["jobs", "metadata"], "admin_users": ["U1"], "app_id": "A1"},
 }
 
 
@@ -31,8 +28,9 @@ def test_get_by_app_id_only_finds_active_bots_and_maps_the_row():
         bot = repo.get_by_app_id("A1")
 
     sql, params = cur.execute.call_args.args
-    assert "b.app_id = %s AND b.active = TRUE" in sql and params == ("A1",)
-    assert (bot.bot_id, bot.bot_token, bot.signing_secret, bot.enabled_skills, bot.admin_users, bot.app_id) == ("b1", "xoxb-1", b"sig", [], frozenset({"U1"}), "A1")
+    assert "b.settings ->> 'app_id' = %s AND b.active = TRUE" in sql and params == ("A1",)
+    assert (bot.bot_id, bot.bot_token, bot.signing_secret) == ("b1", "xoxb-1", b"sig")
+    assert (bot.settings.skills, bot.settings.admin_users, bot.settings.app_id) == (frozenset({"jobs", "metadata"}), frozenset({"U1"}), "A1")
 
 
 def test_get_by_app_id_returns_none_for_an_unknown_app():
@@ -49,12 +47,13 @@ def test_the_settings_document_is_part_of_the_bot():
     with fake_connect(fetchone=ROW):
         bot = repo.get_by_id("b1")
 
-    assert bot.settings == BotSettings(ThinkingAnimation(":eyes:", False))
+    assert bot.settings == BotSettings(ThinkingAnimation(":eyes:", False), frozenset({"jobs", "metadata"}), frozenset({"U1"}), "A1")
 
 
 def test_the_bot_query_selects_the_settings_document_and_not_the_per_setting_columns():
     assert "b.settings" in BotsConfigs.SELECT_BOT
-    assert "thinking_emoji" not in BotsConfigs.SELECT_BOT and "thinking_enabled" not in BotsConfigs.SELECT_BOT
+    for column in ("thinking_emoji", "thinking_enabled", "enabled_skills", "admin_users", "app_id"):
+        assert column not in BotsConfigs.SELECT_BOT
 
 
 @pytest.mark.parametrize("document", [{}, {"thinking": {}}, {"other": {"x": 1}}], ids=["empty", "empty-thinking", "unknown-key-only"])
@@ -124,3 +123,61 @@ def test_a_reset_removes_only_the_known_keys_and_returns_the_defaults():
 def test_update_settings_raises_a_core_error_when_no_active_bot_matches():
     with fake_connect(fetchone=None), pytest.raises(BotNotFoundError, match="b9"):
         repo.update_settings("b9", BotSettingsChange(ThinkingChange(emoji=":eyes:", enabled=True)))
+
+
+def test_a_bot_with_none_of_the_three_keys_has_no_skill_no_admin_and_no_app():
+    with fake_connect(fetchone={**ROW, "settings": {"thinking": {"emoji": ":eyes:"}}}):
+        bot = repo.get_by_id("b1")
+
+    assert (bot.settings.skills, bot.settings.admin_users, bot.settings.app_id) == (frozenset(), frozenset(), None)
+
+
+def test_an_empty_skills_list_is_kept_as_empty_and_is_not_a_problem(caplog):
+    with fake_connect(fetchone={**ROW, "settings": {"skills": []}}), caplog.at_level(logging.WARNING, logger="bots.infra"):
+        bot = repo.get_by_id("b1")
+
+    assert bot.settings.skills == frozenset()
+    assert caplog.text == ""
+
+
+@pytest.mark.parametrize("key", ["skills", "admin_users"])
+@pytest.mark.parametrize("value", ["ALL", 5, None, {"a": 1}, ["jobs", 3], [["jobs"]]], ids=["text", "number", "null", "object", "mixed-list", "nested-list"])
+def test_a_list_setting_that_is_not_a_list_of_texts_is_empty_and_is_logged_not_raised(caplog, key, value):
+    with fake_connect(fetchone={**ROW, "settings": {key: value}}), caplog.at_level(logging.WARNING, logger="bots.infra"):
+        bot = repo.get_by_id("b1")
+
+    assert getattr(bot.settings, key) == frozenset()
+    assert "Bot b1" in caplog.text and f"settings.{key}" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["", 5, None, ["A1"]], ids=["empty", "number", "null", "list"])
+def test_an_app_id_that_is_not_a_non_empty_text_is_no_app_and_is_logged_not_raised(caplog, value):
+    with fake_connect(fetchone={**ROW, "settings": {"app_id": value}}), caplog.at_level(logging.WARNING, logger="bots.infra"):
+        bot = repo.get_by_id("b1")
+
+    assert bot.settings.app_id is None
+    assert "Bot b1" in caplog.text and "settings.app_id" in caplog.text
+
+
+def test_one_unreadable_value_does_not_spoil_the_others():
+    with fake_connect(fetchone={**ROW, "settings": {"skills": "ALL", "admin_users": ["U1"], "app_id": "A1", "thinking": {"emoji": ":eyes:"}}}):
+        bot = repo.get_by_id("b1")
+
+    assert bot.settings == BotSettings(ThinkingAnimation(":eyes:", True), frozenset(), frozenset({"U1"}), "A1")
+
+
+def test_a_thinking_update_returns_the_other_settings_as_the_database_has_them():
+    stored = {"thinking": {"emoji": ":hourglass:"}, "skills": ["jobs"], "admin_users": ["U1"], "app_id": "A1"}
+    with fake_connect(fetchone={"settings": stored}):
+        result = repo.update_settings("b1", BotSettingsChange(ThinkingChange(emoji=":hourglass:")))
+
+    assert result == BotSettings(ThinkingAnimation(":hourglass:", True), frozenset({"jobs"}), frozenset({"U1"}), "A1")
+
+
+@pytest.mark.parametrize("change", [ThinkingChange(emoji=":eyes:"), ThinkingChange(enabled=False), ThinkingChange(reset=True)], ids=["emoji", "enabled", "reset"])
+def test_a_thinking_update_never_names_the_skills_admins_or_app_keys_in_its_statement(change):
+    with fake_connect(fetchone={"settings": {}}) as cur:
+        repo.update_settings("b1", BotSettingsChange(change))
+
+    sql = cur.execute.call_args.args[0]
+    assert "'skills'" not in sql and "'admin_users'" not in sql and "'app_id'" not in sql
