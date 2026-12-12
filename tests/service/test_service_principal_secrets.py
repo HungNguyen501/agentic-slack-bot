@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
@@ -108,6 +109,16 @@ def test_a_still_valid_cached_secret_is_reused_without_minting(deps):
 
     deps["databricks"].create_secret.assert_not_called()
     assert '"secret": "cached-plaintext"' in deps["redis"].set.call_args.args[1]
+
+
+def test_the_cached_and_the_minted_link_payloads_have_the_same_keys(deps):
+    issue()
+    minted = json.loads(deps["redis"].set.call_args.args[1])
+    deps["cached"].return_value = _cached()
+    issue()
+    reused = json.loads(deps["redis"].set.call_args.args[1])
+
+    assert minted.keys() == reused.keys()
 
 
 @pytest.mark.parametrize("stale", [{"status": "EXPIRED"}, {"expires": NOW - timedelta(days=1)}], ids=["inactive", "expired"])

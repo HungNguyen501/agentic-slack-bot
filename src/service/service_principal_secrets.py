@@ -30,34 +30,8 @@ def issue_secret_link(email: str, user_id: str | None, channel: str, bot_id: str
         AccessControlRequestError: the requester or channel isn't eligible, no matching service principal exists, or a lookup or
             the minting failed; the message is the reply for the requester.
     """
-    try:
-        category = get_access_request_category(bot_id, "service_principal_secret")
-    except Exception as exc:
-        log.exception("Secret-generation category lookup failed")
-        raise AccessControlRequestError(f"Error checking secret-generation eligibility: {exc}") from exc
-
-    if category is None or not channel_authorized(category, channel):
-        raise AccessControlRequestError(
-            "Sorry, service-principal secret generation isn't available in this channel. Please reach out to your data team directly."
-        )
-    if user_id not in category.reviewers:
-        raise AccessControlRequestError("Sorry, only configured reviewers can generate service-principal secrets.")
-
-    try:
-        sp = principals.find_service_principal_by_email(email)
-    except Exception as exc:
-        log.exception("Service principal lookup failed")
-        raise AccessControlRequestError(f"Error looking up service principal: {exc}") from exc
-
-    if sp is None:
-        raise AccessControlRequestError(
-            f"No service principal found for `{email}`. This tool only mints secrets for service principals "
-            "that already exist under the `svc-<email>` naming convention created by an approved data access "
-            "request — it can't create a new one. If this address needs a service principal, submit a data "
-            "access request with principal type \"Service principals\" for it and get it approved first, then "
-            "ask again here. If this is an existing Databricks service account for a scheduled job/pipeline "
-            "rather than a GPT-user service principal, this tool doesn't apply — reach out to the data team directly."
-        )
+    _require_access(bot_id, channel, user_id)
+    sp = _require_service_principal(email)
 
     try:
         payload = _secret_payload(email, sp, user_id)
@@ -76,28 +50,68 @@ def issue_secret_link(email: str, user_id: str | None, channel: str, bot_id: str
     )
 
 
+def _require_access(bot_id: str, channel: str, user_id: str | None) -> None:
+    """Refuse unless the channel is whitelisted for secret generation and the requester is one of its reviewers."""
+    try:
+        category = get_access_request_category(bot_id, "service_principal_secret")
+    except Exception as exc:
+        log.exception("Secret-generation category lookup failed")
+        raise AccessControlRequestError(f"Error checking secret-generation eligibility: {exc}") from exc
+
+    if category is None or not channel_authorized(category, channel):
+        raise AccessControlRequestError(
+            "Sorry, service-principal secret generation isn't available in this channel. Please reach out to your data team directly."
+        )
+    if user_id not in category.reviewers:
+        raise AccessControlRequestError("Sorry, only configured reviewers can generate service-principal secrets.")
+
+
+def _require_service_principal(email: str) -> dict:
+    """The Databricks service principal for `email`, or a refusal that says how to get one."""
+    try:
+        sp = principals.find_service_principal_by_email(email)
+    except Exception as exc:
+        log.exception("Service principal lookup failed")
+        raise AccessControlRequestError(f"Error looking up service principal: {exc}") from exc
+
+    if sp is None:
+        raise AccessControlRequestError(
+            f"No service principal found for `{email}`. This tool only mints secrets for service principals "
+            "that already exist under the `svc-<email>` naming convention created by an approved data access "
+            "request — it can't create a new one. If this address needs a service principal, submit a data "
+            "access request with principal type \"Service principals\" for it and get it approved first, then "
+            "ask again here. If this is an existing Databricks service account for a scheduled job/pipeline "
+            "rather than a GPT-user service principal, this tool doesn't apply — reach out to the data team directly."
+        )
+    return sp
+
+
 def _secret_payload(email: str, sp: dict, user_id: str | None) -> dict:
     """The full flattened secret record: the cached one while it is active and unexpired, else a freshly minted (and cached) one."""
     cached = get_cached_secret(email)
     if cached and cached.status == "ACTIVE" and cached.dbx_expire_time > datetime.now(UTC):
         return {
-            "create_time": cached.dbx_create_time.isoformat(),
-            "expire_time": cached.dbx_expire_time.isoformat(),
             "id": cached.dbx_secret_id,
             "secret": crypto.decrypt(cached.secret_encrypted),
             "secret_hash": cached.secret_hash,
             "status": cached.status,
+            "create_time": cached.dbx_create_time.isoformat(),
             "update_time": cached.dbx_update_time.isoformat(),
+            "expire_time": cached.dbx_expire_time.isoformat(),
             "service_account": cached.service_account,
             "client_id": cached.client_id,
             "email": cached.email,
         }
+    return _mint_payload(email, sp, user_id)
 
+
+def _mint_payload(email: str, sp: dict, user_id: str | None) -> dict:
+    """Mint a new secret for the service principal, cache it encrypted, and return its record."""
     raw = databricks.create_secret(sp["id"])
-    service_account_name = sp.get("displayName", f"svc-{email}")
+    service_account = sp.get("displayName", f"svc-{email}")
     client_id = sp.get("applicationId", "")
     upsert_secret(
-        service_account=service_account_name,
+        service_account=service_account,
         client_id=client_id,
         email=email,
         dbx_secret_id=raw["id"],
@@ -110,14 +124,14 @@ def _secret_payload(email: str, sp: dict, user_id: str | None) -> dict:
         requested_by=user_id or "",
     )
     return {
-        "create_time": raw["create_time"],
-        "expire_time": raw["expire_time"],
         "id": raw["id"],
         "secret": raw["secret"],
         "secret_hash": raw["secret_hash"],
         "status": raw["status"],
+        "create_time": raw["create_time"],
         "update_time": raw["update_time"],
-        "service_account": service_account_name,
+        "expire_time": raw["expire_time"],
+        "service_account": service_account,
         "client_id": client_id,
         "email": email,
     }
