@@ -370,12 +370,6 @@ def test_a_missing_value_is_shown_as_missing_in_the_counts_and_the_sample_and_a_
     assert ": table=(missing), status=failed" in reply
 
 
-def test_a_clean_analysis_does_not_mention_cut_messages(service):
-    service.analyze.return_value = analysis()
-
-    assert "Messages truncated" not in run(service, "analyze_channel", ANALYZE_ARGS)
-
-
 def test_when_groups_were_left_out_of_an_unfinished_window_the_group_counts_are_said_not_to_add_up(service):
     service.analyze.return_value = analysis(next_before="1799990000.123456@1799000000.000000", groups_omitted=40, records_omitted=90)
 

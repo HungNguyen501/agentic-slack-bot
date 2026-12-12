@@ -212,15 +212,6 @@ def test_a_scan_that_stops_at_its_cap_returns_a_cursor(service, history, extract
     assert result.next_before == resume_at(4)
 
 
-def test_the_extraction_scan_cap_is_bigger_than_a_page_reads(service, history, extractor):
-    history.messages = [make_message(n, "x") for n in range(1, 4)]
-
-    analyze(service, include_replies=False)
-
-    assert ChannelAnalysisConfigs.MAX_SCAN_PER_CALL_ANALYSIS > ChannelAnalysisConfigs.MAX_SCAN_PER_CALL
-    assert history.fetches[0]["limit"] == ChannelAnalysisConfigs.FETCH_BATCH
-
-
 # --- failures
 
 

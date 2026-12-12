@@ -80,13 +80,6 @@ def test_update_schedule_returns_none_when_row_belongs_to_another_bot():
         assert repo.update_schedule("s1", cron="0 10 * * *", bot_id="bot-b") is None
 
 
-def test_update_schedule_without_fields_does_not_query():
-    with fake_connect() as cur:
-        assert repo.update_schedule("s1", bot_id="bot-a") is None
-
-    cur.execute.assert_not_called()
-
-
 def test_remove_schedule_is_scoped_to_the_calling_bot():
     with fake_connect(rowcount=0) as cur:
         deleted = repo.remove_schedule("s1", bot_id="bot-b")

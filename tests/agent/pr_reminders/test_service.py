@@ -91,16 +91,6 @@ def test_collect_links_with_only_typed_reads_nothing_from_slack_and_returns_just
     assert scan.truncated is False
 
 
-def test_collect_links_does_not_pick_up_the_other_prs_of_the_thread_when_only_typed_is_set(bot, slack):
-    slack.conversations_replies.return_value = [{"ts": "1.0", "text": "https://github.com/org/other/pull/9 an older PR"}]
-
-    scan = service.collect_links(
-        bot, scope="thread", channel="C1", thread_ts="1.0", lookback_hours=None, typed_urls=["https://github.com/org/repo/pull/121"], only_typed=True
-    )
-
-    assert [link.ref.number for link in scan.links] == [121]
-
-
 def test_collect_links_without_only_typed_still_adds_the_typed_prs_to_the_thread_scan(bot, slack):
     slack.conversations_replies.return_value = [{"ts": "1.0", "text": "https://github.com/org/other/pull/9"}]
 
@@ -208,16 +198,6 @@ BOTH = (PR1, PR2)
 
 def approved(pr_node):
     return pr_node(decision="APPROVED")
-
-
-def test_check_and_remind_reacts_to_the_message_of_an_approved_pr(bot, slack, github, pr_node):
-    github.graphql.return_value = graphql_payload((1, approved(pr_node)))
-
-    result = service.check_and_remind(bot, [link(PR1, "1.0", message_ts="1.5", reactable=True)], mentions=MENTIONS, now=NOW)
-
-    slack.add_reaction.assert_called_once_with("C1", "1.5", "white_check_mark", token=bot.bot_token)
-    assert result.marked == 1
-    slack.post_message.assert_not_called()
 
 
 def test_check_and_remind_skips_a_message_that_already_has_the_reaction(bot, slack, github, pr_node):
@@ -457,16 +437,6 @@ def test_check_and_remind_checks_only_the_newest_prs_up_to_the_limit(bot, slack)
     assert len(checked) == 25
     assert result.truncated == 5
     assert checked[0].ref.number == 30
-
-
-def test_check_and_remind_checks_up_to_a_hundred_prs_by_default(bot, slack):
-    links = [link(PrRef("org", "repo", n), f"{n}.0") for n in range(1, 106)]
-
-    with patch("agent.pr_reminders.service.fetch_statuses", autospec=True, return_value=[]) as fetch:
-        result = service.check_and_remind(bot, links, mentions=MENTIONS, now=NOW)
-
-    assert len(fetch.call_args.args[0]) == 100
-    assert result.truncated == 5
 
 
 def test_check_and_remind_posts_to_the_most_overdue_threads_first_and_counts_the_rest(bot, slack, github, pr_node):

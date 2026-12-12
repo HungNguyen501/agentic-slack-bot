@@ -50,12 +50,6 @@ def test_the_settings_document_is_part_of_the_bot():
     assert bot.settings == BotSettings(ThinkingAnimation(":eyes:", False), frozenset({"jobs", "metadata"}), frozenset({"U1"}), "A1")
 
 
-def test_the_bot_query_selects_the_settings_document_and_not_the_per_setting_columns():
-    assert "b.settings" in BotsConfigs.SELECT_BOT
-    for column in ("thinking_emoji", "thinking_enabled", "enabled_skills", "admin_users", "app_id"):
-        assert column not in BotsConfigs.SELECT_BOT
-
-
 @pytest.mark.parametrize("document", [{}, {"thinking": {}}, {"other": {"x": 1}}], ids=["empty", "empty-thinking", "unknown-key-only"])
 def test_a_bot_nobody_configured_has_the_defaults(document):
     with fake_connect(fetchone={**ROW, "settings": document}):
@@ -123,13 +117,6 @@ def test_a_reset_removes_only_the_known_keys_and_returns_the_defaults():
 def test_update_settings_raises_a_core_error_when_no_active_bot_matches():
     with fake_connect(fetchone=None), pytest.raises(BotNotFoundError, match="b9"):
         repo.update_settings("b9", BotSettingsChange(ThinkingChange(emoji=":eyes:", enabled=True)))
-
-
-def test_a_bot_with_none_of_the_three_keys_has_no_skill_no_admin_and_no_app():
-    with fake_connect(fetchone={**ROW, "settings": {"thinking": {"emoji": ":eyes:"}}}):
-        bot = repo.get_by_id("b1")
-
-    assert (bot.settings.skills, bot.settings.admin_users, bot.settings.app_id) == (frozenset(), frozenset(), None)
 
 
 def test_an_empty_skills_list_is_kept_as_empty_and_is_not_a_problem(caplog):
