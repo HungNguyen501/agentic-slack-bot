@@ -7,9 +7,10 @@ from slack_sdk.errors import SlackApiError, SlackRequestError
 from domain.characters.models import Character
 from domain.pr_reminders.configs import PrRemindersConfigs
 from domain.pr_reminders.pr_links import PrLink, PrRef
+from domain.pr_reminders.models import ScheduleRequest
 from domain.pr_reminders.queries import GithubQueryError
 from domain.pr_reminders.status import Bucket, PrStatus
-from domain.schedules.models import Schedule
+from domain.schedules.models import AddedReminder, Schedule
 from service import pr_reminders as service
 from service.characters import CharacterService
 from shared.configs import AgentConfigs
@@ -932,3 +933,13 @@ def test_run_reminder_without_characters_posts_the_default_wording_with_no_ident
 
     assert "reached the time limit" in slack.post_message.call_args.args[1]
     assert slack.post_message.call_args.kwargs == {"token": "xoxb-test"}
+
+
+def test_scheduling_a_duplicate_reminder_returns_the_id_of_the_existing_one(bot):
+    existing = Schedule(id="s-existing", cron="*/30 * * * *", channel="C1", question="label", bot_id="bot-a", kind="pr_reminder")
+    request = ScheduleRequest("channel", "*/30 * * * *", "C1", None, ["U1"], None, "UTC")
+
+    with patch.object(service._schedules, "add_pr_reminder", autospec=True, return_value=AddedReminder(existing, created=False)):
+        scheduled = service.schedule_reminder(bot, request, "U9", "C1", "1.0", create_autospec(CharacterService, instance=True))
+
+    assert scheduled == service.ScheduledReminder("s-existing", existing, None)

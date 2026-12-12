@@ -1,5 +1,4 @@
 """Per-call routing of the agent's tool calls to the feature handlers, behind the admin / channel category gates."""
-import logging
 from dataclasses import dataclass
 
 from api.access_control import dispatch_data_access_tool
@@ -19,8 +18,6 @@ from service.bots.settings import BotSettingsService
 from service.channel_analysis.service import ChannelAnalysisService
 from service.characters import CharacterService
 from service.dataset_sync import DatasetSyncService
-
-log = logging.getLogger("api.dispatch")
 
 
 @dataclass(frozen=True)

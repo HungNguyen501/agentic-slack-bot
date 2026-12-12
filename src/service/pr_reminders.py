@@ -465,7 +465,7 @@ def schedule_reminder(bot: BotConfig, request: ScheduleRequest, user_id: str | N
     if added is None:
         raise ReminderRequestError(f"This channel already has {quota} active PR reminders. Remove one first.")
     if not added.created:
-        return ScheduledReminder(schedule_id, added.schedule, None)
+        return ScheduledReminder(added.schedule.id, added.schedule, None)
     try:
         first = _first_check(bot, request, config, schedule_id, thread_ts, characters)
     except Exception:
