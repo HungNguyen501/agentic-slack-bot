@@ -175,6 +175,18 @@ def test_remove_rule_refuses_a_rule_for_the_person_that_an_edit_changed(edited):
     gh.update_file.assert_not_called()
 
 
+def test_remove_rule_refuses_when_a_copy_of_the_entry_sits_in_a_literal_scalar_beside_the_real_rule():
+    content = "example: |2\n" + ENTRY + "rules:\n" + ENTRY
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = (content, "sha")
+        gh.get_file.return_value = ("rules:\n", "sha")
+
+        with pytest.raises(RuleNotRemovableError):
+            data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", [])
+
+    gh.update_file.assert_not_called()
+
+
 def test_remove_rule_leaves_a_rule_the_base_branch_has_in_another_formatting():
     reformatted = 'rules:\n  - display_name: "svc-jane"\n    user_email: "jane@example.com"\n    principal: app-1\n'
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:

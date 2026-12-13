@@ -109,20 +109,7 @@ def submit_data_access_request(
             token=bot.bot_token,
         )
 
-    # The form already refused a ticket id that isn't a Linear id; an old receiver (mid-rollout) may still send it as typed.
-    raw_ticket_id = (fields.get("ticket_id") or "").strip()
-    ticket_id = normalise_ticket_id(raw_ticket_id) or raw_ticket_id
-    principal_type = fields.get("principal_type", "")
-    groups = fields.get("groups") or []
-
-    # One batch lookup for the whole submission rather than one full SCIM listing per email —
-    # each listing paginates the entire workspace, so doing it per-email is what made
-    # multi-email submissions time out (RQ's 30s job_timeout) once there was more than one.
-    if principal_type == "Service principals":
-        lookup = principals.find_service_principals_by_emails(emails)
-    else:
-        lookup = principals.find_users_by_emails(emails)
-
+    ticket_id, found, lookups = _shared_lookups(fields, emails)
     batch = _Batch(
         bot=bot,
         request_type=request_type,
@@ -132,19 +119,37 @@ def submit_data_access_request(
         reviewers=reviewers,
         fields=fields,
         ticket_id=ticket_id,
-        principal_type=principal_type,
-        groups=groups,
-        found=lookup,
-        lookups=_read_lookups(groups),
+        principal_type=fields.get("principal_type", ""),
+        groups=fields.get("groups") or [],
+        found=found,
+        lookups=lookups,
         total=len(emails),
     )
     sections = [_record_request(batch, index, user_email) for index, user_email in enumerate(emails, start=1)]
+    return _deliver_review_message(batch, _review_message(ticket_id, requester_id, reviewers, sections))
 
-    message = _review_message(ticket_id, requester_id, reviewers, sections)
-    ts = thread_ts
+
+def _shared_lookups(fields: dict, emails: list[str]) -> tuple[str, dict[str, dict], _Lookups]:
+    """The ticket id as stored, the principals found for the emails and what the advisory notes read: everything the submission looks up, once."""
+    # The form already refused a ticket id that isn't a Linear id; an old receiver (mid-rollout) may still send it as typed.
+    raw_ticket_id = (fields.get("ticket_id") or "").strip()
+
+    # One batch lookup for the whole submission rather than one full SCIM listing per email —
+    # each listing paginates the entire workspace, so doing it per-email is what made
+    # multi-email submissions time out (RQ's 30s job_timeout) once there was more than one.
+    if fields.get("principal_type", "") == "Service principals":
+        found = principals.find_service_principals_by_emails(emails)
+    else:
+        found = principals.find_users_by_emails(emails)
+    return normalise_ticket_id(raw_ticket_id) or raw_ticket_id, found, _read_lookups(fields.get("groups") or [])
+
+
+def _deliver_review_message(batch: _Batch, message: str) -> str:
+    """Post the review message into the thread (split into Slack-sized chunks) and record it in the thread's history; returns the last chunk's ts."""
+    ts = batch.thread_ts
     for chunk in slack.split_message(message):
-        ts = slack.post_message(channel, chunk, thread_ts, token=bot.bot_token)
-    record_thread_messages(thread_ts, {"role": "assistant", "content": message})
+        ts = slack.post_message(batch.channel, chunk, batch.thread_ts, token=batch.bot.bot_token)
+    record_thread_messages(batch.thread_ts, {"role": "assistant", "content": message})
     return ts
 
 

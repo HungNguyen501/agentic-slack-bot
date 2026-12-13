@@ -82,20 +82,39 @@ def remove_rules_entry(content: str, entry_text: str) -> str:
 
     Returns:
         The text with every copy of that block removed (someone may have duplicated it while editing the pull request) and nothing else
-        changed, or `content` unchanged when the block is not there (a retry) or is
-        not the whole of an entry: a match that starts mid-line, or is followed by more lines of the same list item (a key added by hand,
-        even after blank or comment lines), would leave a fragment behind that breaks the file.
+        changed. `content` is returned unchanged when:
+        - the block is not there (a retry);
+        - the file can't be parsed;
+        - what was cut was not exactly that many rules of the parsed file (an entry-shaped line in a literal scalar);
+        - a match is not the whole of an entry: it starts mid-line, or more lines of the same list item follow (a key added by hand, even after
+          blank or comment lines), which would leave a fragment behind that breaks the file.
     """
     result = content
     start = 0
+    removed = 0
     while (index := result.find(entry_text, start)) != -1:
         end = index + len(entry_text)
         if (index == 0 or result[index - 1] == "\n") and not _continues_item(result[end:]):
             result = result[:index] + result[end:]
+            removed += 1
             start = index
         else:
             start = index + 1
-    return result
+    return result if removed and _removed_only_rules(content, result, removed) else content
+
+
+def _removed_only_rules(before: str, after: str, removed: int) -> bool:
+    """Whether the text removed from `before` was exactly `removed` rules. Lines and indentation do not say what YAML a text is part of: an
+    entry-shaped line inside a literal scalar matches as well as a real one, and removing it would change a value that is not a rule. Each rule
+    removed takes one mapping with a `user_email` out of the document, so any other count means something else was cut."""
+    try:
+        return _rule_count(before) - _rule_count(after) == removed
+    except _UNREADABLE:
+        return False
+
+
+def _rule_count(text: str) -> int:
+    return sum(1 for mapping in _mappings(_load(text)) if "user_email" in mapping)
 
 
 def _continues_item(rest: str) -> bool:

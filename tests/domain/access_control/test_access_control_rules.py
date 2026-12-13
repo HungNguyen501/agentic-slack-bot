@@ -136,6 +136,19 @@ def test_has_rule_for_principal_cannot_verify_absence_in_a_file_that_is_not_yaml
     assert has_rule_for_principal("rules: [unclosed\n", ENTRY, "jane@example.com") is True
 
 
+def test_remove_rules_entry_leaves_the_file_alone_when_a_copy_is_inside_a_literal_scalar_and_not_a_rule():
+    entry = "  - user_email: jane@example.com\n    principal: app-1\n"
+    content = "example: |2\n" + entry + "rules:\n" + entry
+
+    assert remove_rules_entry(content, entry) == content
+
+
+def test_remove_rules_entry_leaves_a_file_that_is_not_yaml_alone():
+    entry = "  - user_email: jane@example.com\n"
+
+    assert remove_rules_entry("rules:\n" + entry + "  : : [\n", entry) == "rules:\n" + entry + "  : : [\n"
+
+
 def test_remove_rules_entry_removes_every_whole_copy_of_the_entry():
     content = "rules:\n" + ENTRY + "  - user_email: bob@example.com\n" + ENTRY
 
