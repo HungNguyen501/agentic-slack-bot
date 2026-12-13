@@ -4,12 +4,12 @@
 
 | | |
 |---|---|
-| Status | Implemented |
+| Status | Implemented (section 4.5 and AC-27 to AC-33 were accepted by hungnguyen and implemented on 2026-12-13; they are not released yet) |
 | Authors | hung@100xteam.ai |
 | Reviewers | n/a, implemented before the review process; reviewers are not recorded |
 | Created | 2026-09-12 |
 | Review deadline | n/a (implemented) |
-| Serves | [PRD-002](../prd/PRD-002-data-access-request-form.md) FR-1 to FR-21 and NFR-1 to NFR-8, NFR-10, NFR-11 (NFR-9 and NFR-12 carry no target, see section 6) |
+| Serves | [PRD-002](../prd/PRD-002-data-access-request-form.md) FR-1 to FR-21 and NFR-1 to NFR-8, NFR-10, NFR-11 (NFR-9 and NFR-12 carry no target, see section 6). Proposed in section 4.5: PRD-002 FR-22 to FR-25, NFR-15, NFR-16. Cancelling an approved request (FR-26 to FR-31) is [RFC-010](RFC-010-data-access-request-cancel.md) |
 | Depends on | RFC-001 ([RFC-001-scheduled-reports.md](RFC-001-scheduled-reports.md)), only for scheduled dataset sync: it reuses the `schedules` table and the scheduler. The request, review and manual sync parts depend on nothing |
 | Supersedes | none |
 | Size | Large (26 acceptance criteria; see Implementation notes about splitting the synced-datasets part) |
@@ -441,6 +441,41 @@ What happens when a step or a dependency fails, as the code does it today. "Sile
 | Supabase fails while saving a scheduled sync | Reported in the schedule's channel, then re-raised so the job shows as failed | The failure post | The next tick retries |
 | Another sync of the dataset is running | The second is refused (manual) or silent (scheduled) | "already running; try again in a minute" | Wait |
 
+### 4.5 Stricter form checks and reviewer notes (added 2026-12-13, see Implementation notes 11 to 14)
+
+Serves PRD-002 FR-22 to FR-25, NFR-15, NFR-16. Cause: a request on 2026-12-10 carried the email `Jacob.Ray@vireohealth.com)`. `EMAIL_PATTERN` (`^[^@\s]+@[^@\s]+\.[^@\s]+$`) accepts a `)` in the last label, so the form let it through, the bot created the service principal `svc-Jacob.Ray@vireohealth.com)` and opened a pull request with the same text. The ticket id is free text, and `_branch_name` turns each space into a dash, so `CENG - 1689` becomes `govern/CENG---1689` and differs from the branch of `CENG-1689` (a second pull request for one ticket, against FR-14).
+
+**Layer placement.** Pure rules in `domain/access_control/`: the email pattern stays in `AccessControlConfigs` (a stricter `EMAIL_PATTERN`, plus an error wording for it); `emails.py::parse_emails` lower-cases; a new `ticket_ids.py` holds `normalise_ticket_id(raw) -> str | None` with its pattern in `AccessControlConfigs`. `api/access_request_view.py::validate_submission` (the receiver's synchronous check) calls them and adds an error on the `ticket_id` block. The worker (`service/access_control/submission.py`) calls the same two functions on the raw fields again, so the job payload does not change and the receiver and worker cannot disagree. The reviewer notes are built in `submission.py` (a function per note) on top of calls that already exist.
+
+**Stable contracts.** None changes: the job path `worker.tasks.process_data_access_submission`, its arguments, the button `value`, the options snapshot and the modal `callback_id` stay as they are. The receiver still does no I/O: both checks are pure. No migration. Rollout is the image only (receiver and worker may roll in either order: a new receiver with an old worker still sends raw fields, and an old worker then stores them as typed, which is today's behaviour).
+
+**Checks (FR-22, FR-23, FR-24).**
+
+| Field | Rule | Result |
+|---|---|---|
+| Email | `^[A-Za-z0-9._+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$` after trimming; no comma (as today) | Error `Invalid email address(es): <values>` on `user_emails`; accepted values are lower-cased before de-duplication |
+| Ticket id | `^\s*([A-Za-z][A-Za-z0-9]{1,9})\s*-\s*(\d+)\s*$`; result `KEY-NUMBER` upper-cased | Error on `ticket_id`: "Enter a Linear ticket id such as CENG-1689"; the normalised value is stored and used for the branch, the title and the summary. An empty value is an error (today an empty ticket becomes the branch `govern/unspecified`) |
+
+The team-key pattern is an assumption (PRD-002 section 13). A fixed list of keys would be one more `AccessControlConfigs` attribute and no other change.
+
+**Reviewer notes (FR-25).** Each request's section in the summary gets a `Checks:` block of up to three lines, composed in `submission.py`:
+
+1. Service principal: `exists` or `will be created on approval`. Already known: `principals.find_service_principals_by_emails` runs for the submission (it returns the record or nothing). No new call.
+2. Access rule: `already has a rule (the pull request will say Existing)` or `new person`. One new GitHub read per submission: `data_platform_repo.base_rule_emails()` (the base branch's `rules_v2.yaml`), now returning lower-case emails, the same set `review.py` uses for the "New / Existing" label (so the note and the pull request cannot differ).
+3. Groups: each requested group name missing from the workspace. One new SCIM Groups listing per submission (`service_principals._find_group_ids` already lists them at approval; a shared `list_group_names()` is added).
+
+A call that raises or runs past its limit gives `could not check` for its line, is logged at warning level with no values, and never fails the submission. Each outside call carries its own HTTP timeout (a new optional `timeout` argument on `infra/clients/github.get_file` and on the SCIM listing; PRD-002 NFR-16 assumes 20 s). Notes are text only: nothing in `approve` / `reject` reads them. No language model is involved.
+
+**Failure behaviour.**
+
+| Failure | What happens | What the user sees |
+|---|---|---|
+| GitHub down or slow when the summary is built | The existing-rule line says `could not check`; the rest is unchanged | The summary, as today, with one line saying so |
+| SCIM Groups listing fails | The groups line says `could not check` | Same |
+| SCIM listing of service principals fails (as today) | The job fails and is not retried (section 4.4) | Silent, as today |
+
+**Open for review.** Whether `Existing` should be decided against the base branch or the ticket's branch: 4.5 keeps the base branch, as `review.py` does, so the note and the pull request label agree.
+
 ## 5. Alternatives considered
 
 The original document recorded design discussions, not a rejected-options table. The rows marked "recorded" come from the document's own rationale or the code's comments; the rows marked "not recorded at the time" are realistic options that nobody is recorded as having weighed, listed only so a reviewer sees what the choice was against.
@@ -457,6 +492,9 @@ The original document recorded design discussions, not a rejected-options table.
 | H: apply the change directly, or auto-merge the pull request | The bot finishes the job | Faster | No human check on the governance repository | Not recorded at the time; the code only opens the pull request and says so in its reply. Treat as an assumption that this was deliberate |
 | I: one request for a whole submission instead of one per person | Simpler records | One id to approve | Cannot approve or reject people separately | Not recorded at the time; the document states the requirement for one request per person |
 | J: do nothing (keep the manual process) | The previous state | No build | The problem in PRD-002 section 1 | Not chosen |
+| K (4.5): validate emails with the `email-validator` package | Library rules, optionally DNS checks | Fewer hand-written rules | A new dependency in the receiver, which may import only pure code; deliverability checks do DNS I/O inside Slack's synchronous window; accepts forms (quoted names, international addresses) the data platform's tooling may not | Not chosen: a stricter pattern in `AccessControlConfigs` is enough and stays pure |
+| L (4.5): check the ticket in Linear | An API call, in the worker, with a warning | Catches a ticket that does not exist | A new external system, key and env var (ansible-infra), and a Linear outage affecting submissions | Not chosen (PRD-002 D13): format only |
+| M (4.5): a language model writes a comment on each request | Free-text review of the request | Can notice odd combinations | A model call after the request (breaks NFR-10), reads requester-controlled text, adds time to a 120 s job, may be wrong while looking authoritative | Not chosen: deterministic notes first (PRD-002 FR-25, NFR-15) |
 
 ## 6. Cross-cutting concerns
 
@@ -516,6 +554,13 @@ Slack scopes: this feature adds none beyond those that post messages and open fo
 | AC-24 | Given a cron more frequent than every 60 minutes, then scheduling is refused with the minimum stated; given a dataset that already has a recurring sync, then the existing one is returned; given a failed scheduled run, then the failure channel gets a message naming the dataset and reason, and a successful run posts nothing; the job is cut off after 300 s. | PRD-002 FR-21, NFR-5 |
 | AC-25 | Given a submission is processed, then the worker log shows the request type, requester and recipient count and contains neither the emails nor the access scope. | PRD-002 NFR-4 |
 | AC-26 | Given a submission, a decision or a sync runs, then no language model call is made by that step. | PRD-002 NFR-10 |
+| AC-27 (4.5) | Given `Jacob.Ray@vireohealth.com)`, `jane doe@example.com`, `jane@example` or `<jane@example.com>` on an email line, when the form is submitted, then it stays open with an error naming that value, and nothing is queued or recorded; `jane.doe+x@sub.example.co` is accepted. | PRD-002 FR-22 |
+| AC-28 (4.5) | Given `Jane.Doe@Example.com` and `jane.doe@example.com` on two lines, then one request exists, and its record, the summary, the service principal name and the rule show `jane.doe@example.com`; the pull request's "New / Existing" label compares lower-case addresses. | PRD-002 FR-23 |
+| AC-29 (4.5) | Given the ticket `CENG - 1689` or `ceng-1689`, then the request, the summary, the branch and the pull request show `CENG-1689`; given `1689`, `CENG`, `CENG-`, `CENG-12a` or an empty value, then the form stays open with an error on the ticket field. | PRD-002 FR-24 |
+| AC-30 (4.5) | Given two requests approved under `CENG - 1689` and `CENG-1689`, then there is one branch and one open pull request listing both (as AC-17). | PRD-002 FR-24, FR-14 |
+| AC-31 (4.5) | Given a request for a group name that is not in the workspace, a person who already has a rule, and an email whose service principal exists, then the summary's section for each says so, and `approve` and `reject` behave as in AC-11 to AC-18. | PRD-002 FR-25 |
+| AC-32 (4.5) | Given GitHub or the SCIM Groups listing fails or is slow when the summary is built, then the summary is still posted, with `could not check` on the affected line. | PRD-002 FR-25, NFR-16 |
+| AC-33 (4.5) | Given a submission with the new checks, then no language model call is made, the job finishes within 120 s with the checks slowed to their limit, and the log lines contain no email. | PRD-002 NFR-15, NFR-16 |
 
 Release checklist (needs a person or another machine):
 
@@ -564,7 +609,15 @@ Corrections made while retrofitting this document to the PRD-first workflow (202
 9. **Pull request scope.** The pull request body covers every request already approved on the ticket across bots and threads (the lookup is by ticket id only). Added to Review & Approval.
 10. **Mention retries.** The review reply runs inside the mention job, which is enqueued with up to 3 retries; the original did not say so. Relevant to the lost-confirmation row in 4.4.
 
-Observed but not changed here: the agent skill `11_data_access_requests.md` says emails may be "comma/newline separated", while the form rejects commas (one per line). The skill is not part of this change.
+Observed but not changed here: the agent skill `11_data_access_requests.md` says emails may be "comma/newline separated", while the form rejects commas (one per line). The skill is not part of this change. (Fixed on 2026-12-13 with the cancel note, see note 14.)
+
+Section 4.5 (2026-12-13), where the code differs from the text of 4.5:
+
+11. **A separate form pattern.** 4.5 says "a stricter `EMAIL_PATTERN`". `EMAIL_PATTERN` is also what `generate_service_principal_secret` validates against (`api/service_principal_secrets.py`), and tightening it would change that tool. The form uses a new `AccessControlConfigs.FORM_EMAIL_PATTERN`; `EMAIL_PATTERN` is unchanged.
+12. **An adapter for the notes' lookups.** `service` may not import `httpx`, so catching a GitHub or Databricks failure there is not possible. `infra/clients/access_control_lookups.py` reads the base branch's rules file and the workspace groups and raises `CheckUnavailableError` (new, in `domain/access_control/errors.py`); `submission.py` turns that into `could not check`. The parsing of `user_email` lines moved to `domain/access_control/access_control_rules.py::rule_emails` (pure, lower-case) and `data_platform_repo.base_rule_emails` now uses it, so the note and the pull request's New / Existing label cannot disagree. `review.py` compares lower-case emails, since rows submitted before this change may hold capitals.
+13. **Timeouts.** `github.get_file` and `list_scim_resources` take an optional `timeout` (default 30 s, as before). It bounds each HTTP request, not a whole paged listing. The groups listing is skipped when no group was requested.
+14. **Smaller points.** An empty ticket id is now refused by the form (4.5 said so); the worker still accepts a ticket as typed when it is not a Linear id (an old receiver during a rollout). The summary shows the notes as bullet lines under each request. The agent skill `11_data_access_requests.md` no longer says emails may be comma separated.
+15. **Repository settings moved to a skill.** The data-platform repository name, its base branch and the paths of `rules_v2.yaml` and `service_principals.yaml` (`GithubConfigs.REPO`, `GithubConfigs.BASE_BRANCH`, `AccessControlConfigs.RULES_PATH`, `SERVICE_PRINCIPALS_PATH`) are the `config` block of the agent skill `data-platform-repo` (`src/resources/skills/18_data_platform_repo.md`), so a change is a skills sync (CI, on merge) and not a deploy. Code, not the model, reads it: `data_platform_repo.repo_settings()` selects the row from `agent_skills` and `domain/access_control/repo_settings.py::parse_repo_settings` returns a `DataPlatformRepo`; each approval, cancel and notes read loads it once and passes it to every `infra/clients/github.py` call (those functions now take it as their first argument). The skill is `always: false` and in no bot's `settings.skills`, so the model never sees it. Values go into GitHub URLs, so the parser accepts only a plain repository name, a branch and repository-relative paths (no `..`, no leading `/`), and refuses unknown keys, so a typo is an error. There is no fallback to built-in values, as with the other skills: a missing or unusable skill makes `approve` and `confirm cancel` refuse with a message before anything changes (before a service principal is created, in the approve case), and the notes say `could not check`. The owner stays `GithubConfigs.OWNER`, which limits what a wrong or malicious skill row can do to repositories of that owner; write access to `agent_skills` now also decides which repository, branch and files the bot edits, so it is as sensitive as write access to the code that opens the pull requests. The GitHub App installation lookup, when no installation id is configured, now asks for the owner's installation (`/orgs/<owner>/installation`) instead of the repository's, because the GraphQL calls of PR reminders name no repository. **Rollout:** the skills sync must have run (it does on the merge, before the image is tagged) before the image that reads it is rolled out, as for V13; an image rolled out first refuses every approval until the sync.
 
 Size: this RFC has 26 acceptance criteria, over the guideline of about 15. The synced-datasets part (AC-3, AC-4, AC-20 to AC-24, and the "Form Option Data" section with its runbook) is a candidate to split into its own RFC later, with this RFC then depending on it for the form's options. It is not split now: a retrofit does not restructure.
 
@@ -573,3 +626,7 @@ Size: this RFC has 26 acceptance criteria, over the guideline of about 15. The s
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-07 | Re-organised under the RFC template, header and numbering added; alternatives, failure behaviour, cross-cutting concerns, rollout rollback, acceptance criteria, risks, decision and implementation notes added; text corrected to match the code (section 11) | Retrofit to the PRD-first workflow; serves PRD-002 |
+| 2026-12-13 | Added section 4.5 (draft), alternatives K to M and AC-27 to AC-33; header updated. Nothing above was changed | PRD-002 FR-22 to FR-25 (a request with `)` in the email passed the form on 2026-12-10). Section 4.5 stays a Draft until PRD-002's additions are `Approved` and the code ships; then this RFC's status line is restored to `Implemented` |
+| 2026-12-13 | Section 4.5 and AC-27 to AC-33 accepted by hungnguyen (PRD-002 FR-22 to FR-25, NFR-15, NFR-16 are `Approved`). Cold read not done (no clean-context reader) | Review of the additions |
+| 2026-12-13 | Section 4.5 implemented; implementation notes 11 to 14 added; status back to `Implemented` | Code for PRD-002 FR-22 to FR-25, NFR-15, NFR-16 |
+| 2026-12-13 | Implementation note 15: repository, base branch and file paths read from the `data-platform-repo` skill | Requested by hungnguyen: these values change over time, and a skill sync needs no deploy |

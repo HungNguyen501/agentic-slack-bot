@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| Status | Approved |
+| Status | Approved (FR-1 to FR-21 on 2026-12-07; G6, FR-22 to FR-31 and NFR-13 to NFR-16 on 2026-12-13 by hungnguyen) |
 | Owner | not recorded (open): the product owner must be named by the team; this PRD was written after the feature shipped |
-| Reviewers | n/a, written after the feature was implemented; reviewers are not recorded |
-| Last updated | 2026-12-07 |
-| Related | RFC-002 [RFC-002-data-access-request-form.md](../rfc/RFC-002-data-access-request-form.md) (design and rollout). Uses the recurring-job capability of RFC-001 [RFC-001-scheduled-reports.md](../rfc/RFC-001-scheduled-reports.md) for scheduled dataset sync |
+| Reviewers | n/a for FR-1 to FR-21 (written after the feature was implemented). For FR-22 onward: approved by hungnguyen on 2026-12-13; no other reviewer is recorded, and the open questions in section 13 for the data platform owner are still open |
+| Last updated | 2026-12-13 |
+| Related | RFC-002 [RFC-002-data-access-request-form.md](../rfc/RFC-002-data-access-request-form.md) (design and rollout; section 4.5 proposes the design for FR-22 to FR-25). RFC-010 [RFC-010-data-access-request-cancel.md](../rfc/RFC-010-data-access-request-cancel.md) (cancelling an approved request, FR-26 to FR-31). Uses the recurring-job capability of RFC-001 [RFC-001-scheduled-reports.md](../rfc/RFC-001-scheduled-reports.md) for scheduled dataset sync |
 
 This PRD was written afterwards from the code and the existing design document. Where a statement comes from the code, the source is named. Statements the team has not measured or confirmed are marked (open) or (assumption) in section 13.
 
@@ -29,13 +29,18 @@ Row-level access to Databricks data (a person or service identity that may see o
 - G3: An approval produces the governance change (the identity, its group membership, the access rule) without anyone editing configuration by hand, and it stays a reviewable pull request: the bot never applies the change to production itself.
 - G4: The form's choices (locations, companies, tags) follow Databricks without a software release, and the form never shows a half-updated or unusable list.
 - G5: The flow is safe against mistakes: invalid input is stopped on the form, late clicks and late approvals are refused, and a retry never duplicates a change.
+- G6 (added 2026-12-13): A reviewer who approved by mistake, or approved a request with wrong data, can undo it before the pull request is merged, without cleaning up Databricks and GitHub by hand. Source: a request on 2026-12-10 was approved with `)` at the end of the email; a service principal and a pull request already existed, and the thread could only say they should be "rejected and resubmitted", although the request was already approved.
 
 ### Non-goals
 
 - Request types other than row-filter access, and requests that originate as a plain user identity: the form offers only service principals today (see section 12, D8).
 - Automatic merging of the pull request, or any change to production by the bot. The reviewer merges on GitHub.
 - Sweeping expired requests or notifying anyone when a request expires. Expiry is enforced only when someone tries to act on the request.
-- Removing or changing existing access (revocation). Only adding or updating is supported.
+- Removing or changing access that is already live, that is, after the pull request is merged (revocation). Only adding or updating is supported. Narrowed on 2026-12-13: a reviewer may cancel an approved request while its pull request is not merged (FR-26 to FR-31).
+- Checking that the ticket id exists in Linear (decided 2026-12-13: the ticket id is checked for format only, see FR-24 and D13).
+- Editing an approved request or its pull request in place. A wrong request is cancelled and submitted again (D14).
+- Deleting a service principal, and removing its group memberships, when a request is cancelled (D11).
+- Noticing that a pull request was closed on GitHub without the bot, and deactivating the service principal then.
 - Syncing arbitrary reference data for other features' users: the sync capability is generic, but only the form's two datasets are in scope for this PRD.
 - Turning the form's fixed lists (filter column, scope column, principal type, groups) into synced data. Revisit if the groups start changing.
 
@@ -49,6 +54,9 @@ Row-level access to Databricks data (a person or service identity that may see o
 | Service principal found or created, added to requested groups | Plain-user requests from the form |
 | Admin sync of the form's reference data: now, scheduled, listing | Automatic expiry sweep or reminders to reviewers |
 | Refusal to offer a form when the reference data is missing or cannot fit Slack's limits | A review separate from the requester (see open questions) |
+| Strict email and Linear-style ticket id checks on the form, emails in lower case (added 2026-12-13) | Checking that a ticket exists in Linear |
+| Advisory notes on each request for the reviewer (added 2026-12-13) | Notes that block or decide an approval; notes written by a language model |
+| Reviewer cancels an approved request before its pull request is merged: pull request changed or closed, service principal deactivated when this request created it (added 2026-12-13) | Cancelling after the merge; editing a request or pull request in place; deleting service principals; removing group memberships |
 
 ## 5. Users
 
@@ -64,6 +72,8 @@ Row-level access to Databricks data (a person or service identity that may see o
 3. Reject: a reviewer replies `reject <id>` → the request is closed and nothing changes in Databricks or GitHub. Failure: someone who is not a listed reviewer replies, and is told so; nothing changes.
 4. Admin keeps the data fresh: an admin asks the bot which datasets exist, syncs one now, and schedules a daily sync → a failed run is posted in the chosen channel. Failure: the source query fails or returns nothing, the previous data stays in use, and the admin is told why.
 5. First use after deployment: an admin syncs both datasets once → only then can a requester get a form. Failure: before that, a requester is told an admin must sync the data first.
+6. Cancel an approved request (added 2026-12-13): a reviewer sees that an approved request has wrong data, or was approved by mistake, and replies `cancel <id>` → the bot says what it would do (change or close the pull request, deactivate the service principal or leave it) and changes nothing → the reviewer replies `confirm cancel <id>` → the bot does it and says what it did → the requester submits the corrected request. Failure: the pull request was already merged, so the bot refuses and says the data team must handle it; or GitHub or Databricks fails halfway, so the request stays approved and the reviewer confirms again to finish.
+7. Form catches a typo (added 2026-12-13): a requester types `jane.doe@example.com)` or a ticket as `CENG - 1689` → the form stays open with an error on the email field, or accepts the ticket and uses `CENG-1689` everywhere. Failure: the ticket is `1689` or `CENG-`, and the form shows an error on the ticket field.
 
 ## 7. Functional requirements
 
@@ -90,6 +100,16 @@ Row-level access to Databricks data (a person or service identity that may see o
 | FR-19 | A sync that would shrink a dataset of 10 or more rows below half of its size shall be refused unless a bot admin explicitly forces it. An empty result can never be forced. | Must | G4, G5 | Given a stored dataset of 100 rows and a result of 40, when a sync runs without force, then it is refused and the old data stays. Given an empty result, then it is refused even with force. |
 | FR-20 | Only one sync of a dataset shall run at a time. A second request while one runs shall be refused, not queued, and a scheduled run that finds one running shall do nothing. | Should | G5 | Given a sync of a dataset is running, when another is requested, then it is refused with a message to try again shortly. |
 | FR-21 | A bot admin shall be able to schedule a recurring sync of a dataset with a cadence and a channel for failure reports. There shall be at most one recurring sync per dataset, the cadence shall not be more frequent than every 60 minutes, a successful run shall post nothing, and a failed run shall be posted in the chosen channel. | Should | G4 | Given a cadence under 60 minutes, then the bot refuses and states the minimum. Given a dataset that already has a recurring sync, then the bot returns the existing one instead of creating another. Given a failed scheduled run, then the channel gets a message naming the dataset and the reason. |
+| FR-22 | The form shall accept an email only if it is a plain address: letters, digits and `.` `_` `+` `-` before the `@`, a domain made of dot-separated labels of letters, digits and hyphens, and a last label of at least two letters. Anything else (a trailing `)`, a space inside, a quoted display name) shall be refused on the form with an error that names the value. Added 2026-12-13. | Must | G5 | Given `Jacob.Ray@vireohealth.com)`, `jane doe@example.com`, `jane@example` or `<jane@example.com>` on a line, when the requester submits, then the form stays open with an error on the email field naming that value, and nothing is queued or recorded. Given `jane.doe+x@sub.example.co`, then it is accepted. |
+| FR-23 | Emails shall be handled in lower case from the form onward: the same address typed in two letter cases counts once, and the lower-case form is what is looked up, recorded, shown in the summary, named in the service principal (`svc-<email>`), written to the access rule and compared with the existing rules. Added 2026-12-13. | Should | G5 | Given `Jane.Doe@Example.com` is submitted, then the request, the summary, the service principal name and the rule all show `jane.doe@example.com`, and the pull request labels the person "New" or "Existing" by comparing lower-case addresses. (assumption: see section 13, the existing rules use lower-case emails) |
+| FR-24 | The form shall accept a ticket id only if it looks like a Linear id: a team key of letters and digits that starts with a letter, a dash, and a number (for example `CENG-1689`). Spaces around the dash and any letter case shall be accepted, and the upper-case form without spaces (`CENG-1689`) shall be used everywhere: the request, the summary, the branch and the pull request. Anything else shall be refused with an error on the ticket field. The bot shall not check that the ticket exists. Added 2026-12-13. | Must | G5 | Given `CENG - 1689` or `ceng-1689`, then the request, summary and pull request show `CENG-1689`. Given `1689`, `CENG`, `CENG-`, `CENG-12a` or an empty value, then the form stays open with an error on the ticket field. Given two requests typed `CENG - 1689` and `CENG-1689`, then they share one branch and one pull request (FR-14). |
+| FR-25 | The summary posted for review shall carry, for each request, short advisory notes for the reviewer: whether the service principal already exists or will be created on approval; whether the person already has an access rule (the pull request will say "Existing") or is new; and each requested group that does not exist in the workspace. A check that cannot be made (a dependency is down or slow) shall be noted as "could not check", and the summary shall still be posted. Notes are advisory: they never block an approval or a rejection, and no language model writes them. Added 2026-12-13. | Should | G2, G5 | Given a request for a group name that is not in the workspace, then its section says so. Given GitHub is unreachable when the summary is posted, then the summary still appears, with "could not check" in place of the existing-rule note. Given any note, then approve and reject work exactly as before. |
+| FR-26 | A reviewer listed on an approved request shall be able to start cancelling it by replying `cancel <id>` in its thread. The bot shall reply with a preview of what confirming would do (what happens to the pull request, and whether a service principal would be deactivated and why or why not) and shall change nothing. Added 2026-12-13. | Must | G6 | Given an approved request and a listed reviewer, when the reviewer replies `cancel <id>`, then the reply names the pull request and the service principal outcome and tells the reviewer to reply `confirm cancel <id>`, and nothing in Databricks, GitHub or the request record has changed. |
+| FR-27 | A listed reviewer shall be able to carry the cancellation out by replying `confirm cancel <id>`. The bot shall refuse, say why and change nothing when: the replier is not a listed reviewer of that request; the request is not approved (a pending one: use `reject`; a rejected or cancelled one: it is already closed); the id belongs to another thread; or the request's pull request was merged (the change is live: the bot says the data team must revoke it). Added 2026-12-13. | Must | G2, G6 | Given each of those four cases, when `confirm cancel <id>` is sent, then the bot says which case applies and nothing changes. A reply naming no id, or two ids, gets the same prompt as approve and reject. |
+| FR-28 | On confirmation the bot shall remove the request's access rule from the ticket's pull request. If no other approved request remains on that pull request, the bot shall close it without merging and remove its branch; otherwise it shall refresh the pull request's title and description to describe the remaining requests. A pull request that was already closed without merging is not an error. The bot shall never merge. Added 2026-12-13. | Must | G3, G6 | Given the only approved request on a ticket is cancelled, then its pull request is closed unmerged and its branch is gone, so a later request for the same ticket opens a fresh pull request without the old rule. Given a second approved request shares the ticket, then the pull request stays open, the cancelled rule is gone from it, and its description lists only the remaining one. |
+| FR-29 | On confirmation of a service principal request the bot shall deactivate the service principal (not delete it), but only if this request's approval created it or reactivated it (FR-31) and no other approved request names the same email. Otherwise it shall leave the principal as it is and say so in the reply. Group memberships are left unchanged. From approval on, the request record shall say whether its approval created or reactivated the principal; for requests approved before this change that is unknown and is treated as "no". Added 2026-12-13. | Must | G6 | Given an approval that created (or reactivated) `svc-jane@example.com` and no other approved request for that email, when it is cancelled, then the principal is inactive afterwards and still exists. Given the principal was already active before the approval, or another approved request names the email, then it stays active and the reply says why. Given a request approved before this change, then the principal is not touched. |
+| FR-30 | A cancelled request shall keep its record, with status cancelled, who cancelled it and when. Approve, reject or cancel on it afterwards shall be refused as already decided. Added 2026-12-13. | Must | G2 | Given a cancelled request, then its record shows the status, the Slack user who confirmed and the time, and `approve <id>` answers that it is already cancelled. |
+| FR-31 | Approving a service principal request whose service principal exists but is deactivated shall reactivate it before adding it to the requested groups. Added 2026-12-13. | Must | G6 | Given a cancelled request deactivated `svc-jane@example.com`, when a new request for the same email is approved, then the principal is active afterwards and in the requested groups. |
 
 ## 8. Non-functional requirements
 
@@ -107,6 +127,10 @@ Row-level access to Databricks data (a person or service identity that may see o
 | NFR-10 | Cost per use. Asking for access goes through the bot's language model like any question. Submission, approval, rejection and sync call no language model. | 0 model calls after the request is made; cost of the one model call per request: unknown | Count of model calls per flow; billing, not instrumented per feature |
 | NFR-11 | Retention of requests and synced data: kept until removed by a person. The code never deletes a request or a snapshot. | Not set: (open) | Database inspection |
 | NFR-12 | Accessibility and localisation: not affected. The form is a Slack form in English with Slack's own accessibility; no other language or surface is in scope. | n/a | n/a |
+| NFR-13 | Authorisation of cancel (added 2026-12-13): only a reviewer listed on that request may cancel it, checked when the cancel is confirmed against the request's own reviewer list (as for approve). Cancelling does not depend on the channel still being enabled for the request type, so a clean-up is never blocked by a configuration change. | 0 cancels accepted from a user who is not a listed reviewer | Tests per role; Slack replies |
+| NFR-14 | Retry and failure of cancel (added 2026-12-13): each step of a cancel is safe to repeat. If GitHub or Databricks fails part-way, the request stays approved, the reviewer is told, and confirming again finishes the remaining steps without an error or a duplicate. | 0 duplicate commits or pull requests and 0 principals deactivated that the request did not create, in the fault-injection cases tested; the request is marked cancelled only when every step is done | Fault-injection and replay tests per dependency |
+| NFR-15 | Cost and data exposure of the new steps (added 2026-12-13): the form checks, the reviewer notes and cancel call no language model; no credential appears in Slack, the pull request or the logs; logs record request ids and counts, not the submitted emails. | 0 model calls; 0 credentials or emails in the new log lines | Test that counts model calls; log review |
+| NFR-16 | Time of the reviewer notes (added 2026-12-13): the notes must not push a submission past its 120 s limit (NFR-5). Each outside check gives up after its own limit and is then shown as "could not check". | Submission still within 120 s; per-check limit 20 s (assumption: owner to confirm) | Slow-dependency test |
 
 ## 9. Success metrics
 
@@ -117,6 +141,8 @@ Row-level access to Databricks data (a person or service identity that may see o
 | Share of requests that end rejected or expired | unknown | (open), no target implied | (open) | Request records |
 | Failed form opens (expired button, option lookup failure) per week | unknown | (open) | (open) | Receiver logs; no counter exists |
 | Reference data staleness: age of the last successful sync of each dataset | unknown | (open) | (open) | The list command shows the last sync time |
+| Requests approved with a malformed email or ticket id (added 2026-12-13) | unknown: one case reported on 2026-12-10, no count exists | 0 reaching approval after FR-22 and FR-24 ship (assumption) | (open) | Request records, reviewer reports |
+| Approved requests that were later cancelled (added 2026-12-13) | n/a: cannot be done today | no target; a high share means the form checks are missing something | (open) | Request records with status cancelled |
 
 ## 10. Dependencies, rollout and timeline
 
@@ -132,6 +158,9 @@ Depends on: Slack (messages, form, interactivity), Databricks (identity director
 | The tags data is incomplete because the bot's Databricks identity cannot see every row filter | M, known | M: a tag cannot be requested | The shrink refusal catches a sudden drop only; a one-off check by the admin | not recorded |
 | An expired request stays pending forever in the records | H, by design | L | Expiry is checked on action; no sweep (non-goal) | not recorded |
 | Two reviewers decide the same request at the same moment | L | M | (open) | not recorded |
+| A cancel deactivates a service principal that is still needed (added 2026-12-13) | L | H: a working identity stops | Deactivate only when this request's approval created it and no other approved request names the email (FR-29); deactivate, never delete (D11); requests approved before this change are never touched | not recorded |
+| A principal deactivated by a cancel is later approved again, or was deactivated by someone else and is reactivated by an approval (FR-31) (added 2026-12-13) | M | M | Reactivation is the intended result of a reviewer approving a request for it; see the open question on principals deactivated outside the bot | not recorded |
+| A pull request is closed on GitHub without a cancel, so its service principal stays active (added 2026-12-13) | M | L: the principal has group membership but no rule | Non-goal; the reviewer uses cancel | not recorded |
 
 Likelihood and impact marked L, M, H come from reading the code; none was measured. "(open)" in the likelihood column means the team has not assessed it.
 
@@ -146,6 +175,11 @@ Likelihood and impact marked L, M, H come from reading the code; none was measur
 - D7: The form's location, company and tag choices come from reference data copied from Databricks into the bot's own store, replaced as a whole, with refusal of empty or sharply smaller results. Reason (old document): they used to be fixed lists in the code, so every change needed a release; and the bot must not query Databricks while someone opens a form. Alternatives: keep them in code (the previous state); query Databricks live at click time: not chosen.
 - D8: Only service principal requests are offered by the form today; the plain-user path exists in the review step but is not reachable from the form. Reason: not recorded; (open) confirm.
 - D9: Unexpired-but-pending requests are not swept. Reason (old document, "Discussions"): expiry is enforced when someone acts. Alternatives: a background sweep: not built.
+- D10 (2026-12-13): Cancel is two exact keywords, `cancel <id>` (preview) then `confirm cancel <id>` (do it), handled before the agent loop like approve and reject. Reason: it is a destructive change to access, so it follows D2; the preview shows the reviewer what will happen. Alternatives: let the language model decide from free text (rejected, as in D2); a single keyword with no preview (rejected: a mistaken approval is what we are undoing).
+- D11 (2026-12-13, decided by the requester of this change, hungnguyen): a cancel deactivates the service principal and does not delete it, and leaves group memberships. Reason: deactivation is reversible and needs no secret clean-up decision. Alternatives: delete it (irreversible, not chosen); deactivate and remove from groups (more calls; not needed while the principal is inactive).
+- D12 (2026-12-13, decided by hungnguyen): only a reviewer listed on the request may cancel it. Alternatives: the requester too, any bot admin (not chosen).
+- D13 (2026-12-13, decided by hungnguyen): the ticket id is checked for format only; there is no Linear lookup. Reason: no new external system or credential for this change. Alternatives: check that the ticket exists (not chosen now; a later PRD change if wanted).
+- D14 (2026-12-13): a wrong approved request is cancelled and submitted again, not edited in place. Reason: changing an email means a different service principal and a different rule, so an edit is a cancel plus a new request anyway. Alternatives: edit the rule and pull request in place (not chosen).
 
 ## 13. Open questions and assumptions
 
@@ -159,9 +193,18 @@ Likelihood and impact marked L, M, H come from reading the code; none was measur
 - (open) Why only service principals are offered (D8) and whether plain-user requests are wanted. Owner: data platform owner.
 - (open) Whether two simultaneous decisions on one request should be prevented. Owner: bot maintainers.
 - (assumption) Reviewers act in the thread within the 24-hour limit; no data says how often requests expire unused. Confirm with: data platform team, from request records.
+- (assumption) The emails already in `rules_v2.yaml` are lower case, or the repository's tooling compares them without regard to case (FR-23). Confirm with: data platform owner, before FR-23 ships.
+- (assumption) A Linear team key is letters and digits starting with a letter, 2 to 10 long (FR-24 uses this as its pattern). Confirm with: whoever administers Linear; tighten to the real keys (for example `CENG`) if a fixed list is wanted.
+- (open) Should an address with international characters be accepted (FR-22 refuses it)? Owner: data platform owner.
+- (open) Should the reviewer notes (FR-25) also flag an email domain that does not match the chosen company key (for example `vireohealth.com` against `vireohealth_com`)? It needs a rule from the data platform owner; not in this version.
+- (open) A service principal that someone deactivated outside the bot is reactivated by the next approval for it (FR-31). Is that acceptable, or should the bot refuse? Owner: data platform owner.
+- (open) After a cancel the principal is inactive, but `generate_service_principal_secret` (PRD-003) finds it and could hand out its cached secret. Should that tool refuse an inactive principal? That is a change to PRD-003; owner: bot maintainers. Not in this version.
+- (open) The existing open questions about self-approval and about re-reading the reviewer list at decision time apply to cancel too (it uses the request's own reviewer list, NFR-13). Owner: data platform owner.
 
 ## 14. Revision log
 
 | Date | Change | Findings or reason |
 |---|---|---|
 | 2026-12-07 | First version, written from the code and the existing design document (now RFC-002) | Retrofit to the PRD-first workflow; the old document had no PRD ("PRD Link: none") |
+| 2026-12-13 | Added G6, FR-22 to FR-31, NFR-13 to NFR-16, journeys 6 and 7, decisions D10 to D14, risks, open questions and two metrics; narrowed the revocation non-goal; status set to In review for the additions. No existing requirement was changed or renumbered | A user report from a request on 2026-12-10 (an email submitted as `Jacob.Ray@vireohealth.com)`, passed the form, was approved, and left a service principal and a pull request that the thread could not undo); the requester's answers of 2026-12-13 (reviewers only may cancel; deactivate; ticket id checked for format only) |
+| 2026-12-13 | Additions approved by hungnguyen; status back to Approved. The open questions in section 13 stay open | Review of the additions |

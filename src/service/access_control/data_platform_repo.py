@@ -1,9 +1,53 @@
 """Access-control edits to the data-platform repo: rules_v2.yaml / service_principals.yaml on a per-ticket branch and PR."""
+import logging
 import re
 
+from domain.access_control.access_control_rules import remove_rules_entry, rule_emails
+from domain.access_control.access_request_pr import PrEntry, build_pr
+from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.errors import RepoSettingsError
+from domain.access_control.repo_settings import DataPlatformRepo, parse_repo_settings
 from infra.clients import github
-from shared.configs import GithubConfigs
+from infra.db import agent_skills
+
+log = logging.getLogger("service.access_control.data_platform_repo")
+
+
+def repo_settings() -> DataPlatformRepo:
+    """The repository, base branch and files to use, read from the `data-platform-repo` skill (see `AccessControlConfigs.REPO_SETTINGS_SKILL`).
+
+    Read once at the start of an operation and passed to every call below, so one approval or cancel never mixes two versions of the settings.
+
+    Raises:
+        RepoSettingsError: The skill is not in the table or its `config` block is not usable.
+    """
+    skill = agent_skills.get_by_name(AccessControlConfigs.REPO_SETTINGS_SKILL)
+    if skill is None:
+        raise RepoSettingsError(AccessControlConfigs.REPO_SETTINGS_NOT_FOUND)
+    return parse_repo_settings(skill.body)
+
+
+def repo_settings_or_refusal() -> DataPlatformRepo | str:
+    """`repo_settings()`, or the reply that refuses a reviewer's approve or cancel when the settings can't be read (nothing has been changed yet)."""
+    try:
+        return repo_settings()
+    except RepoSettingsError as exc:
+        log.warning("Data platform repository settings unusable: %s", exc)
+        return AccessControlConfigs.REPO_SETTINGS_UNAVAILABLE.format(reason=exc)
+
+
+def pull_request_text(repo: DataPlatformRepo, ticket_id: str, members: list[tuple[VerifiedAccessRequest, str | None]]) -> tuple[str, str]:
+    """The title and body of a ticket's pull request, covering every request on it.
+
+    Args:
+        repo: The repository settings.
+        ticket_id: The governance ticket id.
+        members: Each request on the pull request and the Slack user who asked for it. "Existing" means the person already has a rule on the
+            base branch, so an earlier entry stays classified the same on each refresh.
+    """
+    existing_emails = base_rule_emails(repo)
+    return build_pr(ticket_id, [PrEntry(verified, requester_id, verified.user_email.lower() not in existing_emails) for verified, requester_id in members])
 
 
 def _branch_name(ticket_id: str) -> str:
@@ -12,13 +56,14 @@ def _branch_name(ticket_id: str) -> str:
     return f"govern/{safe}"
 
 
-def base_rule_emails() -> set[str]:
-    """Return every user_email already present in rules_v2.yaml on the base branch (i.e. existing users)."""
-    content, _ = github.get_file(AccessControlConfigs.RULES_PATH, GithubConfigs.BASE_BRANCH)
-    return set(re.findall(r"^\s*(?:-\s+)?user_email:\s*(\S+)", content, flags=re.MULTILINE))
+def base_rule_emails(repo: DataPlatformRepo) -> set[str]:
+    """Return every user_email (lower case) already present in the rules file on the base branch (i.e. existing users)."""
+    content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
+    return rule_emails(content)
 
 
 def open_data_access_pr(
+    repo: DataPlatformRepo,
     ticket_id: str,
     user_email: str,
     rules_entry_text: str,
@@ -39,6 +84,7 @@ def open_data_access_pr(
     Branch creation and PR creation are both check-then-create.
 
     Args:
+        repo: The repository, base branch and files (`repo_settings()`).
         ticket_id: The governance ticket id — determines the branch name
             ("govern/<ticket_id>", sanitized for git ref safety).
         user_email: The user this call's commits are for; included in each commit message
@@ -54,14 +100,15 @@ def open_data_access_pr(
         The opened (or already-open) pull request's html_url.
     """
     branch = _branch_name(ticket_id)
-    github.ensure_branch(branch)
+    github.ensure_branch(repo, branch)
 
-    current_rules_content, _ = github.get_file(AccessControlConfigs.RULES_PATH, branch)
+    current_rules_content, _ = github.get_file(repo, repo.rules_path, branch)
     if rules_entry_text not in current_rules_content:
         if not current_rules_content.endswith("\n"):
             current_rules_content += "\n"
         github.update_file(
-            AccessControlConfigs.RULES_PATH,
+            repo,
+            repo.rules_path,
             branch,
             current_rules_content + rules_entry_text,
             f"govern: {ticket_id} Add/ update row filter access rule for {user_email}",
@@ -69,16 +116,62 @@ def open_data_access_pr(
 
     if service_principals_yaml is not None:
         github.update_file(
-            AccessControlConfigs.SERVICE_PRINCIPALS_PATH,
+            repo,
+            repo.service_principals_path,
             branch,
             service_principals_yaml,
             f"govern: {ticket_id} Update service principals audit snapshot for {user_email}",
         )
 
-    existing = github.find_open_pull_request(branch)
+    existing = github.find_open_pull_request(repo, branch)
     if existing:
         url, number = existing
-        github.update_pull_request(number, pr_title, pr_body)
+        github.update_pull_request(repo, number, pr_title, pr_body)
         return url
 
-    return github.create_pull_request(pr_title, branch, pr_body)
+    return github.create_pull_request(repo, pr_title, branch, pr_body)
+
+
+def pull_request_state(repo: DataPlatformRepo, pr_number: int) -> str:
+    """The state of a pull request: "open", "closed" (not merged) or "merged"."""
+    state, merged = github.get_pull_request(repo, pr_number)
+    return "merged" if merged else state
+
+
+def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, user_email: str) -> bool:
+    """Remove a request's rule from the ticket's branch.
+
+    Returns:
+        True if the rule was removed by this call; False if it was not on the branch (already removed by an earlier attempt, or
+        the text no longer matches what was appended, which the caller logs).
+    """
+    branch = _branch_name(ticket_id)
+    content, _ = github.get_file(repo, repo.rules_path, branch)
+    updated = remove_rules_entry(content, rules_entry_text)
+    if updated == content:
+        return False
+    github.update_file(repo, repo.rules_path, branch, updated, f"govern: {ticket_id} Remove row filter access rule for {user_email} (cancelled)")
+    return True
+
+
+def refresh_pull_request(
+    repo: DataPlatformRepo, ticket_id: str, pr_number: int, service_principals_yaml: str | None, user_email: str, pr_title: str, pr_body: str
+) -> None:
+    """After a request left a ticket's pull request: commit the refreshed service principal snapshot (when there is one) and rewrite the title and body."""
+    if service_principals_yaml is not None:
+        github.update_file(
+            repo,
+            repo.service_principals_path,
+            _branch_name(ticket_id),
+            service_principals_yaml,
+            f"govern: {ticket_id} Update service principals audit snapshot after cancelling {user_email}",
+        )
+    github.update_pull_request(repo, pr_number, pr_title, pr_body)
+
+
+def discard_branch(repo: DataPlatformRepo, ticket_id: str, pr_number: int | None, close_pull_request: bool) -> None:
+    """Delete a ticket's branch so a later request for the ticket starts from the base branch, first closing its pull request (never merging it)
+    when `close_pull_request` is set. Closing a closed pull request, or deleting a missing branch, changes nothing."""
+    if close_pull_request and pr_number is not None:
+        github.close_pull_request(repo, pr_number)
+    github.delete_branch(repo, _branch_name(ticket_id))

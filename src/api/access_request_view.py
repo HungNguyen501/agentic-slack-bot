@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from domain.access_control.access_request_options import FormOptions, allowed_value_groups
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.emails import parse_emails
+from domain.access_control.ticket_ids import normalise_ticket_id
 
 
 def _option(value: str) -> dict:
@@ -121,6 +122,9 @@ def validate_submission(fields: dict) -> dict[str, str]:
         in the shape Slack expects for a view_submission response_action of "errors".
     """
     errors = {}
+    if normalise_ticket_id(fields.get("ticket_id")) is None:
+        errors["ticket_id"] = AccessControlConfigs.TICKET_ID_ERROR
+
     raw = fields.get("user_emails") or ""
 
     comma_lines = [line.strip() for line in raw.split("\n") if "," in line]
@@ -133,7 +137,7 @@ def validate_submission(fields: dict) -> dict[str, str]:
     if not emails:
         errors["user_emails"] = "Enter at least one valid email address, e.g. name@example.com."
     else:
-        invalid = [e for e in emails if not AccessControlConfigs.EMAIL_PATTERN.match(e)]
+        invalid = [e for e in emails if not AccessControlConfigs.FORM_EMAIL_PATTERN.match(e)]
         if invalid:
             errors["user_emails"] = f"Invalid email address(es): {', '.join(invalid)}"
 

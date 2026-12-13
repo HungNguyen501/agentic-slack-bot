@@ -32,6 +32,51 @@ class AccessControlConfigs:
     OPTION_TEXT_MAX = 75
 
     EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    # What the data access form accepts as an email: a plain address, so a stray character such as the ")" of a pasted "(name@x.com)" is refused
+    # instead of becoming the name of a service principal. EMAIL_PATTERN stays as it is for generate_service_principal_secret.
+    FORM_EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$")
+
+    # A Linear ticket id: a team key (letters and digits, starting with a letter) and a number; spaces around the dash are tolerated.
+    TICKET_ID_PATTERN = re.compile(r"^\s*([A-Za-z][A-Za-z0-9]{1,9})\s*-\s*(\d+)\s*$")
+    TICKET_ID_ERROR = "Enter a Linear ticket id such as CENG-1689."
+
+    # The advisory notes under each request of the review summary (see service/access_control/submission.py). A note never blocks a decision.
+    NOTE_CHECK_TIMEOUT_SECONDS = 20.0
+    NOTE_SERVICE_PRINCIPAL_EXISTS = "service principal `svc-{email}` already exists"
+    NOTE_SERVICE_PRINCIPAL_INACTIVE = ":warning: service principal `svc-{email}` exists but is inactive (for example after a cancel); approving will reactivate it"
+    NOTE_SERVICE_PRINCIPAL_NEW = "service principal `svc-{email}` will be created on approval"
+    NOTE_RULE_EXISTING = "already has an access rule on the base branch (the pull request will say Existing)"
+    NOTE_RULE_NEW = "no access rule yet (the pull request will say New)"
+    NOTE_GROUP_MISSING = ":warning: group `{group}` does not exist in the workspace and will be skipped on approval"
+    NOTE_COULD_NOT_CHECK = "could not check {what}"
+
+    # Cancelling an approved request (RFC-010): the two keywords, and what the preview and the replies say.
+    CANCEL_WORD = "cancel"
+    CONFIRM_WORD = "confirm"
+    CANCEL_NEEDS_ID = "Please include the request id, e.g. `{command} <request_id>`."
+    SEVERAL_REQUEST_IDS = "I found multiple request ids in that message — please send one request id at a time."
+    CANCEL_NOT_FOUND = "No request found with id `{id}` in this thread."
+    CANCEL_STILL_PENDING = "Request `{id}` is still pending, so there is nothing to undo: reply `reject {id}` to close it."
+    CANCEL_ALREADY_CLOSED = "Request `{id}` is already {status} and can't be cancelled."
+    CANCEL_NOT_REVIEWER = "You are not listed as a reviewer for this request."
+    CANCEL_MERGED = (
+        "Request `{id}` can't be cancelled: its pull request {pr_url} is already merged, so the change is live. "
+        "Ask the data team to revoke it."
+    )
+    CANCEL_ALREADY_DONE = "Request `{id}` was already cancelled."
+    CANCEL_PREVIEW = "Cancelling request `{id}` would:\n{steps}\nNothing has changed yet. Reply `confirm cancel {id}` to do it."
+    CANCEL_DONE = "Request `{id}` cancelled by <@{user}>. Steps taken:\n{steps}"
+    CANCEL_PR_CLOSE = "remove its rule from {pr_url}, close that pull request (without merging) and delete its branch"
+    CANCEL_PR_REFRESH = "remove its rule from {pr_url} and refresh the pull request's description (other approved requests stay on it)"
+    CANCEL_PR_CLOSED_ALREADY = "leave the pull request {pr_url} as it is (already closed, not merged) and delete its leftover branch"
+    CANCEL_PR_CLOSED_KEEP = "leave the pull request {pr_url} as it is (already closed, not merged)"
+    CANCEL_PR_UNKNOWN = "change nothing on GitHub (no pull request is recorded for it)"
+    CANCEL_PRINCIPAL_DEACTIVATE = "deactivate service principal `{name}` (it was created or reactivated by this approval and no other approved request needs it)"
+    CANCEL_PRINCIPAL_KEEP_NOT_PROVISIONED = (
+        "keep service principal `{name}` active (this approval did not create it, or the approval predates cancelling and the record is not kept)"
+    )
+    CANCEL_PRINCIPAL_KEEP_NO_ID = "keep service principal `{name}` active (no principal id is recorded for this request, so there is nothing to deactivate)"
+    CANCEL_PRINCIPAL_KEEP_NEEDED = "keep service principal `{name}` active (approved request(s) {ids} also need it)"
 
     # Built as explicit lines (rather than one raw triple-quoted block) so the two lines that end
     # in a literal trailing space in the source template don't trip our own trailing-whitespace lint.
@@ -89,5 +134,22 @@ class AccessControlConfigs:
     )
     GOVERNANCE_CHECKBOX = "- [ ] \U0001f5c2 Data governance (changes to data access, ownership, classification, or compliance)"
 
-    RULES_PATH = "core/platform/configs/prod/access_control/rules_v2.yaml"
-    SERVICE_PRINCIPALS_PATH = "core/platform/configs/prod/access_control/service_principals.yaml"
+    # Where the data-platform repo, its base branch and the two files the flow edits are named: the `config` block of this agent skill
+    # (`src/resources/skills/18_data_platform_repo.md`), read by code on every approval, cancel and note so a change needs a skill sync, not a deploy.
+    REPO_SETTINGS_SKILL = "data-platform-repo"
+    REPO_SETTINGS_FENCE = re.compile(r"^```config[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL | re.MULTILINE)
+    REPO_SETTINGS_KEYS = ("repo", "base_branch", "rules_path", "service_principals_path")
+    # The values go into GitHub API URLs, so each is checked: a name or a path may not climb out of its place.
+    REPO_NAME_PATTERN = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$")
+    REPO_REF_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$")
+    REPO_FILE_PATH_PATTERN = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_./-]{0,299}$")
+    REPO_SETTINGS_NOT_FOUND = "the `data-platform-repo` skill is not in the skills table (run the skills sync)"
+    REPO_SETTINGS_NO_BLOCK = "the `data-platform-repo` skill has no ```config block"
+    REPO_SETTINGS_BAD_LINE = "the `config` block of the `data-platform-repo` skill has a line that is not `key: value`: {line}"
+    REPO_SETTINGS_UNKNOWN_KEY = "the `config` block of the `data-platform-repo` skill has an unknown key `{key}`"
+    REPO_SETTINGS_MISSING_KEY = "the `config` block of the `data-platform-repo` skill has no `{key}`"
+    REPO_SETTINGS_BAD_VALUE = "the `{key}` of the `data-platform-repo` skill is not usable: {value}"
+    REPO_SETTINGS_UNAVAILABLE = (
+        "I can't read the data platform repository settings: {reason}. Nothing was changed. "
+        "Ask a bot admin to fix the `data-platform-repo` skill, then try again."
+    )

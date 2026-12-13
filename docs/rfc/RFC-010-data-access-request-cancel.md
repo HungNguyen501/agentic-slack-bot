@@ -1,0 +1,249 @@
+# RFC-010: Cancelling an approved data access request: pull request change or close, and service principal deactivation
+
+*A reviewer undoes an approval before the pull request is merged, by two exact keywords, without cleaning up GitHub and Databricks by hand*
+
+| | |
+|---|---|
+| Status | Implemented (2026-12-13; not released: the release checklist in section 8 is open) |
+| Authors | hungnguyen |
+| Reviewers | not recorded yet. Needed: the data platform owner (owns the governance repository and the Databricks identities this changes), the bot maintainers, and whoever owns security for the workspace (this adds a destructive action) |
+| Created | 2026-12-13 |
+| Review deadline | n/a (accepted on the day it was reviewed) |
+| Serves | [PRD-002](../prd/PRD-002-data-access-request-form.md) G6, FR-26 to FR-31, NFR-13, NFR-14, NFR-15 (all added 2026-12-13 and `Approved` the same day) |
+| Depends on | [RFC-002](RFC-002-data-access-request-form.md) (the request record, the review keywords, the approval flow, the pull request workflow it changes) |
+| Supersedes | none. It amends RFC-002: the non-goal "Revoking access" is narrowed to "revoking after the merge", and `approved` stops being a final status (RFC-002 is not superseded; the amendment is recorded in its index row) |
+| Size | Standard (15 acceptance criteria) |
+
+## 1. Summary
+
+An approval today cannot be undone: `approved` is final, and the approval has already created a Databricks service principal, added it to groups and opened a pull request. A reviewer who approved by mistake, or approved a request with wrong data (as on 2026-12-10, an email ending in `)`), can only fix it by hand in two systems. This RFC adds two exact keywords handled before the agent loop, `cancel <id>` (a preview that changes nothing) and `confirm cancel <id>` (does it): the request's rule is removed from its pull request, the pull request is closed (never merged) when it was the last one on it, and the service principal is deactivated (never deleted) when this approval created or reactivated it and no other approved request needs it. The main trade-off is that deactivation is reversible but leaves group memberships and any cached secret in place, and that a cancel is refused once the pull request is merged: revoking live access stays out of scope.
+
+## 2. Context
+
+Facts, from the code (paths are the layer-first ones of today):
+
+- `service/access_control/review.py::handle_review_decision` refuses any decision on a request whose `status != 'pending'` ("already been approved and can't be changed"), then checks the request's own reviewer list. `_approve` calls `service_principals.find_or_create_service_principal` (create if missing, add to the requested groups), appends the rule with `data_platform_repo.open_data_access_pr` (branch `govern/<ticket>`, one pull request per ticket, check-then-create), then calls `update_access_request_status(... 'approved', pr_url=…)`.
+- `find_or_create_service_principal` returns the SCIM resource only, so nothing records whether the principal was created by the approval. `find_service_principal_by_email` ignores `active`.
+- `infra/clients/github.py` has no merge, close or branch-delete call. `list_approved_access_requests(ticket_id)` selects `status = 'approved'`, so a status other than `approved` drops a request out of the pull request text.
+- `access_requests.status` is a Postgres enum `access_request_status` (`pending`, `approved`, `rejected`, V4).
+- `reply_to_mention` runs `review.parse_review_command` first: only the first words `approve` and `reject` are recognised, and the rest of the text is searched for request ids.
+- `service/service_principal_secrets` (PRD-003) looks the principal up by email and would also find an inactive one.
+- The report that led here: on 2026-12-10 a request with the email `Jacob.Ray@vireohealth.com)` was approved; PR #287 and a service principal with that text existed; the thread could only say it "should be rejected and resubmitted". The input check that would have stopped it is [RFC-002](RFC-002-data-access-request-form.md) section 4.5; this RFC is for what remains when a wrong request is approved anyway, or was approved by mistake.
+
+Need: PRD-002 G6, FR-26 to FR-31.
+
+## 3. Goals and non-goals
+
+### Goals
+
+- A listed reviewer can see what a cancel will do, then do it, in the thread of the request (FR-26, FR-27).
+- After a cancel, the pull request no longer carries the rule and is closed when it carries nothing else; the bot never merges (FR-28).
+- A service principal this approval created or reactivated is deactivated unless something else needs it; one that was already there is never touched (FR-29).
+- A cancel can be repeated after a failure and finishes (NFR-14). Only listed reviewers can do it (NFR-13). No model call, no secret in logs (NFR-15).
+
+### Non-goals
+
+- Cancelling after the pull request is merged (live access). The bot says the data team must revoke it.
+- Editing a request or a pull request in place (PRD-002 D14).
+- Deleting a service principal, removing its group memberships, revoking its cached secret (PRD-002 D11 and open question).
+- Noticing a pull request closed on GitHub without the bot.
+- Letting the requester, or any bot admin, cancel (PRD-002 D12).
+- An agent tool. The agent cannot cancel; a skill note tells it the keywords exist (section 4.2).
+
+## 4. Proposal
+
+### 4.1 Overview
+
+Two more review keywords, handled by `service/access_control/review.py` before the agent loop, exactly like `approve` and `reject`. A new module `service/access_control/cancel.py` holds the use case: `preview_cancel` and `confirm_cancel`. A pure planner in `domain/access_control/` decides, from the request, the other approved requests and the pull request's state, what a cancel would do, so the preview and the action cannot disagree. Every step is idempotent, the status becomes `cancelled` last, and the final transition is a compare-and-set.
+
+### 4.2 Components and data flow
+
+**Layer placement.**
+
+| Layer | Module | What |
+|---|---|---|
+| `domain/access_control/` | `cancel_plan.py` (new, pure) | `plan_cancel(row, others_same_ticket, others_same_email, pr_state) -> CancelPlan \| Refusal`: which steps, and the reason a principal is kept. `CancelPlan` and `Refusal` are frozen dataclasses |
+| `domain/access_control/` | `access_control_rules.py` | `remove_rules_entry(content, entry_text) -> str` (the inverse of the append: removes the exact text block, no other change; unchanged content when absent) |
+| `domain/access_control/` | `configs.py` | `AccessControlConfigs`: the command words, the preview and refusal wording |
+| `service/access_control/` | `cancel.py` (new) | The use case; calls `infra` modules directly, as `review.py` does |
+| `service/access_control/` | `review.py` | `parse_review_command` also returns `cancel` / `confirm cancel`; `handle_review_decision` routes them; `_approve` records the provisioning flag and reactivates |
+| `service/access_control/` | `service_principals.py` | `find_or_create_service_principal` returns a `ResolvedPrincipal(sp, provisioned)` (created, or reactivated); new `deactivate_service_principal` |
+| `service/access_control/` | `data_platform_repo.py` | New `pull_request_state(pr_url)`, `remove_rule(ticket_id, entry_text)`, `refresh_pull_request(...)`, `close_pull_request_and_branch(ticket_id, pr_url)` |
+| `infra/clients/github.py` | | New primitives `get_pull_request(number)` (state, merged), `close_pull_request(number)`, `delete_branch(branch)`. No merge primitive is added or may be |
+| `infra/clients/databricks/scim.py` | | New `set_service_principal_active(sp_id, active)` (workspace SCIM PATCH `active`) |
+| `infra/db/access_requests.py` | | New `list_approved_by_email(email, exclude_id)` (workspace-wide, case-insensitive), `mark_provisioned(id)`, `cancel_access_request(id, cancelled_by) -> bool` (compare-and-set on `status = 'approved'`) |
+| `worker/tasks.py` | | Unchanged except the reply for several ids (wording says "one at a time"); the job path and the thinking placeholder stay |
+
+**Service boundaries.** Receiver and scheduler are untouched. The work runs in the worker inside the existing mention job (`reply_to_mention`, up to 600 s, up to 3 RQ retries), so every step must tolerate a retry (section 4.4). No new RQ job, no new job path.
+
+**Stable contracts.** RQ job paths, Redis keys, the button `value` and the options snapshot: unchanged. Slack scopes: none new. Env vars: none. New: migration V23 (section 4.3).
+
+**Agent surface.** No tool. The agent skill `11_data_access_requests.md` gets one paragraph: reviewers cancel an approved request with `cancel <id>` then `confirm cancel <id>` in its thread; the agent does not do it and never edits a request (this is what the reply of 2026-12-10 lacked). Skill edits reach every bot through `make skills-sync`, with no image.
+
+**Parsing.** `parse_review_command` today claims any message that starts with `approve` or `reject`. `cancel` is a common word ("cancel my schedule"), and a schedule's id is also a UUID, so:
+
+- `confirm cancel <id>` is claimed when the message starts with `confirm cancel` and holds an id.
+- `cancel <id>` is claimed only when it holds an id, and when no request with that id exists in this thread the message falls through to the agent loop as it does today (the other keywords answer "no request found").
+- A message that starts with `cancel` and holds no id is not claimed.
+
+**Flow, `cancel <id>` (preview, changes nothing).**
+
+1. Load the request scoped to this bot and thread (`get_access_request`). Absent: fall through (above).
+2. `status` pending: "use `reject <id>`". `rejected` or `cancelled`: already closed. (Reported whoever asks, as the other keywords do.)
+3. The replier must be in `row.reviewers` (NFR-13), else the same refusal as approve. The channel's category is not re-checked: a clean-up is never blocked by configuration (NFR-13).
+4. Read the pull request's state from `row.pr_url`: `open`, `closed` (not merged) or `merged`. `merged`: refuse, say the data team must revoke it.
+5. Load the other approved requests on the same ticket and, for a service principal request, the other approved requests with the same email (any bot).
+6. `plan_cancel` returns the plan; the reply names the pull request and what happens to it (rule removed and pull request closed, or rule removed and description refreshed, or already closed), the principal outcome with the reason (`will be deactivated`, `kept: it already existed`, `kept: request <id> also needs it`, `kept: approved before cancel existed, not recorded`), and the exact reply that confirms.
+
+**Flow, `confirm cancel <id>`.** Steps 1 to 6 are repeated (state may have changed since the preview), and a missing request is answered "not found" (the confirm keyword is explicit). Then, in this order, each step safe to repeat:
+
+1. **Remove the rule.** If the pull request is open: read `rules_v2.yaml` on `govern/<ticket>`, remove the exact text `format_rules_entry` produced for this request, commit `govern: <ticket> Remove row filter access rule for <email> (cancelled)`. If the text is not in the branch the step is treated as done (a retry).
+2. **Deactivate the principal**, if planned: PATCH `active = false`. An already inactive principal is done.
+3. **Close or refresh.** If no other approved request remains on the ticket: close the pull request without merging and delete the branch (so a later request for the ticket starts from the base branch: `ensure_branch` would otherwise reuse the old branch with its rule). Otherwise, for a service principal request regenerate and commit `service_principals.yaml` (it records `active`), and refresh the title and body with `build_pr` over the remaining approved requests. A pull request already closed unmerged skips this step's GitHub part.
+4. **Mark cancelled**: `cancel_access_request(id, cancelled_by)` sets `status = 'cancelled'`, `cancelled_by`, `cancelled_at` where `status = 'approved'`; a false result (someone else cancelled meanwhile) is answered "already cancelled".
+
+The reply lists what was done and, when a principal was kept, why. It links the pull request, or says it was closed.
+
+**Approval changes (FR-29, FR-31).** In `_approve`, `find_or_create_service_principal` reactivates a principal that exists but is inactive (SCIM `active` false) before adding groups, and reports `provisioned = created or reactivated`. `_approve` writes `service_principal_provisioned = true` through `mark_provisioned` immediately after that call, before the pull request work: a retry after a failure finds the principal already there and would otherwise report `provisioned = false` and lose the fact that this request created it. The column is only ever set to true (`SET … = true`), never back.
+
+### 4.3 Interfaces and data model
+
+Migration `V23__access_requests_cancel.sql` (additive):
+
+```sql
+alter type access_request_status add value if not exists 'cancelled';
+
+alter table public.access_requests
+    add column if not exists service_principal_provisioned boolean not null default false,
+    add column if not exists cancelled_by text,
+    add column if not exists cancelled_at timestamp with time zone;
+```
+
+`ALTER TYPE … ADD VALUE` may not be used in the transaction that adds it; the migration only adds it. Existing rows get `service_principal_provisioned = false`, which means "unknown, never touched" (FR-29). `CLAUDE.md` "Data Models" (`access_requests`: status, the three columns) and `architecture.md` "Data Access Requests" (step 3 and a step 5, Cancel) change in the same pull request as the code; so does the `AccessRequest` row dataclass.
+
+Command words and wording are `AccessControlConfigs` attributes. `list_approved_access_requests` already excludes `cancelled` (it selects `approved`), so a cancelled request leaves its ticket's pull request text on the next refresh.
+
+### 4.4 Failure behaviour
+
+"Same state" means the request stays `approved`. Confirming again continues, because each step checks before it acts.
+
+| Failure | What happens | What the reviewer sees | Recovery |
+|---|---|---|---|
+| GitHub down or refusing at the state read (preview or confirm) | Nothing changes | "Sorry, something went wrong" (the existing review error reply) | Try again |
+| GitHub fails during step 1 or 3 | Steps done stay done; same state | The error reply | Confirm again |
+| Databricks fails at step 2 | The rule is already removed; same state | The error reply | Confirm again |
+| Step 4 fails after 1 to 3 | Everything is undone in the world, the record still says approved | The error reply | Confirm again: steps 1 to 3 find nothing to do; step 4 completes |
+| Pull request merged between preview and confirm, or before step 3 | Confirm refuses at the state read. If the merge happens after step 1 read it, the rule is already gone from the branch and the merge carries the rest; the principal step is skipped if not yet run | A refusal naming the merge | The data team revokes any live access by hand |
+| The worker dies after the principal is created and before `mark_provisioned` records it | The retried approval finds an active principal and records `provisioned = false`, so a later cancel keeps it active. It fails safe: a principal is never deactivated by mistake; a reviewer can deactivate it by hand | The first approval's error or no reply | None needed; the window is one HTTP call wide |
+| A request has no recorded service principal id (cannot happen for an approval made by this code) | The plan keeps the principal active and the preview and the confirmation both say there is nothing to deactivate | The "keep service principal … (no principal id is recorded …)" line | None needed |
+| Two reviewers confirm at once | Steps are idempotent; only one `cancel_access_request` returns true | The second gets "already cancelled" | None needed |
+| The mention job is retried by RQ after a failed reply | The same steps run again; no duplicate commit or pull request | The first reply, or "already cancelled" | None needed |
+| The rule text is not in the branch because `format_rules_entry` changed since the approval | Treated as already removed; the pull request may still carry a rule | The reply links the pull request; the reviewer should look at the diff | Prevented by a test that pins `format_rules_entry` output (section 9) |
+| Databricks accepts the deactivation but the principal had been deleted by someone | Not found: step 2 is done | The reply says the principal was not found | None |
+
+### 4.5 Cost and operations
+
+One GitHub state read, up to two commits and a pull request update or close, one SCIM PATCH, one SCIM listing for the snapshot: all in an existing job. No model call. INFO log per cancel: request id, the Slack user, which steps ran. No email, no secret.
+
+## 5. Alternatives considered
+
+| Option | Summary | Pros | Cons | Why not chosen |
+|---|---|---|---|---|
+| A: exact keywords, preview then confirm, planner in `domain`, steps idempotent (this RFC) | Sections 4.1 to 4.4 | Predictable, testable, no model; the preview and the action share one planner | Reviewers must use the keywords; two messages | Chosen |
+| B: the agent cancels from free text, with the GitHub MCP server and Databricks tools | A model decides what to edit and when | Natural phrasing; no new code for the edits | A destructive change decided by a model that reads requester-controlled text; free-form YAML edits to a large file; "never merges" becomes a prompt rule; breaks PRD-002 D2 and NFR-15 | Rejected (same reasons as RFC-002 alternative G) |
+| C: one keyword, no preview | `cancel <id>` does it | One message | A mistaken approval is what we are undoing; a mistyped id acts at once | Rejected (PRD-002 D10) |
+| D: a Slack button to confirm | Interactive message | Harder to mistype | The receiver would need a third handler exception and a new payload contract | Rejected: not needed for a two-keyword flow |
+| E: edit the request and the pull request in place | Fix the email in the rule | Fewer steps for a typo | A changed email is a different principal and rule; many more failure cases | Rejected (PRD-002 D14); cancel and resubmit |
+| F: delete the service principal | Full clean-up | Nothing left behind | Irreversible; secrets and group state to reason about | Rejected (PRD-002 D11): deactivate |
+| G: deactivate and also remove its group memberships | Cleaner | No group access at all | Account-level membership calls, more failure cases, nothing to gain while inactive | Not chosen now; may be added if reactivation is not wanted to restore groups |
+| H: do nothing, keep "reject and resubmit" | Status quo | No build | It does not work for an approved request (PRD-002 G6) | Not chosen |
+| I: poll GitHub and deactivate principals of pull requests closed by hand | Catches drift | No keyword needed | A scheduled job, a source of surprise deactivations | Non-goal; revisit if drift happens |
+
+## 6. Cross-cutting concerns
+
+| Concern | Impact and handling |
+|---|---|
+| Security | A destructive action, so it is a deterministic command: only a reviewer listed on that request, looked up in that thread, after a preview. It runs before the agent loop, so no model, no tool and no channel text can trigger it. No merge primitive exists in the GitHub client, and an acceptance criterion pins that. A principal is deactivated only when this approval created or reactivated it and nothing else approved needs it; a request approved before this change is never touched. The reviewer list is the request's own copy (the existing gap, PRD-002 section 13, applies). Deactivated, not deleted: reversible. GitHub and Databricks credentials stay in the environment |
+| Privacy and compliance | The preview and reply name the request id, the pull request and the principal's `svc-<email>` display name, which the thread already shows. `cancelled_by` stores a Slack user id. Records are kept (FR-30) |
+| Reliability | Idempotent steps, the status last, one compare-and-set. A retry by RQ or by the reviewer finishes. A failure never leaves a principal deactivated while the pull request still grants it for long: the rule is removed first |
+| Observability | One INFO log line per cancel and per refusal reason; warning when the rule text was not found. No new metric; the number of cancelled rows is a query (PRD-002 section 9) |
+| Performance and capacity | A cancel is rare. A few HTTP calls, one SCIM listing (the snapshot), inside a 600 s job |
+| Cost | No model call; a handful of API calls |
+| Compatibility | Additive migration. Old code reads a `cancelled` row as "already cancelled" (`status != 'pending'`) and never lists it as approved. A deactivated principal found by `find_service_principal_by_email` is reactivated only by an approval (FR-31); `generate_service_principal_secret` (PRD-003) is not changed (open question) |
+
+## 7. Migration and rollout
+
+1. Apply V23 (the `db-migrate` workflow runs it on merge to `master`). Verify with `make db-migrate-info`. Rollback: nothing to undo; an enum value cannot be dropped and is harmless.
+2. Release the image to the worker only (the receiver and scheduler are unchanged). Cancel works from the first mention job on the new image. Rollback: redeploy the previous tag; rows already `cancelled` stay readable as above.
+3. `make skills-sync` for the `11_data_access_requests.md` note (merge to `master` does it). Rollback: revert the commit.
+4. Verify in staging with a throwaway request: approve, `cancel`, `confirm cancel`, and check the pull request is closed, the branch gone and the principal inactive; then approve a new request for the same email and check it is active again (release checklist).
+
+Point after which rollback is no longer simple: the first cancelled request. Rolling the image back past this RFC leaves such rows readable but with no way to act on them. Nothing is lost.
+
+## 8. Acceptance criteria
+
+| ID | Criterion | Serves |
+|---|---|---|
+| AC-1 | Given an approved request and a listed reviewer, when `cancel <id>` is sent in its thread, then the reply names the pull request, says what would happen to it and to the service principal with the reason, and tells the reviewer to send `confirm cancel <id>`; the pull request, the principal and the record are unchanged. | PRD-002 FR-26 |
+| AC-2 | Given a message `cancel <uuid>` where no request with that id exists in the thread (for example a schedule's id), or `cancel` with no id, then it reaches the agent as before and no request is touched. | PRD-002 FR-26 |
+| AC-3 | Given `confirm cancel <id>` from a user who is not a listed reviewer, for a pending request, for a rejected or cancelled request, for an id from another thread, or for a request whose pull request is merged, then the reply says which case applies and nothing changes. A reply with no id or two ids gets the existing prompt. | PRD-002 FR-27, NFR-13 |
+| AC-4 | Given the only approved request on a ticket is cancelled, then its pull request is closed unmerged and its branch is deleted, and a later request for the same ticket opens a new pull request that does not contain the old rule. | PRD-002 FR-28 |
+| AC-5 | Given two approved requests share a ticket and one is cancelled, then the pull request stays open without the cancelled rule, and its title and description list only the remaining request. | PRD-002 FR-28 |
+| AC-6 | Given the request's pull request was already closed unmerged, when the cancel is confirmed, then it succeeds and the remaining steps run. | PRD-002 FR-28 |
+| AC-7 | Given an approval that created (or reactivated) `svc-<email>` and no other approved request names the email, when it is cancelled, then the principal exists and is inactive afterwards. | PRD-002 FR-29 |
+| AC-8 | Given the principal existed active before the approval, or another approved request names the email, or the request was approved before V23, when it is cancelled, then the principal stays active and the reply says why. | PRD-002 FR-29 |
+| AC-9 | Given a cancel completed, then the record shows `cancelled`, the confirming Slack user and the time, and `approve`, `reject` and `cancel` on it answer that it is already decided. | PRD-002 FR-30 |
+| AC-10 | Given a deactivated principal and a new approved request for the same email, then the principal is active afterwards and in the requested groups. | PRD-002 FR-31 |
+| AC-11 | Given an approval whose pull request step failed after the principal was created, and the reviewer approves again, then the record says the approval provisioned the principal (so a later cancel deactivates it). | PRD-002 FR-29 |
+| AC-12 | Given the request type was disabled for the request's channel after approval, when a listed reviewer confirms a cancel, then it succeeds. | PRD-002 NFR-13 |
+| AC-13 | Given GitHub or Databricks fails at any step of a confirmed cancel, then the reviewer gets the error reply and the request stays approved; confirming again finishes without a duplicate commit, pull request update or deactivation call, and ends `cancelled`. Two confirms at once end with one `cancelled` and one "already cancelled". | PRD-002 NFR-14 |
+| AC-14 | Given any cancel, then the bot makes no merge request to GitHub (the client has no merge call), and no language model call is made. | PRD-002 FR-28, NFR-15 |
+| AC-15 | Given a cancel, then the log lines hold the request id, the Slack user and the steps, and no email or credential. | PRD-002 NFR-15 |
+
+Release checklist (needs a person or another machine):
+
+- [ ] In staging, confirm that the workspace SCIM `PATCH` of `active` on a service principal works with the bot's token (this RFC assumes it; the existing group calls needed the account endpoint). Owner: not recorded.
+- [ ] In staging, run section 7 step 4 end to end on a throwaway ticket. Owner: not recorded.
+- [ ] Data platform owner confirms that deleting the `govern/<ticket>` branch of a closed pull request is acceptable on the governance repository. Owner: data platform owner.
+
+## 9. Risks and open questions
+
+| Item | Type | Owner | Needed by |
+|---|---|---|---|
+| `format_rules_entry` could change between an approval and its cancel, so the exact text is not found. Mitigation: a test that pins its output, and the reply links the pull request | risk | bot maintainers | before code review |
+| A deactivated principal's cached secret (PRD-003) can still be handed out by `generate_service_principal_secret`. Should that tool refuse an inactive principal? (PRD-002 open question) | open | bot maintainers | before Accepted |
+| A principal deactivated by someone else is reactivated by the next approval (FR-31) | open | data platform owner | before Accepted |
+| Group memberships stay after a deactivation; reactivation restores them | accepted risk | data platform owner | n/a |
+| Self-approval and the reviewer list being a copy at button time also apply to cancel | open (existing) | data platform owner | not set |
+| A pull request closed on GitHub by hand never deactivates its principal | risk (non-goal) | data platform owner | not set |
+
+## 10. Decision
+
+Filled when the review closes.
+
+- Outcome: Accepted
+- Date: 2026-12-13
+- Approved by: hungnguyen, 2026-12-13. No other reviewer is recorded: the data platform owner and security were not asked, and the open questions in section 9 and the release checklist in section 8 are still theirs to answer
+- Deciders: hungnguyen
+- Rationale: exact keywords with a preview and idempotent steps keep a destructive change deterministic and retry-safe; deactivation is reversible; the alternatives that put a model in the path (B) or edit in place (E) fail the PRD's decisions D2, D10 and D14 (section 5)
+- Dissent: none recorded
+- PRD requirements updated: none by this decision (PRD-002 G6, FR-26 to FR-31 and NFR-13 to NFR-15 were approved first)
+- Cold read: not done, no clean-context reader was available; the review checklist was applied by the author
+
+## 11. Implementation notes
+
+Where the code differs from sections 4.2 and 4.3 (2026-12-13):
+
+1. **Provisioning is recorded between two calls.** `find_or_create_service_principal(email)` returns a `ResolvedPrincipal(sp, provisioned)` and no longer adds groups; a separate `add_to_groups(sp, groups)` does. `_approve` calls `mark_provisioned` between them. With one call, a failure while adding groups would have lost the fact that the principal was created.
+2. **A pull request closed by hand.** 4.2 said step 3 skips the GitHub part. The code deletes the leftover branch when no other approved request is on the ticket (`discard_branch(..., close_pull_request=False)`), because `ensure_branch` would otherwise reuse the old branch, with the rule, for a later request on the same ticket. It also makes a retry finish when the pull request was closed but the branch delete failed.
+3. **`review.claims`.** `parse_review_command` cannot know whether a `cancel <id>` is about a request, so `worker/tasks.py` asks `review.claims(bot, thread_ts, decision, ids)` before starting the placeholder; a bare `cancel <id>` is claimed only when an id is an access request of the thread. `confirm cancel` is always claimed and `cancel` with no id is not a command.
+4. **Smaller points.** `to_verified` moved from `review.py` to `service/access_control/verified.py` (both `review.py` and `cancel.py` need it, and `review.py` imports `cancel.py`). The GitHub primitives added are `get_pull_request`, `close_pull_request` and `delete_branch`; `data_platform_repo` gained `pull_request_state`, `remove_rule`, `refresh_pull_request` and `discard_branch`. The "several ids" prompt is one wording for every keyword. The skill note (`11_data_access_requests.md`) is in the same change.
+5. **Not done here.** The release checklist (the SCIM `PATCH` of `active` against the real workspace, a staging run, the branch-delete agreement with the data platform owner) is open. AC-12 (a cancel does not depend on the channel still being enabled) holds because `cancel.py` never reads the category; no test asserts the absence of a call.
+
+## 12. Revision log
+
+| Date | Change | Reason |
+|---|---|---|
+| 2026-12-13 | Accepted by hungnguyen; decision filled in. Cold read not done (no clean-context reader) |
+| 2026-12-13 | First draft | PRD-002 G6 and FR-26 to FR-31, from the request of 2026-12-10 and the decisions of 2026-12-13 (reviewers only, deactivate, ticket id checked for format only) |
+| 2026-12-13 | Implemented; implementation notes added; status `Implemented` | Code for PRD-002 FR-26 to FR-31, NFR-13 to NFR-15 |

@@ -16,6 +16,14 @@ def get_all() -> list[AgentSkill]:
         return [AgentSkill(**row) for row in cur.fetchall()]
 
 
+def get_by_name(name: str) -> AgentSkill | None:
+    """Return the stored skill with this name, or None when the table has none (not synced yet, or the file was removed)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT {_columns()} FROM agent_skills WHERE name = %s", (name,))
+        row = cur.fetchone()
+    return AgentSkill(**row) if row else None
+
+
 def replace_all(skills: list[AgentSkill]) -> int:
     """Make the table match `skills` exactly, in one transaction: upsert each skill, delete the rest.
 

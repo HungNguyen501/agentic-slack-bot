@@ -1,0 +1,203 @@
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+from tests.support.access_requests import REPO, access_request
+
+from domain.access_control.errors import RepoSettingsError
+from domain.bots.models import BotConfig
+from service.access_control import cancel
+
+BOT = MagicMock(spec=BotConfig, bot_id="data-nerd")
+ID = "11111111-1111-4111-8111-111111111111"
+OTHER = "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.fixture(name="world")
+def world_fixture():
+    """Every outside call of the cancel use case, stubbed; the request is an approved, provisioned one whose pull request is open."""
+    names = {
+        "get_request": "get_access_request",
+        "on_ticket": "list_approved_access_requests",
+        "same_email": "list_approved_by_email",
+        "mark_cancelled": "cancel_access_request",
+        "settings": "data_platform_repo.repo_settings",
+        "pr_state": "data_platform_repo.pull_request_state",
+        "remove_rule": "data_platform_repo.remove_rule",
+        "discard_branch": "data_platform_repo.discard_branch",
+        "refresh": "data_platform_repo.refresh_pull_request",
+        "base_emails": "data_platform_repo.base_rule_emails",
+        "deactivate": "service_principals.deactivate_service_principal",
+        "list_principals": "service_principals.list_service_principals",
+    }
+    with ExitStack() as stack:
+        mocks = {key: stack.enter_context(patch(f"service.access_control.cancel.{target}", autospec=True)) for key, target in names.items()}
+        w = SimpleNamespace(**mocks)
+        w.get_request.return_value = access_request()
+        w.on_ticket.return_value = [access_request()]
+        w.same_email.return_value = []
+        w.mark_cancelled.return_value = True
+        w.settings.return_value = REPO
+        w.pr_state.return_value = "open"
+        w.remove_rule.return_value = True
+        w.base_emails.return_value = set()
+        w.list_principals.return_value = []
+        yield w
+
+
+def writes(w):
+    """The mocks that change something outside."""
+    return [w.remove_rule, w.discard_branch, w.refresh, w.deactivate, w.mark_cancelled]
+
+
+def test_the_preview_says_what_would_happen_and_changes_nothing(world):
+    reply = cancel.preview_cancel(BOT, "1.0", "UREV", ID)
+
+    assert f"Reply `confirm cancel {ID}`" in reply
+    assert "close that pull request (without merging)" in reply
+    assert "deactivate service principal `svc-jane@example.com`" in reply
+    assert not any(m.called for m in writes(world))
+
+
+@pytest.mark.parametrize("action", [cancel.preview_cancel, cancel.confirm_cancel])
+@pytest.mark.parametrize(
+    "request_row, user, expected",
+    [
+        (None, "UREV", "No request found"),
+        (access_request(status="pending"), "UREV", "still pending"),
+        (access_request(status="rejected"), "UREV", "already rejected"),
+        (access_request(status="cancelled"), "UREV", "already cancelled"),
+        (access_request(), "UOTHER", "not listed as a reviewer"),
+    ],
+    ids=["unknown", "pending", "rejected", "cancelled", "not-a-reviewer"],
+)
+def test_a_cancel_that_is_not_allowed_says_why_and_changes_nothing(world, action, request_row, user, expected):
+    world.get_request.return_value = request_row
+
+    assert expected in action(BOT, "1.0", user, ID)
+    assert not any(m.called for m in writes(world))
+
+
+@pytest.mark.parametrize("action", [cancel.preview_cancel, cancel.confirm_cancel])
+def test_a_merged_pull_request_is_refused_because_the_change_is_live(world, action):
+    world.pr_state.return_value = "merged"
+
+    reply = action(BOT, "1.0", "UREV", ID)
+
+    assert "already merged" in reply
+    assert "pull/287" in reply
+    assert not any(m.called for m in writes(world))
+
+
+def test_the_only_request_on_a_ticket_removes_its_rule_deactivates_its_principal_closes_the_pull_request_and_is_marked_cancelled(world):
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.remove_rule.assert_called_once()
+    assert world.remove_rule.call_args.args[:2] == (REPO, "CENG-1689")
+    assert world.remove_rule.call_args.args[3] == "jane@example.com"
+    world.deactivate.assert_called_once_with("sp-1")
+    world.discard_branch.assert_called_once_with(REPO, "CENG-1689", 287, close_pull_request=True)
+    world.refresh.assert_not_called()
+    world.mark_cancelled.assert_called_once_with(ID, "UREV")
+    assert reply.startswith(f"Request `{ID}` cancelled by <@UREV>.")
+
+
+def test_a_second_approved_request_on_the_ticket_keeps_the_pull_request_and_refreshes_its_text(world):
+    other = access_request(id=OTHER, user_email="bob@example.com", display_name="svc-bob@example.com")
+    world.on_ticket.return_value = [access_request(), other]
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.discard_branch.assert_not_called()
+    world.refresh.assert_called_once()
+    repo, ticket, pr_number, _snapshot, email, title, body = world.refresh.call_args.args
+    assert repo == REPO
+    assert (ticket, pr_number, email) == ("CENG-1689", 287, "jane@example.com")
+    assert "bob@example.com" in body
+    assert "jane@example.com" not in body
+    world.mark_cancelled.assert_called_once_with(ID, "UREV")
+
+
+def test_a_pull_request_closed_by_hand_only_gets_its_leftover_branch_deleted(world):
+    world.pr_state.return_value = "closed"
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.remove_rule.assert_not_called()
+    world.discard_branch.assert_called_once_with(REPO, "CENG-1689", 287, close_pull_request=False)
+    world.deactivate.assert_called_once_with("sp-1")
+    world.mark_cancelled.assert_called_once_with(ID, "UREV")
+
+
+@pytest.mark.parametrize(
+    "row, same_email, reason",
+    [
+        (access_request(service_principal_provisioned=False), [], "did not create it"),
+        (access_request(), [access_request(id=OTHER, ticket_id="CENG-1")], OTHER),
+    ],
+    ids=["not-provisioned-or-approved-before-cancel-existed", "another-approved-request-needs-it"],
+)
+def test_a_principal_that_is_not_ours_to_deactivate_stays_active_and_the_reply_says_why(world, row, same_email, reason):
+    world.get_request.return_value = row
+    world.same_email.return_value = same_email
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.deactivate.assert_not_called()
+    assert reason in reply
+    world.mark_cancelled.assert_called_once()
+
+
+def test_a_cancel_that_loses_the_race_says_it_was_already_cancelled(world):
+    world.mark_cancelled.return_value = False
+
+    assert cancel.confirm_cancel(BOT, "1.0", "UREV", ID) == f"Request `{ID}` was already cancelled."
+
+
+def test_a_failure_part_way_leaves_the_request_approved_and_confirming_again_finishes(world):
+    world.deactivate.side_effect = RuntimeError("databricks down")
+
+    with pytest.raises(RuntimeError):
+        cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.mark_cancelled.assert_not_called()
+
+    world.deactivate.side_effect = None
+    world.remove_rule.return_value = False  # the first attempt already removed it
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert "cancelled by <@UREV>" in reply
+    world.mark_cancelled.assert_called_once_with(ID, "UREV")
+
+
+def test_a_request_without_a_recorded_pull_request_touches_nothing_on_github(world):
+    world.get_request.return_value = access_request(pr_url=None)
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.pr_state.assert_not_called()
+    world.remove_rule.assert_not_called()
+    world.refresh.assert_not_called()
+    world.mark_cancelled.assert_called_once()
+
+
+def test_is_request_of_thread_asks_for_the_request_in_that_thread(world):
+    assert cancel.is_request_of_thread(BOT, "1.0", ID) is True
+
+    world.get_request.assert_called_once_with("data-nerd", ID, "1.0")
+    world.get_request.return_value = None
+    assert cancel.is_request_of_thread(BOT, "1.0", OTHER) is False
+
+
+@pytest.mark.parametrize("action", [cancel.preview_cancel, cancel.confirm_cancel])
+def test_unusable_repository_settings_refuse_a_cancel_before_anything_is_read_from_or_written_to_github(world, action):
+    world.settings.side_effect = RepoSettingsError("the `data-platform-repo` skill has no ```config block")
+
+    reply = action(BOT, "1.0", "UREV", ID)
+
+    assert "can't read the data platform repository settings" in reply
+    assert "no ```config block" in reply
+    world.pr_state.assert_not_called()
+    assert not any(m.called for m in writes(world))

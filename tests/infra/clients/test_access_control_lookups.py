@@ -1,0 +1,43 @@
+from unittest.mock import patch
+
+import httpx
+import pytest
+from tests.support.access_requests import REPO
+
+from domain.access_control.errors import CheckUnavailableError
+from infra.clients import access_control_lookups
+
+
+def test_base_rules_text_reads_the_rules_file_of_the_base_branch_with_the_given_timeout():
+    with patch("infra.clients.access_control_lookups.github.get_file", autospec=True, return_value=("rules text", "sha")) as get_file:
+        text = access_control_lookups.base_rules_text(REPO, 12.0)
+
+    get_file.assert_called_once_with(REPO, REPO.rules_path, REPO.base_branch, timeout=12.0)
+    assert text == "rules text"
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow"), httpx.ConnectError("down")])
+def test_base_rules_text_turns_a_github_failure_into_check_unavailable(error):
+    with (
+        patch("infra.clients.access_control_lookups.github.get_file", autospec=True, side_effect=error),
+        pytest.raises(CheckUnavailableError, match="GitHub"),
+    ):
+        access_control_lookups.base_rules_text(REPO, 5.0)
+
+
+def test_workspace_group_names_lists_the_groups_display_names():
+    groups = [{"displayName": "gpt-users"}, {"displayName": "other"}]
+
+    with patch("infra.clients.access_control_lookups.list_scim_resources", autospec=True, return_value=groups) as listing:
+        names = access_control_lookups.workspace_group_names(7.0)
+
+    listing.assert_called_once_with("Groups", timeout=7.0)
+    assert names == {"gpt-users", "other"}
+
+
+def test_workspace_group_names_turns_a_databricks_failure_into_check_unavailable():
+    with (
+        patch("infra.clients.access_control_lookups.list_scim_resources", autospec=True, side_effect=httpx.ReadTimeout("slow")),
+        pytest.raises(CheckUnavailableError, match="Databricks"),
+    ):
+        access_control_lookups.workspace_group_names(7.0)

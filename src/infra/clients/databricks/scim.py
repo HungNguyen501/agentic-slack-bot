@@ -12,11 +12,12 @@ from .client import DatabricksConfigs, auth_headers, raise_for_status_with_body
 log = logging.getLogger("infra.clients.databricks.scim")
 
 
-def list_scim_resources(resource_path: str) -> list[dict]:
+def list_scim_resources(resource_path: str, timeout: float = 30.0) -> list[dict]:
     """Page through a workspace SCIM v2 collection and return all Resources.
 
     Args:
         resource_path: SCIM resource name, e.g. "Users", "ServicePrincipals", or "Groups".
+        timeout: Seconds each page request may take.
 
     Returns:
         All resources across all pages, up to the safety cap (logs a warning if the cap is
@@ -30,7 +31,7 @@ def list_scim_resources(resource_path: str) -> list[dict]:
             f"{DatabricksConfigs.HOST}/api/2.0/preview/scim/v2/{resource_path}",
             headers=auth_headers(),
             params={"startIndex": start_index, "count": DatabricksConfigs.SCIM_PAGE_SIZE},
-            timeout=30.0,
+            timeout=timeout,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -82,6 +83,20 @@ def add_group_member(group_id: str, member_id: str) -> None:
         json={
             "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
             "Operations": [{"op": "add", "value": {"members": [{"value": member_id}]}}],
+        },
+        timeout=30.0,
+    )
+    raise_for_status_with_body(resp)
+
+
+def set_service_principal_active(service_principal_id: str, active: bool) -> None:
+    """Activate or deactivate a workspace service principal (the principal stays, it just can't be used while inactive)."""
+    resp = httpx.patch(
+        f"{DatabricksConfigs.HOST}/api/2.0/preview/scim/v2/ServicePrincipals/{service_principal_id}",
+        headers={**auth_headers(), "Content-Type": "application/json"},
+        json={
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "active", "value": active}],
         },
         timeout=30.0,
     )

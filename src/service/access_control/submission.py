@@ -1,17 +1,29 @@
 """Persisting a submitted data access request form and posting it back into the thread for review."""
 import logging
 from dataclasses import asdict
+from typing import NamedTuple
 
+from domain.access_control.access_control_rules import rule_emails
 from domain.access_control.access_request_submission import VerifiedAccessRequest
+from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.emails import parse_emails
+from domain.access_control.errors import CheckUnavailableError, RepoSettingsError
+from domain.access_control.ticket_ids import normalise_ticket_id
 from domain.bots.models import BotConfig
 from infra.cache.chat_history import record_thread_messages
-from infra.clients import slack
+from infra.clients import access_control_lookups, slack
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
 from infra.db.access_requests import AccessRequest, add_access_request
-from service.access_control import principals
+from service.access_control import data_platform_repo, principals
 
 log = logging.getLogger("service.access_control.submission")
+
+
+class _Lookups(NamedTuple):
+    """What the advisory notes of one submission read from outside; None for a lookup that could not be made."""
+
+    people_with_rules: set[str] | None
+    workspace_groups: set[str] | None
 
 
 def submit_data_access_request(
@@ -60,8 +72,11 @@ def submit_data_access_request(
             token=bot.bot_token,
         )
 
-    ticket_id = (fields.get("ticket_id") or "").strip()
+    # The form already refused a ticket id that isn't a Linear id; an old receiver (mid-rollout) may still send it as typed.
+    raw_ticket_id = (fields.get("ticket_id") or "").strip()
+    ticket_id = normalise_ticket_id(raw_ticket_id) or raw_ticket_id
     principal_type = fields.get("principal_type", "")
+    groups = fields.get("groups") or []
 
     # One batch lookup for the whole submission rather than one full SCIM listing per email —
     # each listing paginates the entire workspace, so doing it per-email is what made
@@ -70,6 +85,8 @@ def submit_data_access_request(
         lookup = principals.find_service_principals_by_emails(emails)
     else:
         lookup = principals.find_users_by_emails(emails)
+
+    lookups = _read_lookups(groups)
 
     sections = []
     for index, user_email in enumerate(emails, start=1):
@@ -84,7 +101,8 @@ def submit_data_access_request(
             reviewers=reviewers,
             **asdict(verified),
         )
-        sections.append(_review_section(bot.bot_id, index, len(emails), row, verified, principal_missing))
+        notes = _request_notes(user_email, principal_type, lookup.get(user_email), groups, lookups)
+        sections.append(_review_section(bot.bot_id, index, len(emails), row, verified, principal_missing, notes))
 
     message = _review_message(ticket_id, requester_id, reviewers, sections)
     ts = thread_ts
@@ -118,7 +136,51 @@ def _to_verified(
     )
 
 
-def _review_section(bot_id: str, index: int, total: int, row: AccessRequest, verified: VerifiedAccessRequest, principal_missing: bool) -> str:
+def _read_lookups(groups: list[str]) -> _Lookups:
+    """Read what the notes need, once per submission. A lookup that fails or times out is logged (no values) and left as None."""
+    timeout = AccessControlConfigs.NOTE_CHECK_TIMEOUT_SECONDS
+    people_with_rules = None
+    workspace_groups = None
+    try:
+        people_with_rules = rule_emails(access_control_lookups.base_rules_text(data_platform_repo.repo_settings(), timeout))
+    except (CheckUnavailableError, RepoSettingsError) as exc:
+        log.warning("Could not read the existing access rules for the reviewer notes: %s", exc)
+    if groups:
+        try:
+            workspace_groups = access_control_lookups.workspace_group_names(timeout)
+        except CheckUnavailableError as exc:
+            log.warning("Could not read the workspace groups for the reviewer notes: %s", exc)
+    return _Lookups(people_with_rules, workspace_groups)
+
+
+def _request_notes(user_email: str, principal_type: str, principal: dict | None, groups: list[str], lookups: _Lookups) -> list[str]:
+    """The advisory notes for one request: whether its service principal exists, whether the person already has a rule, and
+    which requested groups the workspace lacks. Text only: nothing in the approval reads them."""
+    notes = []
+    if principal_type == "Service principals":
+        if principal is None:
+            template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_NEW
+        elif principal.get("active") is False:
+            template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_INACTIVE
+        else:
+            template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_EXISTS
+        notes.append(template.format(email=user_email))
+
+    if lookups.people_with_rules is None:
+        notes.append(AccessControlConfigs.NOTE_COULD_NOT_CHECK.format(what="whether the person already has an access rule"))
+    else:
+        notes.append(AccessControlConfigs.NOTE_RULE_EXISTING if user_email in lookups.people_with_rules else AccessControlConfigs.NOTE_RULE_NEW)
+
+    if groups and lookups.workspace_groups is None:
+        notes.append(AccessControlConfigs.NOTE_COULD_NOT_CHECK.format(what="the requested groups"))
+    else:
+        notes.extend(AccessControlConfigs.NOTE_GROUP_MISSING.format(group=g) for g in groups if g not in lookups.workspace_groups)
+    return notes
+
+
+def _review_section(
+    bot_id: str, index: int, total: int, row: AccessRequest, verified: VerifiedAccessRequest, principal_missing: bool, notes: list[str]
+) -> str:
     """Render one email's sub-request block, including how a reviewer approves or rejects it."""
     expires_line = f"expires_at: {row.expires_at.strftime('%Y-%m-%d %H:%M UTC')}"
     warning_line = (
@@ -126,10 +188,12 @@ def _review_section(bot_id: str, index: int, total: int, row: AccessRequest, ver
         if principal_missing
         else ""
     )
+    notes_block = "".join(f"• {note}\n" for note in notes)
     return (
         f"*Request {index} of {total}* (id: `{row.id}`)\n"
         f"{verified.to_mrkdwn(extra_lines=[expires_line])}\n"
         f"{warning_line}"
+        f"{notes_block}"
         f"Reply `@{bot_id} approve data access request {row.id}` to approve, or "
         f"`@{bot_id} reject data access request {row.id}` to reject."
     )

@@ -1,5 +1,5 @@
 """Supabase access_requests table — submitted data access request CRUD."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any
 
@@ -37,6 +37,14 @@ class AccessRequest:
     tags: list[str] = field(default_factory=list)
     service_principal_id: str | None = None
     pr_url: str | None = None
+    # True once this request's approval created its service principal or reactivated an inactive one (RFC-010); a cancel deactivates only such a principal.
+    service_principal_provisioned: bool = False
+    cancelled_by: str | None = None
+    cancelled_at: datetime | None = None
+
+
+def _columns() -> str:
+    return ", ".join(f.name for f in fields(AccessRequest))
 
 
 def _row_to_access_request(row: Any) -> AccessRequest:
@@ -62,6 +70,9 @@ def _row_to_access_request(row: Any) -> AccessRequest:
         tags=list(row.get("tags") or []),
         service_principal_id=row.get("service_principal_id"),
         pr_url=row.get("pr_url"),
+        service_principal_provisioned=bool(row.get("service_principal_provisioned")),
+        cancelled_by=row.get("cancelled_by"),
+        cancelled_at=row.get("cancelled_at"),
         expires_at=row["expires_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -142,7 +153,7 @@ def get_access_request(bot_id: str, request_id: str, thread_ts: str) -> AccessRe
     with connect() as conn, conn.cursor() as cur:
         try:
             cur.execute(
-                "SELECT * FROM access_requests WHERE bot_id = %s AND id = %s AND thread_ts = %s",
+                f"SELECT {_columns()} FROM access_requests WHERE bot_id = %s AND id = %s AND thread_ts = %s",
                 (bot_id, request_id, thread_ts),
             )
         except psycopg.errors.InvalidTextRepresentation:
@@ -162,7 +173,7 @@ def list_approved_access_requests(ticket_id: str) -> list[AccessRequest]:
         Approved AccessRequest records for the ticket, across bots and threads.
     """
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT * FROM access_requests WHERE ticket_id = %s AND status = 'approved' ORDER BY created_at", (ticket_id,))
+        cur.execute(f"SELECT {_columns()} FROM access_requests WHERE ticket_id = %s AND status = 'approved' ORDER BY created_at", (ticket_id,))
         return [_row_to_access_request(row) for row in cur.fetchall()]
 
 
@@ -194,3 +205,38 @@ def update_access_request_status(
             "WHERE id = %s",
             (status, pr_url, service_principal_id, principal, display_name, id),
         )
+
+
+def list_approved_by_email(email: str, exclude_id: str) -> list[AccessRequest]:
+    """Fetch the other approved requests for an email, oldest first, across bots, threads and tickets (a service principal is workspace-wide).
+
+    Args:
+        email: The requested person's email; compared ignoring letter case.
+        exclude_id: The request being looked at, left out of the result.
+    """
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            f"SELECT {_columns()} FROM access_requests WHERE lower(user_email) = lower(%s) AND status = 'approved' AND id <> %s ORDER BY created_at",
+            (email, exclude_id),
+        )
+        return [_row_to_access_request(row) for row in cur.fetchall()]
+
+
+def mark_provisioned(id: str) -> None:
+    """Record that this request's approval created its service principal or reactivated an inactive one. Only ever sets the flag."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE access_requests SET service_principal_provisioned = true WHERE id = %s", (id,))
+
+
+def cancel_access_request(id: str, cancelled_by: str) -> bool:
+    """Mark an approved request cancelled, recording who did it and when.
+
+    Returns:
+        True if this call made the change; False if the request was no longer approved (another cancel got there first).
+    """
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE access_requests SET status = 'cancelled', cancelled_by = %s, cancelled_at = now() WHERE id = %s AND status = 'approved'",
+            (cancelled_by, id),
+        )
+        return cur.rowcount == 1

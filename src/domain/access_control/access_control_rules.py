@@ -1,9 +1,29 @@
 """Renders the two data-platform config files a service-principal request approval touches:
 rules_v2.yaml (an appended row) and service_principals.yaml (a fully regenerated snapshot).
 """
+import re
+
 import yaml
 
 from domain.access_control.access_request_submission import VerifiedAccessRequest
+
+
+def rule_emails(content: str) -> set[str]:
+    """Every user_email in a rules_v2.yaml text, lower-cased (the people who already have a rule)."""
+    return {email.lower() for email in re.findall(r"^\s*(?:-\s+)?user_email:\s*(\S+)", content, flags=re.MULTILINE)}
+
+
+def remove_rules_entry(content: str, entry_text: str) -> str:
+    """Return a rules_v2.yaml text without one entry: the inverse of appending `format_rules_entry`.
+
+    Args:
+        content: The file's text.
+        entry_text: The exact entry text that was appended (with its trailing newline).
+
+    Returns:
+        The text with that block removed and nothing else changed, or `content` unchanged when the block is not there (a retry).
+    """
+    return content.replace(entry_text, "", 1)
 
 
 def format_rules_entry(v: VerifiedAccessRequest) -> str:

@@ -45,10 +45,15 @@ scheduler → enqueue process_pr_reminder → worker (service/pr_reminders.py::r
 user asks agent for access → request_data_access tool checks eligibility
   → posts "Open Form" button → receiver block_actions opens Slack modal
   → receiver view_submission validates fields, enqueues process_data_access_submission
-  → worker inserts a pending access_requests row (24h expiry)
+  → worker inserts a pending access_requests row (24h expiry) and posts the summary with advisory notes per request
+    (principal exists or will be created, person already has a rule, requested groups missing; "could not check" when a lookup fails)
 reviewer replies "approve <id>" / "reject <id>" in the thread
   → service/access_control/review.py (bypasses the agent loop) resolves the principal via Databricks,
-    opens a PR on 100xteam-ai/vireox-data-platform via service/access_control/data_platform_repo.py, updates status
+    opens a PR on the data-platform repo via service/access_control/data_platform_repo.py (repo, base branch and file paths come from the
+    `data-platform-repo` skill's config block, read on every use), updates status
+reviewer replies "cancel <id>" (preview) then "confirm cancel <id>" in the thread (only while the PR is not merged)
+  → service/access_control/cancel.py removes the rule from the ticket's PR (closes it when it was the last one),
+    deactivates the service principal only if that approval created or reactivated it and no other approved request needs it, marks the request cancelled
 ```
 
 **Service principal secret generation** (synchronous, no separate approval step):
@@ -145,7 +150,7 @@ See `.env.example`. Required:
 - `DATABRICKS_HOST` — workspace URL
 - `DATABRICKS_WAREHOUSE_ID`
 - `DATABRICKS_ACCESS_TOKEN`
-- `GIT_REPO_PAT_DATA_PLATFORM` — GitHub PAT for opening access-control PRs on `100xteam-ai/vireox-data-platform` (or `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` [+ `GITHUB_APP_INSTALLATION_ID`] for GitHub App auth, which takes precedence)
+- `GIT_REPO_PAT_DATA_PLATFORM` — GitHub PAT for opening access-control PRs on the data-platform repo (named in the `data-platform-repo` skill, owner `100xteam-ai`) (or `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` [+ `GITHUB_APP_INSTALLATION_ID`] for GitHub App auth, which takes precedence)
 - `SECRET_ENCRYPTION_KEY` — Fernet key encrypting cached service-principal secrets at rest
 - `SECRET_LINK_BASE_URL` — public base URL of the receiver, used to build one-time secret-view links
 - `NGROK_AUTHTOKEN` — local dev only
@@ -170,7 +175,7 @@ Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXT
 - `id uuid`, `bot_id`, `request_type`, `channel_ids text[]`, `reviewers text[]` (Slack user IDs allowed to approve/reject, or — for `service_principal_secret` — allowed to call the tool at all)
 
 **Supabase `access_requests` table** — submitted requests + review state:
-- `id uuid`, `bot_id`, `request_type`, `channel`, `thread_ts`, `requester_id`, `reviewers text[]`, `status` (`pending`/`approved`/`rejected`), `ticket_id`, `user_email`, `principal_type`, `display_name`, `principal`, `filter_column`, `allowed_value`, `scope_column`, `scope_value`, `groups text[]`, `tags text[]`, `service_principal_id`, `pr_url`, `expires_at` (24h from creation)
+- `id uuid`, `bot_id`, `request_type`, `channel`, `thread_ts`, `requester_id`, `reviewers text[]`, `status` (`pending`/`approved`/`rejected`/`cancelled`), `ticket_id` (a Linear id, normalised to `KEY-123`), `service_principal_provisioned` (V23: the approval created or reactivated the principal; false for older rows, which a cancel never touches), `cancelled_by`, `cancelled_at`, `user_email`, `principal_type`, `display_name`, `principal`, `filter_column`, `allowed_value`, `scope_column`, `scope_value`, `groups text[]`, `tags text[]`, `service_principal_id`, `pr_url`, `expires_at` (24h from creation)
 
 **Supabase `service_principal_secrets` table** — cached Databricks service-principal OAuth secrets, shared across all bots in the workspace (one row per `email`, replaced on rotation — including when the service principal itself is deleted and recreated with a new `client_id`):
 - `id uuid`, `service_account` (svc-prefixed display name), `client_id`, `email` (bare address, unique, the lookup key), `dbx_secret_id`, `secret_hash`, `secret_encrypted bytea` (Fernet-encrypted), `status`, `dbx_create_time`, `dbx_update_time`, `dbx_expire_time`, `requested_by`
@@ -239,7 +244,7 @@ src/
     agent/agent.py           # Agent loop (OpenAI Responses API) + summarize_answer; returns an AgentReply (text + the character it spoke as)
     databricks_tools.py      # execute_query / get_job_run_details
     skills/                  # loader.py (Supabase) / router.py / sync.py (`make skills-sync`)
-    access_control/          # request_form.py (eligibility, form options snapshot, the button), submission.py (persist a submitted form + post it for review), review.py (deterministic approve/reject, no LLM), principals.py + service_principals.py (Databricks lookups, find-or-create), data_platform_repo.py (branch/commit/PR workflow on top of infra/clients/github.py)
+    access_control/          # request_form.py (eligibility, form options snapshot, the button), submission.py (persist a submitted form + post it for review with advisory notes), review.py (deterministic approve/reject/cancel routing, no LLM), cancel.py (preview and confirm a cancel), verified.py, principals.py + service_principals.py (Databricks lookups, find-or-create), data_platform_repo.py (branch/commit/PR workflow on top of infra/clients/github.py; `repo_settings()` reads the repo, base branch and paths from the `data-platform-repo` skill)
     service_principal_secrets.py  # Eligibility, cached (encrypted) secret or a new one, one-time Redis link
     pr_reminders.py          # Collect links, check GitHub, post reminders, schedule a reminder, run one reminder tick
     dataset_sync.py          # DatasetSyncService: sync with empty/shrink guards, scheduled run, scheduling, listing
@@ -250,7 +255,7 @@ src/
   domain/                    # Pure: models, errors, ports (Protocols), rules, each feature's configs class. No I/O, no SDK
     agent/                   # tools.py (the tool schemas offered, `ToolPolicy`, `UnattendedRun`), ports.py (`ToolRunner`)
     skills/                  # models.py (AgentSkill), source.py (skill file parsing; the files are in resources/skills/)
-    access_control/          # configs.py (AccessControlConfigs: form limits, repo paths, PR template, patterns, wording), access_request_options.py (FormOptions from the synced datasets; Redis key of the snapshot), access_request_button.py (the button's `value` and blocks), access_request_submission.py (VerifiedAccessRequest), access_control_rules.py (renders rules_v2.yaml / service_principals.yaml entries), access_request_pr.py (fills the data-platform PR template), emails.py, errors.py
+    access_control/          # configs.py (AccessControlConfigs: form limits, repo paths, PR template, patterns, wording), access_request_options.py (FormOptions from the synced datasets; Redis key of the snapshot), access_request_button.py (the button's `value` and blocks), access_request_submission.py (VerifiedAccessRequest), access_control_rules.py (renders rules_v2.yaml / service_principals.yaml entries, reads and removes one), repo_settings.py (`DataPlatformRepo`: parses the skill's `config` block), access_request_pr.py (fills the data-platform PR template), cancel_plan.py (what a cancel does, pure), emails.py, ticket_ids.py, errors.py
     pr_reminders/            # configs.py (PrRemindersConfigs: patterns, GraphQL fields, pacing, wording), pr_links.py, queries.py (GitHub GraphQL query + parser), status.py (reviewDecision -> bucket), message.py (picks and fills in the reminder templates; the only live mentions are the validated user IDs it is given), limits.py (cron interval, expiry, timezone, mention parsing, ReminderRequestError), models.py (ScheduleRequest)
     bots/                    # BotConfig (with its `BotSettings`), BotSettingsChange / ThinkingChange, BotRepository port, errors, configs.py (BotsConfigs), thinking.py (emoji shortcode rule)
     schedules/               # Schedule / AddedReminder / AddedDatasetSync models, ScheduleRepository port, rules
@@ -261,7 +266,7 @@ src/
   infra/                     # Everything that leaves the process, by technology
     db/                      # Supabase (Postgres, psycopg): migrations/ (Flyway SQL, applied via `make db-migrate`), connection.py, bots.py (registry; token + signing secret from Vault), schedules.py (CRUD, atomic reminder / dataset-sync inserts), datasets.py (registry + snapshots; get_rows is what other features read), characters.py, known_skills.py, agent_skills.py, access_requests.py, access_request_categories.py, service_principal_secrets.py
     clients/                 # Generic clients: slack.py (Web API: messages, history / replies / channel info / members / files reads, size-capped file download, modal views, mrkdwn chunking), github.py (REST primitives for 100xteam-ai/vireox-data-platform + a GraphQL call), openai_client.py (shared client + Chat Completions / Responses wrappers), databricks/ (client, sql: SELECT-only Statement API with run_query capped and Slack-formatted and fetch_rows for dataset sync, jobs, scim, service_principal_secrets)
-                             # ... and the adapters built on them: slack_thinking.py, slack_notifier.py, slack_history.py (Slack errors -> ChannelAccessError), slack_files.py, message_text.py (blocks / attachments / rich text -> text), openai_extraction.py, databricks_fetcher.py
+                             # ... and the adapters built on them: access_control_lookups.py (read-only lookups behind the advisory notes), slack_thinking.py, slack_notifier.py, slack_history.py (Slack errors -> ChannelAccessError), slack_files.py, message_text.py (blocks / attachments / rich text -> text), openai_extraction.py, databricks_fetcher.py
     cache/                   # redis_client.py (shared Redis client), chat_history.py (per-thread conversation history), redis_thread_characters.py
     files/                   # file_kinds.py, file_parser.py + file_text.py + html_text.py (CSV / text / HTML / PDF / Excel; PDF, Excel and HTML are parsed in a limited child process), character_file_format.py + character_files_source.py (the seed files)
 

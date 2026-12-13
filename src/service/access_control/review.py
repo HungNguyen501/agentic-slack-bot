@@ -1,4 +1,4 @@
-"""Deterministic reviewer approve/reject handling for data access requests.
+"""Deterministic reviewer approve/reject/cancel handling for data access requests.
 
 This bypasses the LLM tool-calling loop entirely (see reply_to_mention in worker/tasks.py) — the
 user chose exact-keyword detection over LLM-inferred intent, so this is plain, testable
@@ -8,44 +8,78 @@ import logging
 from datetime import UTC, datetime
 
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
-from domain.access_control.access_request_pr import PrEntry, build_pr
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
-from infra.db.access_requests import AccessRequest, get_access_request, list_approved_access_requests, update_access_request_status
-from service.access_control import data_platform_repo, principals, service_principals
+from infra.db.access_requests import AccessRequest, get_access_request, list_approved_access_requests, mark_provisioned, update_access_request_status
+from service.access_control import cancel, data_platform_repo, principals, service_principals
+from service.access_control.verified import to_verified
 
 log = logging.getLogger("service.access_control.review")
 
 
 def parse_review_command(question: str) -> tuple[str, list[str]] | None:
-    """Detect an "approve ..."/"reject ..." message and pull out the request ids it references.
+    """Detect an "approve ..."/"reject ..."/"cancel ..."/"confirm cancel ..." message and pull out the request ids it references.
 
     Args:
         question: The message text with the @mention already stripped.
 
     Returns:
-        (decision, distinct_request_ids) when the message starts with approve/reject, else None.
-        Ids are de-duplicated case-insensitively so a repeated id (copy-paste accident) counts
-        once, but two genuinely different ids are both returned — acting on just the first one
+        (decision, distinct_request_ids) when the message starts with one of the keywords, else None. The decision is "approve",
+        "reject", "cancel" or "confirm cancel". Ids are de-duplicated case-insensitively so a repeated id (copy-paste accident)
+        counts once, but two genuinely different ids are both returned — acting on just the first one
         silently would be surprising if someone meant to reference two different requests.
+        "cancel" is an everyday word, so it counts only with an id in the message (and the caller asks `claims` whether the id is
+        a request of this thread); "confirm cancel" is explicit and counts without one, so it can be asked for the id.
     """
-    # Reviewers often copy-paste the exact reply we suggest, backticks and all (e.g.
-    # "`approve <id>`") — strip surrounding backticks/punctuation before parsing.
-    parts = question.split(maxsplit=1)
-    first_word = parts[0].strip("`:,.").lower() if parts else ""
-    if first_word not in ("approve", "reject"):
+    keyword = _keyword(question)
+    if keyword is None:
         return None
+    decision, rest = keyword
 
-    rest = parts[1] if len(parts) > 1 else ""
+    distinct_ids = _distinct_ids(rest)
+    if decision == AccessControlConfigs.CANCEL_WORD and not distinct_ids:
+        return None
+    return decision, distinct_ids
+
+
+def _word(text: str) -> tuple[str, str]:
+    """The first word of the text with backticks and punctuation stripped, lower-cased, and the rest of the text."""
+    # Reviewers often copy-paste the exact reply we suggest, backticks and all (e.g. "`approve <id>`").
+    parts = text.split(maxsplit=1)
+    return (parts[0].strip("`:,.").lower() if parts else ""), (parts[1] if len(parts) > 1 else "")
+
+
+def _keyword(question: str) -> tuple[str, str] | None:
+    """The decision the message starts with ("approve", "reject", "cancel" or "confirm cancel") and the text after it, or None."""
+    first, rest = _word(question)
+    if first == AccessControlConfigs.CONFIRM_WORD:
+        second, after = _word(rest)
+        return (f"{AccessControlConfigs.CONFIRM_WORD} {AccessControlConfigs.CANCEL_WORD}", after) if second == AccessControlConfigs.CANCEL_WORD else None
+    if first in ("approve", "reject", AccessControlConfigs.CANCEL_WORD):
+        return first, rest
+    return None
+
+
+def _distinct_ids(text: str) -> list[str]:
+    """The request ids in the text, each once (compared ignoring letter case), in the order they appear."""
     seen = set()
     distinct_ids = []
-    for m in AccessControlConfigs.REQUEST_ID_RE.findall(rest):
+    for m in AccessControlConfigs.REQUEST_ID_RE.findall(text):
         if m.lower() not in seen:
             seen.add(m.lower())
             distinct_ids.append(m)
-    return first_word, distinct_ids
+    return distinct_ids
+
+
+def claims(bot: BotConfig, thread_ts: str, decision: str, request_ids: list[str]) -> bool:
+    """Whether the review path handles this message (or the agent does). Everything but a bare `cancel` is claimed; a `cancel <id>`
+    is claimed only when some id is an access request of this thread, so "cancel <schedule id>" still reaches the agent."""
+    if decision != AccessControlConfigs.CANCEL_WORD:
+        return True
+    return any(cancel.is_request_of_thread(bot, thread_ts, request_id) for request_id in request_ids)
 
 
 def handle_review_decision(
@@ -63,7 +97,7 @@ def handle_review_decision(
         channel: Slack channel the reply was posted in.
         thread_ts: Thread timestamp — a request_id must belong to this thread to be actioned.
         user_id: Slack user ID of the person replying.
-        decision: Either "approve" or "reject" (already lowercased/stripped by the caller).
+        decision: "approve", "reject", "cancel" or "confirm cancel" (already lowercased/stripped by the caller).
         request_id: The access_requests.id the reviewer referenced, or None if they replied
             with the bare keyword and no id.
 
@@ -74,7 +108,14 @@ def handle_review_decision(
         ambiguous case to fall through to the normal agent flow for.
     """
     if not request_id:
+        if decision in (AccessControlConfigs.CANCEL_WORD, f"{AccessControlConfigs.CONFIRM_WORD} {AccessControlConfigs.CANCEL_WORD}"):
+            return AccessControlConfigs.CANCEL_NEEDS_ID.format(command=f"{AccessControlConfigs.CONFIRM_WORD} {AccessControlConfigs.CANCEL_WORD}")
         return "Please include the request id, e.g. `approve <request_id>` or `reject <request_id>`."
+
+    if decision == AccessControlConfigs.CANCEL_WORD:
+        return cancel.preview_cancel(bot, thread_ts, user_id, request_id)
+    if decision == f"{AccessControlConfigs.CONFIRM_WORD} {AccessControlConfigs.CANCEL_WORD}":
+        return cancel.confirm_cancel(bot, thread_ts, user_id, request_id)
 
     row = get_access_request(bot.bot_id, request_id, thread_ts)
     if not row:
@@ -113,42 +154,26 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
             f"so I can't approve `{row.id}`. Please reach out to your data team directly."
         )
 
-    service_principal_id = None
+    # Before anything is created: a missing or broken skill must refuse the approval, not leave a service principal behind.
+    repo = data_platform_repo.repo_settings_or_refusal()
+    if isinstance(repo, str):
+        return repo
 
-    if row.principal_type == "Service principals":
-        sp = service_principals.find_or_create_service_principal(row.user_email, row.groups)
-        display_name, principal, service_principal_id = sp["displayName"], sp["applicationId"], sp["id"]
-    else:
-        # Submission only warned if the user wasn't found (so the request could still reach
-        # review) — re-verify for real here, since approval is what actually writes the
-        # principal into the data-platform repo. Never write a "does not exist" placeholder.
-        record = principals.find_user_by_email(row.user_email)
-        if not record:
-            return (
-                f"Cannot approve `{row.id}` — user `{row.user_email}` still doesn't exist in Databricks. "
-                "Verify the email and try approving again once it does."
-            )
-        display_name, principal = record.get("userName", row.user_email), row.user_email
+    resolved = _resolve_principal(row)
+    if isinstance(resolved, str):
+        return resolved
+    display_name, principal, service_principal_id = resolved
 
-    verified = _to_verified(row, display_name, principal)
-
+    verified = to_verified(row, display_name, principal)
     rules_entry = format_rules_entry(verified)
     sp_snapshot = (
         format_service_principals_snapshot(service_principals.list_service_principals())
         if row.principal_type == "Service principals"
         else None
     )
+    pr_title, pr_body = _pull_request_text(repo, row, verified)
 
-    # One ticket = one branch/PR, so the PR text covers every request already approved on it plus
-    # this one (not yet marked approved, hence added explicitly). "Existing" means already in the
-    # base branch's rules, so earlier entries on this PR stay classified the same on each refresh.
-    existing_emails = data_platform_repo.base_rule_emails()
-    earlier = [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
-    entries = [PrEntry(_to_verified(r, r.display_name, r.principal), r.requester_id, r.user_email not in existing_emails) for r in earlier]
-    entries.append(PrEntry(verified, row.requester_id, row.user_email not in existing_emails))
-    pr_title, pr_body = build_pr(row.ticket_id, entries)
-
-    pr_url = data_platform_repo.open_data_access_pr(row.ticket_id, row.user_email, rules_entry, sp_snapshot, pr_title, pr_body)
+    pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, row.user_email, rules_entry, sp_snapshot, pr_title, pr_body)
 
     update_access_request_status(
         row.id,
@@ -162,22 +187,40 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
     return (
         f"Request `{row.id}` approved by <@{approver_id}>. PR opened: {pr_url}\n"
         "Merging this PR on GitHub applies the change — merging to the base branch triggers "
-        "vireox-data-platform's CI/CD, which deploys it to production (GA) automatically. No separate "
+        f"{repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
         "deploy step is needed; just approve and merge the PR itself once it looks right."
     )
 
 
-def _to_verified(row: AccessRequest, display_name: str, principal: str) -> VerifiedAccessRequest:
-    return VerifiedAccessRequest(
-        ticket_id=row.ticket_id,
-        display_name=display_name,
-        user_email=row.user_email,
-        principal=principal,
-        filter_column=row.filter_column,
-        allowed_value=row.allowed_value,
-        scope_column=row.scope_column,
-        scope_value=row.scope_value,
-        principal_type=row.principal_type,
-        groups=row.groups,
-        tags=row.tags,
-    )
+def _resolve_principal(row: AccessRequest) -> tuple[str, str, str | None] | str:
+    """The (display name, principal, service principal id) the rule is written for, creating the service principal when the request asks for one,
+    or the reply that refuses the approval."""
+    if row.principal_type == "Service principals":
+        resolved = service_principals.find_or_create_service_principal(row.user_email)
+        sp = resolved.sp
+        if resolved.provisioned:
+            # Recorded before the pull request work: a retry after a failure finds the principal already there, and without this
+            # the record would never say that this approval made it, so a later cancel would leave it active.
+            mark_provisioned(row.id)
+        service_principals.add_to_groups(sp, row.groups)
+        return sp["displayName"], sp["applicationId"], sp["id"]
+
+    # Submission only warned if the user wasn't found (so the request could still reach
+    # review) — re-verify for real here, since approval is what actually writes the
+    # principal into the data-platform repo. Never write a "does not exist" placeholder.
+    record = principals.find_user_by_email(row.user_email)
+    if not record:
+        return (
+            f"Cannot approve `{row.id}` — user `{row.user_email}` still doesn't exist in Databricks. "
+            "Verify the email and try approving again once it does."
+        )
+    return record.get("userName", row.user_email), row.user_email, None
+
+
+def _pull_request_text(repo: DataPlatformRepo, row: AccessRequest, verified: VerifiedAccessRequest) -> tuple[str, str]:
+    """The pull request's title and body: one ticket is one branch and pull request, so the text covers every request already approved on it
+    plus this one (not yet marked approved, hence added explicitly). "Existing" means already in the base branch's rules, so earlier entries
+    on this pull request stay classified the same on each refresh."""
+    members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
+    members.append((verified, row.requester_id))
+    return data_platform_repo.pull_request_text(repo, row.ticket_id, members)

@@ -4,8 +4,9 @@ Like principals.py, real HTTP/transport failures propagate (RQ's retry/failure h
 than being swallowed — this is called from the reviewer-approval workflow, not the LLM tool layer.
 """
 import logging
+from typing import NamedTuple
 
-from infra.clients.databricks import add_group_member, create_service_principal, list_scim_resources
+from infra.clients.databricks import add_group_member, create_service_principal, list_scim_resources, set_service_principal_active
 from service.access_control.principals import find_service_principal_by_email
 
 log = logging.getLogger("service.access_control.service_principals")
@@ -41,27 +42,48 @@ def _find_group_ids(group_names: list[str]) -> dict[str, str]:
     return resolved
 
 
-def find_or_create_service_principal(email: str, groups: list[str]) -> dict:
-    """Find the "svc-<email>" service principal, or create it, and ensure it's in the requested groups.
+class ResolvedPrincipal(NamedTuple):
+    """A service principal for a request, and whether the approval made it usable: it created the principal or reactivated an inactive one."""
+
+    sp: dict
+    provisioned: bool
+
+
+def find_or_create_service_principal(email: str) -> ResolvedPrincipal:
+    """Find the "svc-<email>" service principal and make sure it is active, creating it if it doesn't exist.
 
     Args:
         email: The verified user_email the access request was submitted for.
-        groups: Group display names the principal should belong to (from the form).
 
     Returns:
-        The service principal's SCIM resource (id, applicationId, displayName, ...).
+        The service principal's SCIM resource (id, applicationId, displayName, ...), with `provisioned` True when this call created it
+        or reactivated it (a cancelled request's principal is deactivated, and a later approval for the same email brings it back).
     """
     display_name = f"svc-{email}"
     sp = find_service_principal_by_email(email)
     if sp is None:
         sp = create_service_principal(display_name)
         log.info("Created service principal %s (id=%s)", display_name, sp.get("id"))
+        return ResolvedPrincipal(sp, True)
+    if sp.get("active") is False:
+        set_service_principal_active(sp["id"], True)
+        sp = {**sp, "active": True}
+        log.info("Reactivated service principal %s (id=%s)", display_name, sp.get("id"))
+        return ResolvedPrincipal(sp, True)
+    return ResolvedPrincipal(sp, False)
 
+
+def add_to_groups(sp: dict, groups: list[str]) -> None:
+    """Add a service principal to the requested groups it is not in yet (a name the workspace lacks is skipped with a warning)."""
     current_group_ids = {g.get("value") for g in sp.get("groups", [])}
     for name, group_id in _find_group_ids(groups).items():
         if group_id in current_group_ids:
             continue
         add_group_member(group_id, sp["id"])
-        log.info("Added %s to group %s", display_name, name)
+        log.info("Added %s to group %s", sp.get("displayName"), name)
 
-    return sp
+
+def deactivate_service_principal(service_principal_id: str) -> None:
+    """Deactivate a service principal (it stays in the workspace and keeps its groups, so an approval can reactivate it)."""
+    set_service_principal_active(service_principal_id, False)
+    log.info("Deactivated service principal id=%s", service_principal_id)
