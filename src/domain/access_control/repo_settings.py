@@ -35,8 +35,7 @@ def parse_repo_settings(skill_body: str) -> DataPlatformRepo:
     }
     for key, pattern in patterns.items():
         value = values[key]
-        # A branch or path may not climb out of its place in the URL, nor name a directory.
-        if not pattern.match(value) or ".." in value or value.endswith("/"):
+        if not pattern.match(value) or not _plain_components(value, is_ref=key == "base_branch"):
             raise RepoSettingsError(AccessControlConfigs.REPO_SETTINGS_BAD_VALUE.format(key=key, value=value))
 
     return DataPlatformRepo(
@@ -45,6 +44,18 @@ def parse_repo_settings(skill_body: str) -> DataPlatformRepo:
         rules_path=values["rules_path"],
         service_principals_path=values["service_principals_path"],
     )
+
+
+def _plain_components(value: str, is_ref: bool) -> bool:
+    """Whether a branch or path may be put in a GitHub URL as it is: no empty or dot components (so it can't climb out of its place or name
+    a directory), and for a branch also the rules git itself applies to a ref (no component starting with a dot or ending in `.lock`, no
+    trailing dot). A name git would refuse is caught here, before an approval has created anything."""
+    parts = value.split("/")
+    if any(not part or part in (".", "..") or ".." in part for part in parts):
+        return False
+    if is_ref:
+        return not value.endswith(".") and not any(part.startswith(".") or part.endswith(".lock") for part in parts)
+    return True
 
 
 def _read_block(skill_body: str) -> dict[str, str]:

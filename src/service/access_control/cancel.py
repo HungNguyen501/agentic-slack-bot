@@ -69,7 +69,10 @@ def _confirm(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: st
             _remove_rule(repo, row)
         except RuleNotRemovableError:
             return AccessControlConfigs.CANCEL_RULE_NOT_REMOVABLE.format(id=row.id, pr_url=row.pr_url)
-    # Read again before anything irreversible: a merge since the check made the rule live, and the principal must stay.
+    # The order is deliberate. The rule is off the branch first, so a merge from here on deploys without it. The state is read again next, before
+    # anything irreversible: a merge between the check and the rule's removal made the rule live, and the principal must stay. Only then is the
+    # principal deactivated and the pull request closed. A merge in the last moments between that read and the close is not prevented (GitHub has no
+    # compare-and-set for it), but it merges a branch the rule is already gone from, so it deploys nothing this cancel was meant to take back.
     if plan.pr_state == "open" and plan.pr_number is not None and data_platform_repo.pull_request_state(repo, plan.pr_number) == "merged":
         return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
     if plan.deactivate_principal:
@@ -137,7 +140,8 @@ def _rule_still_needed(repo: DataPlatformRepo, row: AccessRequest, others_on_tic
 
 
 def _remove_rule(repo: DataPlatformRepo, row: AccessRequest) -> None:
-    if not data_platform_repo.remove_rule(repo, row.ticket_id, _entry(row), row.user_email):
+    others = [_entry(other) for other in list_approved_access_requests(row.ticket_id) if other.id != row.id]
+    if not data_platform_repo.remove_rule(repo, row.ticket_id, _entry(row), row.user_email, others):
         log.info("Rule of access request %s is not on the ticket's branch: an earlier attempt removed it, or the branch is gone", row.id)
 
 
@@ -149,5 +153,5 @@ def _close_or_refresh(repo: DataPlatformRepo, row: AccessRequest, plan: CancelPl
         return
     snapshot = format_service_principals_snapshot(service_principals.list_service_principals()) if row.principal_type == "Service principals" else None
     members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
-    title, body = data_platform_repo.pull_request_text(repo, row.ticket_id, members)
+    title, body = data_platform_repo.pull_request_text(row.ticket_id, members, data_platform_repo.base_rule_emails(repo))
     data_platform_repo.refresh_pull_request(repo, row.ticket_id, plan.pr_number, snapshot, row.user_email, title, body)

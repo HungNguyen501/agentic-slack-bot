@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from tests.support.access_requests import REPO, access_request
 
@@ -27,6 +28,7 @@ def world_fixture():
         "open_pr": "data_platform_repo.open_data_access_pr",
         "approved_on_ticket": "list_approved_access_requests",
         "mark_provisioned": "mark_provisioned",
+        "set_pr_url": "set_ticket_pr_url",
         "set_status": "update_access_request_status",
         "lock": "decision_lock",
         "get_request": "get_access_request",
@@ -66,6 +68,24 @@ def test_an_approval_opens_the_pull_request_with_the_settings_and_names_the_repo
     world.set_status.assert_called_once()
 
 
+def test_an_unreadable_base_branch_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.base_emails.side_effect = httpx.ConnectTimeout("github is down")
+
+    with pytest.raises(httpx.ConnectTimeout):
+        review._approve(BOT, access_request(status="pending"), "C1", "UREV")
+
+    world.find_or_create.assert_not_called()
+    world.mark_provisioned.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_an_approval_points_every_approved_request_of_the_ticket_at_the_pull_request_it_opened(world):
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    world.set_pr_url.assert_called_once_with("CENG-1689", "https://github.com/100xteam-ai/data-platform/pull/9")
+
+
 def test_an_approval_runs_under_the_lock_of_its_ticket_and_email(world):
     world.get_request.return_value = access_request(status="pending", expires_at=datetime(2099, 1, 1, tzinfo=UTC))
 
@@ -94,3 +114,55 @@ def test_the_principal_is_recorded_as_made_by_this_request_before_it_is_changed(
     before_change = world.find_or_create.call_args.kwargs["before_change"]
     before_change()
     world.mark_provisioned.assert_called_once_with("11111111-1111-4111-8111-111111111111")
+
+
+REQUEST_ID = "11111111-1111-4111-8111-111111111111"
+OPEN = datetime(2099, 1, 1, tzinfo=UTC)
+
+
+def test_a_rejection_runs_under_the_lock_too(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=OPEN)
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "reject", REQUEST_ID)
+
+    world.lock.assert_called_once_with("CENG-1689", "jane@example.com")
+    world.set_status.assert_called_once_with(REQUEST_ID, "rejected")
+    assert reply == f"Request `{REQUEST_ID}` rejected by <@UREV>."
+
+
+def test_a_rejection_is_refused_while_an_approval_of_the_same_ticket_runs(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=OPEN)
+    world.lock.side_effect = DecisionBusyError("access_ticket:CENG-1689")
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "reject", REQUEST_ID)
+
+    assert "is running" in reply
+    world.set_status.assert_not_called()
+
+
+def test_a_request_decided_while_this_one_waited_for_the_lock_is_not_decided_again(world):
+    world.get_request.side_effect = [access_request(status="pending", expires_at=OPEN), access_request(status="approved", expires_at=OPEN)]
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "approve", REQUEST_ID)
+
+    assert "has already been approved" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+
+
+def test_a_rejection_after_an_approval_that_finished_in_between_changes_nothing(world):
+    world.get_request.side_effect = [access_request(status="pending", expires_at=OPEN), access_request(status="approved", expires_at=OPEN)]
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "reject", REQUEST_ID)
+
+    assert "has already been approved" in reply
+    world.set_status.assert_not_called()
+
+
+def test_a_user_who_is_no_reviewer_does_not_take_the_lock(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=OPEN)
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UOTHER", "approve", REQUEST_ID)
+
+    assert reply == "You are not listed as a reviewer for this request."
+    world.lock.assert_not_called()

@@ -1,3 +1,5 @@
+import threading
+import time
 from unittest.mock import patch
 
 import httpx
@@ -41,3 +43,43 @@ def test_workspace_group_names_turns_a_databricks_failure_into_check_unavailable
         pytest.raises(CheckUnavailableError, match="Databricks"),
     ):
         access_control_lookups.workspace_group_names(7.0)
+
+
+def test_base_rules_text_stops_waiting_when_the_whole_call_passes_the_deadline():
+    release = threading.Event()
+
+    def slow_get_file(*args, **kwargs):
+        release.wait(5)
+        return "late", "sha"
+
+    started = time.monotonic()
+    try:
+        with (
+            patch("infra.clients.access_control_lookups.github.get_file", autospec=True, side_effect=slow_get_file),
+            pytest.raises(CheckUnavailableError, match="GitHub: no answer within 0.1 s"),
+        ):
+            access_control_lookups.base_rules_text(REPO, 0.1)
+    finally:
+        release.set()
+
+    assert time.monotonic() - started < 2
+
+
+def test_workspace_group_names_stops_waiting_when_the_whole_call_passes_the_deadline():
+    release = threading.Event()
+
+    def slow_listing(*args, **kwargs):
+        release.wait(5)
+        return []
+
+    started = time.monotonic()
+    try:
+        with (
+            patch("infra.clients.access_control_lookups.list_scim_resources", autospec=True, side_effect=slow_listing),
+            pytest.raises(CheckUnavailableError, match="Databricks: no answer within 0.1 s"),
+        ):
+            access_control_lookups.workspace_group_names(0.1)
+    finally:
+        release.set()
+
+    assert time.monotonic() - started < 2

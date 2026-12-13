@@ -102,6 +102,7 @@ def test_the_only_request_on_a_ticket_removes_its_rule_deactivates_its_principal
     world.remove_rule.assert_called_once()
     assert world.remove_rule.call_args.args[:2] == (REPO, "CENG-1689")
     assert world.remove_rule.call_args.args[3] == "jane@example.com"
+    assert world.remove_rule.call_args.args[4] == []
     world.deactivate.assert_called_once_with("sp-1")
     world.discard_branch.assert_called_once_with(REPO, "CENG-1689", 287, close_pull_request=True)
     world.refresh.assert_not_called()

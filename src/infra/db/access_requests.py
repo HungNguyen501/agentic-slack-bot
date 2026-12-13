@@ -226,15 +226,26 @@ def list_approved_by_email(email: str, exclude_id: str) -> list[AccessRequest]:
         return [_row_to_access_request(row) for row in cur.fetchall()]
 
 
-def other_request_provisioned(email: str, exclude_id: str) -> bool:
-    """Whether the bot created or reactivated the service principal of this email for another request that was approved (any status since).
+def set_ticket_pr_url(ticket_id: str, pr_url: str) -> None:
+    """Point every approved request of a ticket at the ticket's current pull request.
 
-    A request still pending is left out: its flag may have been set by an approval that failed before the principal was touched.
+    A ticket's pull request can be closed by hand and a later approval opens a new one on the same branch; the earlier requests would still
+    name the closed one, and a cancel of them would read the wrong pull request.
+    """
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE access_requests SET pr_url = %s WHERE ticket_id = %s AND status = 'approved' AND pr_url IS DISTINCT FROM %s", (pr_url, ticket_id, pr_url))
+
+
+def other_request_provisioned(email: str, exclude_id: str) -> bool:
+    """Whether the bot created or reactivated the service principal of this email for another request, whatever that request's status is now.
+
+    The flag is written before the Databricks change, so a request whose approval failed afterwards (still pending, or rejected later) can be
+    the only record that the bot made the principal. The price: an approval that set the flag and then failed before the change also counts.
     """
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT EXISTS (SELECT 1 FROM access_requests WHERE lower(user_email) = lower(%s) AND id <> %s "
-            "AND service_principal_provisioned AND status IN ('approved', 'cancelled')) AS provisioned",
+            "AND service_principal_provisioned) AS provisioned",
             (email, exclude_id),
         )
         return bool(cur.fetchone()["provisioned"])

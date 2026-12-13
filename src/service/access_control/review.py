@@ -11,7 +11,6 @@ from domain.access_control.access_control_rules import format_rules_entry, forma
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import DecisionBusyError
-from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
 from infra.db.access_requests import (
@@ -20,6 +19,7 @@ from infra.db.access_requests import (
     get_access_request,
     list_approved_access_requests,
     mark_provisioned,
+    set_ticket_pr_url,
     update_access_request_status,
 )
 from service.access_control import cancel, data_platform_repo, principals, service_principals
@@ -126,6 +126,19 @@ def handle_review_decision(
         return cancel.confirm_cancel(bot, thread_ts, user_id, request_id)
 
     row = get_access_request(bot.bot_id, request_id, thread_ts)
+    refusal = _refusal(row, request_id, user_id)
+    if refusal is not None:
+        return refusal
+
+    try:
+        with decision_lock(row.ticket_id, row.user_email):
+            return _decide(bot, channel, thread_ts, user_id, decision, request_id)
+    except DecisionBusyError:
+        return AccessControlConfigs.DECISION_BUSY.format(ticket=row.ticket_id, email=row.user_email)
+
+
+def _refusal(row: AccessRequest | None, request_id: str, user_id: str | None) -> str | None:
+    """The reply that refuses a decision on this request (it is missing, already decided, expired, or the user is no reviewer), or None."""
     if not row:
         return f"No pending request found with id `{request_id}` in this thread."
 
@@ -142,16 +155,21 @@ def handle_review_decision(
 
     if user_id not in row.reviewers:
         return "You are not listed as a reviewer for this request."
+    return None
+
+
+def _decide(bot: BotConfig, channel: str, thread_ts: str, user_id: str | None, decision: str, request_id: str) -> str:
+    """Approve or reject, with the ticket's and the email's locks held. The request is read again: the first read, made to know which locks
+    to take, may be older than a decision that finished while this one waited for them."""
+    row = get_access_request(bot.bot_id, request_id, thread_ts)
+    refusal = _refusal(row, request_id, user_id)
+    if refusal is not None:
+        return refusal
 
     if decision == "reject":
         update_access_request_status(row.id, "rejected")
         return f"Request `{request_id}` rejected by <@{user_id}>."
-
-    try:
-        with decision_lock(row.ticket_id, row.user_email):
-            return _approve(bot, row, channel, user_id)
-    except DecisionBusyError:
-        return AccessControlConfigs.DECISION_BUSY.format(ticket=row.ticket_id, email=row.user_email)
+    return _approve(bot, row, channel, user_id)
 
 
 def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str) -> str:
@@ -171,6 +189,10 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
     if isinstance(repo, str):
         return repo
 
+    # Also before anything is created: the base branch's rules file is read here, so an unreachable repository or a wrong path in the skill
+    # fails the approval while there is still nothing to clean up (opening the pull request reads it again later only to classify entries).
+    existing_emails = data_platform_repo.base_rule_emails(repo)
+
     resolved = _resolve_principal(row)
     if isinstance(resolved, str):
         return resolved
@@ -183,7 +205,7 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
         if row.principal_type == "Service principals"
         else None
     )
-    pr_title, pr_body = _pull_request_text(repo, row, verified)
+    pr_title, pr_body = _pull_request_text(row, verified, existing_emails)
 
     pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, row.user_email, rules_entry, sp_snapshot, pr_title, pr_body)
 
@@ -195,6 +217,8 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
         principal=principal,
         display_name=display_name,
     )
+    # A pull request closed by hand is replaced by a new one on the same branch: the ticket's earlier requests must name the one that is open.
+    set_ticket_pr_url(row.ticket_id, pr_url)
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
         f"Request `{row.id}` approved by <@{approver_id}>. PR opened: {pr_url}\n"
@@ -226,10 +250,10 @@ def _resolve_principal(row: AccessRequest) -> tuple[str, str, str | None] | str:
     return record.get("userName", row.user_email), row.user_email, None
 
 
-def _pull_request_text(repo: DataPlatformRepo, row: AccessRequest, verified: VerifiedAccessRequest) -> tuple[str, str]:
+def _pull_request_text(row: AccessRequest, verified: VerifiedAccessRequest, existing_emails: set[str]) -> tuple[str, str]:
     """The pull request's title and body: one ticket is one branch and pull request, so the text covers every request already approved on it
     plus this one (not yet marked approved, hence added explicitly). "Existing" means already in the base branch's rules, so earlier entries
     on this pull request stay classified the same on each refresh."""
     members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
     members.append((verified, row.requester_id))
-    return data_platform_repo.pull_request_text(repo, row.ticket_id, members)
+    return data_platform_repo.pull_request_text(row.ticket_id, members, existing_emails)

@@ -2,7 +2,7 @@
 import logging
 import re
 
-from domain.access_control.access_control_rules import remove_rules_entry, rule_emails, rule_present
+from domain.access_control.access_control_rules import has_unexplained_rule, remove_rules_entry, rule_emails
 from domain.access_control.access_request_pr import PrEntry, build_pr
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
@@ -37,16 +37,17 @@ def repo_settings_or_refusal() -> DataPlatformRepo | str:
         return AccessControlConfigs.REPO_SETTINGS_UNAVAILABLE.format(reason=exc)
 
 
-def pull_request_text(repo: DataPlatformRepo, ticket_id: str, members: list[tuple[VerifiedAccessRequest, str | None]]) -> tuple[str, str]:
+def pull_request_text(
+    ticket_id: str, members: list[tuple[VerifiedAccessRequest, str | None]], existing_emails: set[str]
+) -> tuple[str, str]:
     """The title and body of a ticket's pull request, covering every request on it.
 
     Args:
-        repo: The repository settings.
         ticket_id: The governance ticket id.
-        members: Each request on the pull request and the Slack user who asked for it. "Existing" means the person already has a rule on the
-            base branch, so an earlier entry stays classified the same on each refresh.
+        members: Each request on the pull request and the Slack user who asked for it.
+        existing_emails: The people who already have a rule on the base branch (`base_rule_emails`), so an earlier entry stays classified the
+            same on each refresh.
     """
-    existing_emails = base_rule_emails(repo)
     return build_pr(ticket_id, [PrEntry(verified, requester_id, verified.user_email.lower() not in existing_emails) for verified, requester_id in members])
 
 
@@ -144,14 +145,23 @@ def rule_on_base_branch(repo: DataPlatformRepo, rules_entry_text: str) -> bool:
     return rules_entry_text in content
 
 
-def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, user_email: str) -> bool:
+def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, user_email: str, other_entries: list[str]) -> bool:
     """Remove a request's rule from the ticket's branch.
 
+    Args:
+        repo: The repository settings.
+        ticket_id: The governance ticket id.
+        rules_entry_text: The exact entry that was appended.
+        user_email: The person the rule is for.
+        other_entries: The entries of the other requests that stay on the ticket; a rule of theirs is not "unexplained".
+
     Returns:
-        True if the rule was removed by this call; False if it is not on the branch (removed by an earlier attempt, or the branch is gone).
+        True if the rule was removed by this call; False if there was nothing to remove (an earlier attempt removed it, the branch is gone,
+        or what the file holds for this person is the base branch's or another request's).
 
     Raises:
-        RuleNotRemovableError: The rule is still in the file but its text no longer matches what was appended, so it can't be removed safely.
+        RuleNotRemovableError: The entry's text is not in the file but the file holds a rule for this person that neither the base branch
+            nor another request on the ticket accounts for (the branch was edited by hand), so it can't be removed safely.
     """
     branch = _branch_name(ticket_id)
     found = github.try_get_file(repo, repo.rules_path, branch)
@@ -160,8 +170,9 @@ def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, u
     content, _ = found
     updated = remove_rules_entry(content, rules_entry_text)
     if updated == content:
-        if rule_present(content, rules_entry_text):
-            raise RuleNotRemovableError(f"The rule for {user_email} is on {branch} in a different form than the one appended")
+        base_content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
+        if has_unexplained_rule(content, user_email, [base_content, *other_entries]):
+            raise RuleNotRemovableError(f"{branch} holds a rule for {user_email} that was not appended by an approval of this ticket")
         return False
     github.update_file(repo, repo.rules_path, branch, updated, f"govern: {ticket_id} Remove row filter access rule for {user_email} (cancelled)")
     return True

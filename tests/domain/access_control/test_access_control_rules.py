@@ -1,6 +1,6 @@
 import pytest
 
-from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, rule_emails, rule_present
+from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, has_unexplained_rule, rule_emails
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 
 RULES = """\
@@ -52,26 +52,59 @@ def test_rule_emails_ignores_the_quotes_around_a_yaml_value(written):
 ENTRY = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n"
 
 
-def test_rule_present_sees_the_rule_in_the_text_it_was_appended_in():
-    assert rule_present("rules:\n" + ENTRY, ENTRY) is True
+def test_remove_rules_entry_leaves_an_entry_that_has_a_key_added_after_it():
+    content = "rules:\n" + ENTRY + "    allowed_value: WIDER\n"
+
+    assert remove_rules_entry(content, ENTRY) == content
+
+
+def test_remove_rules_entry_leaves_text_that_matches_only_from_the_middle_of_a_line():
+    content = "rules:" + ENTRY
+
+    assert remove_rules_entry(content, ENTRY) == content
+
+
+def test_a_rule_in_the_explained_text_is_explained():
+    assert has_unexplained_rule("rules:\n" + ENTRY, "jane@example.com", ["rules:\n" + ENTRY]) is False
+
+
+@pytest.mark.parametrize(
+    "explained",
+    [
+        'rules:\n  - display_name: "svc-jane"\n    user_email: "Jane@Example.com"\n    principal: app-1\n',
+        "rules:\n  - principal: app-1\n    user_email: jane@example.com\n    display_name: svc-jane\n",
+    ],
+    ids=["quoted", "reordered"],
+)
+def test_a_rule_is_explained_by_another_formatting_of_itself(explained):
+    assert has_unexplained_rule("rules:\n" + ENTRY, "jane@example.com", [explained]) is False
 
 
 @pytest.mark.parametrize(
     "content",
     [
-        'rules:\n  - display_name: "svc-jane"\n    user_email: "jane@example.com"\n    principal: app-1\n',
-        "rules:\n  - principal: app-1\n    user_email: jane@example.com\n    display_name: svc-jane\n",
-        "rules:\n  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    extra: kept\n",
+        "rules:\n  - display_name: svc-jane-renamed\n    user_email: jane@example.com\n    principal: app-1\n",
+        "rules:\n  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    allowed_value: WIDER\n",
     ],
-    ids=["quoted", "reordered", "with-another-key"],
+    ids=["display-name-edited", "access-value-edited"],
 )
-def test_rule_present_sees_the_rule_in_another_formatting(content):
-    assert rule_present(content, ENTRY) is True
+def test_an_edited_rule_is_not_explained_by_the_original(content):
+    assert has_unexplained_rule(content, "jane@example.com", ["rules:\n" + ENTRY]) is True
 
 
-def test_rule_present_does_not_confuse_another_persons_rule_with_it():
-    assert rule_present("rules:\n  - display_name: svc-bob\n    user_email: bob@example.com\n    principal: app-2\n", ENTRY) is False
+def test_a_rule_for_another_person_is_not_looked_at():
+    other = "rules:\n  - display_name: svc-bob\n    user_email: bob@example.com\n    principal: app-2\n"
+
+    assert has_unexplained_rule(other, "jane@example.com", []) is False
 
 
-def test_rule_present_cannot_verify_absence_in_a_file_that_is_not_yaml():
-    assert rule_present("rules: [unclosed\n", ENTRY) is True
+def test_a_rule_with_nothing_to_explain_it_is_unexplained():
+    assert has_unexplained_rule("rules:\n" + ENTRY, "jane@example.com", []) is True
+
+
+def test_a_file_that_is_not_yaml_cannot_be_verified():
+    assert has_unexplained_rule("rules: [unclosed\n", "jane@example.com", ["rules:\n" + ENTRY]) is True
+
+
+def test_an_explained_text_that_is_not_yaml_explains_nothing():
+    assert has_unexplained_rule("rules:\n" + ENTRY, "jane@example.com", ["rules: [unclosed\n"]) is True

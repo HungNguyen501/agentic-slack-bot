@@ -37,7 +37,7 @@ class AccessControlConfigs:
     FORM_EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$")
 
     # A Linear ticket id: a team key (letters and digits, starting with a letter) and a number; spaces around the dash are tolerated.
-    TICKET_ID_PATTERN = re.compile(r"^\s*([A-Za-z][A-Za-z0-9]{1,9})\s*-\s*(\d+)\s*$")
+    TICKET_ID_PATTERN = re.compile(r"^\s*([A-Za-z][A-Za-z0-9]{1,9})\s*-\s*([0-9]{1,9})\s*$")
     TICKET_ID_ERROR = "Enter a Linear ticket id such as CENG-1689."
 
     # The advisory notes under each request of the review summary (see service/access_control/submission.py). A note never blocks a decision.

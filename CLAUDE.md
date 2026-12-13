@@ -54,7 +54,7 @@ reviewer replies "approve <id>" / "reject <id>" in the thread
 reviewer replies "cancel <id>" (preview) then "confirm cancel <id>" in the thread (only while the PR is not merged)
   → service/access_control/cancel.py removes the rule from the ticket's branch unless it is shared or already on the base branch (closes the PR when it was the last one),
     deactivates the service principal only if the bot created or reactivated it for a request for that email and no other approved request needs it,
-    marks the request cancelled (approve and confirm cancel run under a per-ticket and per-email advisory lock)
+    marks the request cancelled (approve, reject and confirm cancel run under a per-ticket and per-email advisory lock)
 ```
 
 **Service principal secret generation** (synchronous, no separate approval step):

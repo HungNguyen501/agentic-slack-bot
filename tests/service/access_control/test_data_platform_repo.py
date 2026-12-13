@@ -101,10 +101,8 @@ def test_pull_request_text_marks_each_request_existing_or_new_by_the_rules_on_th
     bob = access_request(user_email="bob@example.com", ticket_id="CENG-1")
     members = [(to_verified(jane, jane.display_name, jane.principal), "U1"), (to_verified(bob, bob.display_name, bob.principal), "U2")]
 
-    with patch("service.access_control.data_platform_repo.base_rule_emails", autospec=True, return_value={"jane@example.com"}) as base_emails:
-        title, body = data_platform_repo.pull_request_text(REPO, "CENG-1", members)
+    title, body = data_platform_repo.pull_request_text("CENG-1", members, {"jane@example.com"})
 
-    base_emails.assert_called_once_with(REPO)
     assert "CENG-1" in title
     assert "- **Existing** `jane@example.com`" in body
     assert "- **New** `bob@example.com`" in body
@@ -117,7 +115,7 @@ def test_remove_rule_commits_the_file_without_the_entry():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = ("rules:\n" + ENTRY, "sha")
 
-        removed = data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com")
+        removed = data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", [])
 
     assert removed is True
     assert gh.update_file.call_args.args[:4] == (REPO, "configs/rules.yaml", "govern/CENG-1", "rules:\n")
@@ -126,8 +124,9 @@ def test_remove_rule_commits_the_file_without_the_entry():
 def test_remove_rule_is_false_when_an_earlier_attempt_already_removed_it():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = ("rules:\n  - user_email: bob@example.com\n", "sha")
+        gh.get_file.return_value = ("rules:\n", "sha")
 
-        assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com") is False
+        assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", []) is False
 
     gh.update_file.assert_not_called()
 
@@ -136,18 +135,50 @@ def test_remove_rule_is_false_when_the_branch_is_gone():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = None
 
-        assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com") is False
+        assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", []) is False
 
     gh.update_file.assert_not_called()
 
 
-def test_remove_rule_refuses_a_rule_that_is_still_there_in_another_form():
+@pytest.mark.parametrize(
+    "edited",
+    [
+        'rules:\n  - display_name: "svc-jane-renamed"\n    user_email: "jane@example.com"\n    principal: app-1\n',
+        "rules:\n  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    allowed_value: WIDER\n",
+    ],
+    ids=["display-name-edited", "access-value-edited"],
+)
+def test_remove_rule_refuses_a_rule_for_the_person_that_an_edit_changed(edited):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = (edited, "sha")
+        gh.get_file.return_value = ("rules:\n", "sha")
+
+        with pytest.raises(RuleNotRemovableError):
+            data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", [])
+
+    gh.update_file.assert_not_called()
+
+
+def test_remove_rule_leaves_a_rule_the_base_branch_has_in_another_formatting():
     reformatted = 'rules:\n  - display_name: "svc-jane"\n    user_email: "jane@example.com"\n    principal: app-1\n'
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = (reformatted, "sha")
+        gh.get_file.return_value = ("rules:\n" + ENTRY, "sha")
 
-        with pytest.raises(RuleNotRemovableError):
-            data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com")
+        assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", []) is False
+
+    gh.get_file.assert_called_once_with(REPO, REPO.rules_path, REPO.base_branch)
+    gh.update_file.assert_not_called()
+
+
+def test_remove_rule_leaves_a_rule_another_request_on_the_ticket_wrote_in_another_formatting():
+    other_entry = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n"
+    reformatted = 'rules:\n  - principal: app-1\n    user_email: "jane@example.com"\n    display_name: svc-jane\n'
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = (reformatted, "sha")
+        gh.get_file.return_value = ("rules:\n", "sha")
+
+        assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", [other_entry]) is False
 
     gh.update_file.assert_not_called()
 

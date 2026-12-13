@@ -22,29 +22,55 @@ def remove_rules_entry(content: str, entry_text: str) -> str:
         entry_text: The exact entry text that was appended (with its trailing newline).
 
     Returns:
-        The text with that block removed and nothing else changed, or `content` unchanged when the block is not there (a retry).
+        The text with that block removed and nothing else changed, or `content` unchanged when the block is not there (a retry) or is
+        not the whole of an entry: a match that starts mid-line, or is followed by more lines of the same list item (a key added by hand),
+        would leave a fragment behind that breaks the file.
     """
-    return content.replace(entry_text, "", 1)
+    start = 0
+    while (index := content.find(entry_text, start)) != -1:
+        end = index + len(entry_text)
+        if (index == 0 or content[index - 1] == "\n") and not content[end:].startswith("    "):
+            return content[:index] + content[end:]
+        start = index + 1
+    return content
 
 
-def rule_present(content: str, entry_text: str) -> bool:
-    """Whether the file still holds the rule an entry describes, whatever its formatting (quotes, spacing, key order).
+def has_unexplained_rule(content: str, email: str, explained_texts: list[str]) -> bool:
+    """Whether a rules file holds a rule for this email that none of the given texts accounts for.
 
-    Compares what the YAML means, not its text. A file that can't be read as YAML counts as holding it: absence can't be verified.
+    Used when a cancel can't find the entry it appended: the entry may be gone because the pull request's branch was edited by hand (an
+    unexplained rule, which a cancel must not leave behind unnoticed), or because the rule was never appended (the base branch had it) or is
+    shared with another request that stays (explained rules). Rules are compared by what the YAML means, not by its text, so another
+    formatting of an explained rule is still explained, while an edited value is not.
+
+    Args:
+        content: The ticket branch's rules file.
+        email: The person whose rules are checked.
+        explained_texts: Rules texts whose rules for this email may stay: the base branch's file and the other requests' entries.
+
+    Returns:
+        True when a rule for the email is not in any explained text, or when a text can't be read as YAML (absence can't be verified).
     """
     try:
-        wanted = yaml.safe_load(entry_text)[0]
-        return _contains(yaml.safe_load(content), wanted)
-    except (yaml.YAMLError, IndexError, KeyError, TypeError):
+        found = _rules_of(yaml.safe_load(content), email)
+        explained = [_comparable(rule) for text in explained_texts for rule in _rules_of(yaml.safe_load(text), email)]
+    except yaml.YAMLError:
         return True
+    return any(_comparable(rule) not in explained for rule in found)
 
 
-def _contains(node: object, wanted: dict) -> bool:
+def _comparable(rule: dict) -> dict:
+    return {**rule, "user_email": str(rule.get("user_email", "")).strip().lower()}
+
+
+def _rules_of(node: object, email: str) -> list[dict]:
+    """Every mapping with this `user_email` (ignoring case and quotes) anywhere in a parsed rules file."""
     if isinstance(node, dict):
-        return all(key in node and node[key] == value for key, value in wanted.items()) or any(_contains(child, wanted) for child in node.values())
+        own = [node] if str(node.get("user_email", "")).strip().lower() == email.strip().lower() else []
+        return own + [rule for child in node.values() for rule in _rules_of(child, email)]
     if isinstance(node, list):
-        return any(_contains(child, wanted) for child in node)
-    return False
+        return [rule for child in node for rule in _rules_of(child, email)]
+    return []
 
 
 def format_rules_entry(v: VerifiedAccessRequest) -> str:
