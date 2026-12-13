@@ -131,7 +131,7 @@ def _check(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: str)
         pr_url=row.pr_url,
         pr_state=pr_state,
         other_ids_on_ticket=[r.id for r in others_on_ticket],
-        other_ids_same_email=[r.id for r in list_approved_by_email(row.user_email, row.id)],
+        other_ids_same_email=[r.id for r in _principal_dependents(row)],
         provisioned=_provisioned(row),
         principal_id=row.service_principal_id,
         keep_rule=_rule_still_needed(repo, row, others_on_ticket),
@@ -171,6 +171,18 @@ def _pull_request_mates(row: AccessRequest) -> list[AccessRequest]:
     opened another one) are not on it: their rules are on the base branch, which `rule_on_base_branch` accounts for, and they must not keep an
     emptied pull request open or be listed in its text."""
     return [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id and r.pr_url and r.pr_url == row.pr_url]
+
+
+def _principal_dependents(row: AccessRequest) -> list[AccessRequest]:
+    """The other approved requests that need this request's service principal: those for a service principal with the same email whose recorded
+    principal is this one. A request for a user is about another Databricks identity, and one that recorded another principal is about a
+    replacement of this one (the principal was deleted and made again). A request with no recorded id is kept as a dependent: it can't be told
+    from one that needs this principal, and deactivating a principal somebody uses is the harm to avoid."""
+    return [
+        r
+        for r in list_approved_by_email(row.user_email, row.id)
+        if r.principal_type == "Service principals" and r.service_principal_id in (None, row.service_principal_id)
+    ]
 
 
 def _provisioned(row: AccessRequest) -> bool:

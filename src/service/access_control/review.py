@@ -330,24 +330,25 @@ def _resolve_service_principal(row: AccessRequest) -> _Resolved:
 
 
 def _record_ownership(row: AccessRequest, sp: dict, changed: bool) -> str:
-    """Record which principal this approval made, and return the warning about the groups it kept (empty when it made none).
+    """Record which principal this approval made, and return what the reviewer is told about it (empty when there is nothing to say).
 
-    The principal is this approval's when it changed it now, or when an earlier attempt marked the request and either recorded this very
-    principal or never recorded one (the write of its id is what failed: an unknown id is not a different principal, and the same warning is
-    owed on the retry that finishes the approval). Its id is recorded now, not only when the approval ends, so a failure in the group
-    memberships or the pull request can't leave a flag that names no principal. When the earlier attempt recorded another principal, an
-    administrator replaced it: the flag is dropped, since this one was not made by the approval. Leaving a principal the bot made active after a
-    cancel is worse than deactivating one an administrator made in the meantime (a deactivation is undone by reactivating it, and only
-    happens when no other approved request needs it).
+    The principal is this approval's when it changed it now, or when an earlier attempt marked the request and recorded this very principal;
+    the groups it kept are then reported. The flag is written before the Databricks call, so a marked request with no recorded id proves
+    nothing: the call may have failed without changing anything and an administrator made the principal since. The flag is dropped and the
+    reviewer told that a cancel will leave the principal active, since deactivating one that others may use is the worse mistake. When the
+    earlier attempt recorded another principal, an administrator replaced it, and the flag is dropped quietly.
     """
     recorded = row.service_principal_id
-    if changed or (row.service_principal_provisioned and recorded in (None, sp["id"])):
+    if changed or (row.service_principal_provisioned and recorded == sp["id"]):
         if recorded != sp["id"]:
             record_principal_id(row.id, sp["id"])
         return _retained_groups_warning(sp, row)
-    if row.service_principal_provisioned:
-        clear_provisioned(row.id)
-    return ""
+    if not row.service_principal_provisioned:
+        return ""
+    clear_provisioned(row.id)
+    if recorded is not None:
+        return ""
+    return AccessControlConfigs.APPROVE_OWNERSHIP_UNKNOWN.format(name=sp.get("displayName")) + _retained_groups_warning(sp, row)
 
 
 def _retained_groups_warning(sp: dict, row: AccessRequest) -> str:

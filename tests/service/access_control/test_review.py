@@ -337,14 +337,29 @@ def test_a_retry_that_finds_the_principal_it_made_before_keeps_the_flag(world):
     world.clear_flag.assert_not_called()
 
 
-def test_a_retry_whose_earlier_attempt_never_recorded_a_principal_id_keeps_the_flag_and_records_the_id_now(world):
-    # The change was made and the write of its id failed, so the retry finds the same, now active, principal: an unknown id is not a replacement.
+def test_a_retry_whose_earlier_attempt_never_recorded_a_principal_id_does_not_claim_the_principal_and_tells_the_reviewer(world):
+    # The flag is written before the Databricks call: the call may have failed without changing anything and an administrator made the principal
+    # since, so a marked request with no recorded id proves nothing about the principal the retry finds.
     row = access_request(status="pending", service_principal_provisioned=True, service_principal_id=None)
 
-    review._approve(BOT, row, "UREV")
+    reply = review._approve(BOT, row, "UREV")
 
-    world.clear_flag.assert_not_called()
-    world.record_principal.assert_called_once_with(row.id, "sp-1")
+    world.clear_flag.assert_called_once_with(row.id)
+    world.record_principal.assert_not_called()
+    assert "will not count the principal as its own" in reply
+    assert world.set_status.call_args.kwargs["service_principal_id"] == "sp-1"
+
+
+def test_the_unknown_ownership_note_comes_with_the_groups_the_principal_kept(world):
+    world.find_or_create.return_value = {
+        "displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "groups": [{"display": "group-a"}],
+    }  # fmt: skip
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id=None, groups=["gpt-users"])
+
+    reply = review._approve(BOT, row, "UREV")
+
+    assert "will not count the principal as its own" in reply
+    assert "`group-a`" in reply
 
 
 def test_a_first_approval_that_found_an_active_principal_has_no_flag_to_clear(world):

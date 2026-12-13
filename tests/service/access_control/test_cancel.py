@@ -472,6 +472,31 @@ def test_a_pull_request_of_another_repository_than_the_settings_names_is_refused
     assert not any(m.called for m in writes(world))
 
 
+@pytest.mark.parametrize(
+    "unrelated",
+    [
+        access_request(id=OTHER, ticket_id="CENG-1", principal_type="Users", service_principal_id=None, service_principal_provisioned=False),
+        access_request(id=OTHER, ticket_id="CENG-1", service_principal_id="sp-old", service_principal_provisioned=False),
+    ],
+    ids=["request-for-a-user", "request-for-a-replaced-principal"],
+)
+def test_an_approved_request_that_does_not_use_this_principal_does_not_keep_it_active(world, unrelated):
+    world.same_email.return_value = [unrelated]
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.deactivate.assert_called_once_with("sp-1")
+
+
+def test_an_approved_service_principal_request_with_no_recorded_id_is_kept_as_a_dependent(world):
+    world.same_email.return_value = [access_request(id=OTHER, ticket_id="CENG-1", service_principal_id=None)]
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.deactivate.assert_not_called()
+    assert OTHER in reply
+
+
 def test_a_principal_another_request_for_the_same_email_created_is_deactivated_when_the_last_approved_request_is_cancelled(world):
     world.get_request.return_value = access_request(service_principal_provisioned=False)
     world.other_provisioned.return_value = True

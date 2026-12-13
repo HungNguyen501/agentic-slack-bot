@@ -90,6 +90,11 @@ class AccessControlConfigs:
         "\n:warning: `{name}` was inactive and is active again; it is still a member of {kept} from earlier requests (cancelling a request leaves "
         "a principal's groups). Remove it from those in Databricks if they should not apply to this request."
     )
+    APPROVE_OWNERSHIP_UNKNOWN = (
+        "\n:warning: An earlier attempt to approve this request may have created or reactivated `{name}`, but the bot can't tell whether it was "
+        "that attempt or someone else, so it will not count the principal as its own: cancelling this request later will leave it active. "
+        "Deactivate it in Databricks by hand then, if it is not needed."
+    )
     CANCEL_SETTINGS_UNKNOWN = (
         "Request `{id}` was not cancelled: the repository settings its approval of {pr_url} used were not recorded, so its rule can't be looked for "
         "with certainty. Nothing was changed. Take the rule off the pull request by hand."
