@@ -92,6 +92,13 @@ def test_parse_refuses_a_value_that_could_leave_its_place_in_the_github_url(key,
         parse_repo_settings(body(block))
 
 
+def test_parse_refuses_one_file_named_for_both_paths():
+    block = BLOCK.replace("core/principals.yaml", "core/rules.yaml")
+
+    with pytest.raises(RepoSettingsError, match="same file: core/rules.yaml"):
+        parse_repo_settings(body(block))
+
+
 def test_the_shipped_skill_file_parses_to_the_repository_the_bot_used_before():
     skill = parse_skill_file("18_data_platform_repo.md")
 

@@ -1,8 +1,6 @@
 """Renders the two data-platform config files a service-principal request approval touches:
 rules_v2.yaml (an appended row) and service_principals.yaml (a fully regenerated snapshot).
 """
-import re
-
 import yaml
 
 from domain.access_control.access_request_submission import VerifiedAccessRequest
@@ -20,28 +18,26 @@ def _load(text: str) -> object:
     or fans out would make every walk of the parsed document follow it for ever.
 
     Raises:
-        yaml.YAMLError: The text is not YAML, uses an alias, or is nested deeper than `RULES_MAX_NESTING` (libyaml's parser can crash the whole
-            process on a document nested tens of thousands of levels deep, so the depth is bounded before it sees the text).
+        yaml.YAMLError: The text is not YAML, uses an alias, or nests collections deeper than `RULES_MAX_NESTING`. Libyaml's loader can crash
+            the whole process on a document nested tens of thousands of levels deep, so the depth is counted on the parser's events, which
+            take no stack however deep the text goes, and the text is refused before the loader sees it. (Counting brackets or indentation
+            would miss `- - - value`, nested block sequences on one line.)
     """
-    if _nesting(text) > AccessControlConfigs.RULES_MAX_NESTING:
-        raise yaml.YAMLError("the rules file is nested too deeply")
-    if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(text, Loader=_LOADER)):
-        raise yaml.YAMLError("aliases are not supported in a rules file")
+    depth = 0
+    for event in yaml.parse(text, Loader=_LOADER):
+        if isinstance(event, yaml.AliasEvent):
+            raise yaml.YAMLError("aliases are not supported in a rules file")
+        if isinstance(event, yaml.SequenceStartEvent | yaml.MappingStartEvent):
+            depth += 1
+            if depth > AccessControlConfigs.RULES_MAX_NESTING:
+                raise yaml.YAMLError("the rules file is nested too deeply")
+        elif isinstance(event, yaml.SequenceEndEvent | yaml.MappingEndEvent):
+            depth -= 1
     try:
         return yaml.load(text, Loader=_LOADER)
     except (ValueError, OverflowError) as exc:
         # The constructors of typed scalars (a date such as 2026-13-01, a huge float) raise these rather than a YAMLError.
         raise yaml.YAMLError(f"a value of the rules file can't be read: {exc}") from exc
-
-
-def _nesting(text: str) -> int:
-    """An upper bound on how deep a YAML text nests: the deepest run of open brackets or braces, or the deepest indentation in steps of two."""
-    depth = deepest = 0
-    for bracket in re.findall(r"[\[\]{}]", text):
-        depth = depth + 1 if bracket in "[{" else max(depth - 1, 0)
-        deepest = max(deepest, depth)
-    indent = max((len(line) - len(line.lstrip(" ")) for line in text.splitlines()), default=0)
-    return max(deepest, indent // 2)
 
 
 def rule_emails(content: str) -> set[str]:

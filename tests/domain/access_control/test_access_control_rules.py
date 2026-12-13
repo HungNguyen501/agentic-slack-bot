@@ -80,11 +80,28 @@ def test_the_rule_checks_cannot_verify_absence_in_a_file_that_uses_aliases(conte
     assert has_rule_for_principal(content, ENTRY, "jane@example.com") is True
 
 
-@pytest.mark.parametrize("deep", ["[" * 100000 + "]" * 100000, "\n".join(" " * (2 * i) + f"k{i}:" for i in range(500)) + "\n"], ids=["flow", "block"])
+@pytest.mark.parametrize(
+    "deep",
+    ["[" * 100000 + "]" * 100000, "\n".join(" " * (2 * i) + f"k{i}:" for i in range(500)) + "\n", "- " * 100000 + "value"],
+    ids=["flow", "block", "block-sequences-on-one-line"],
+)
 def test_a_deeply_nested_file_is_unreadable_not_a_crash(deep):
     with pytest.raises(CheckUnavailableError):
         rule_emails(deep)
     assert has_rule_for_principal(deep, ENTRY, "jane@example.com") is True
+
+
+def test_brackets_inside_quoted_scalars_do_not_hide_how_deeply_a_file_nests():
+    deep = '["}",' * 100000 + "0" + "]" * 100000
+
+    with pytest.raises(CheckUnavailableError):
+        rule_emails(deep)
+
+
+def test_brackets_inside_scalars_do_not_make_a_flat_file_look_nested():
+    flat = "rules:\n" + "".join(f"  - user_email: u{i}@example.com\n    value: '['\n" for i in range(300))
+
+    assert len(rule_emails(flat)) == 300
 
 
 MALFORMED_SCALAR = "rules:\n  - user_email: jane@example.com\n    principal: app-1\n    expires: 2026-13-01\n"

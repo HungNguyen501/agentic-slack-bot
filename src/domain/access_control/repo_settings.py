@@ -19,8 +19,8 @@ def parse_repo_settings(skill_body: str) -> DataPlatformRepo:
     """Read the settings from the first ```config block of the skill's text, one `key: value` per line (blank lines and `#` lines are skipped).
 
     Raises:
-        RepoSettingsError: The block is missing, has a line or key it does not know, lacks a key, or holds a value that is not a plain
-            repository name, branch or repository-relative path.
+        RepoSettingsError: The block is missing, has a line or key it does not know, lacks a key, holds a value that is not a plain
+            repository name, branch or repository-relative path, or names one file for both paths.
     """
     values = _read_block(skill_body)
     for key in AccessControlConfigs.REPO_SETTINGS_KEYS:
@@ -37,6 +37,10 @@ def parse_repo_settings(skill_body: str) -> DataPlatformRepo:
         value = values[key]
         if not pattern.match(value) or not _plain_components(value, is_ref=key == "base_branch"):
             raise RepoSettingsError(AccessControlConfigs.REPO_SETTINGS_BAD_VALUE.format(key=key, value=value))
+
+    if values["rules_path"] == values["service_principals_path"]:
+        # One file for both would have the second write of a service-principal approval replace the rule the first one appended.
+        raise RepoSettingsError(AccessControlConfigs.REPO_SETTINGS_SAME_PATH.format(path=values["rules_path"]))
 
     return DataPlatformRepo(
         name=values["repo"],

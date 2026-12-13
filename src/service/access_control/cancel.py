@@ -70,15 +70,22 @@ def _confirm(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: st
     except RuleNotRemovableError:
         return AccessControlConfigs.CANCEL_RULE_NOT_REMOVABLE.format(id=row.id, pr_url=row.pr_url)
     # The order is deliberate. The rule is off the branch first (or checked, when it stays), so a merge from here on deploys without it; then
-    # the pull request is closed or refreshed, and only then is its state read again, before anything irreversible, for any pull request that
-    # was not merged when read first (a closed one can be reopened and merged): a merge up to this point made the rule live, and the principal
-    # must stay. Last the principal is deactivated. Closing before the read means a merge between the read and a later close can't happen at
-    # all for a pull request the cancel closes; for one it leaves open (a shared ticket), the merge is of a branch the rule is gone from.
-    _close_or_refresh(repo, row, plan)
-    if plan.pr_number is not None and plan.pr_state != "merged" and data_platform_repo.pull_request_state(repo, plan.pr_number) == "merged":
-        return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
+    # the pull request is closed when this was its last request, and only then is its state read again, before anything irreversible, for any
+    # pull request that was not merged when read first (a closed one can be reopened and merged). A merge that carried the rule made the change
+    # live and the principal must stay; one that came after the rule was taken off did not. Closing before the read means a merge between the
+    # read and a later close can't happen at all for a pull request the cancel closes. Last the principal is deactivated, and only then is a
+    # pull request that stays open refreshed, so the service principal snapshot it carries shows the principal as deactivated.
+    if plan.close_pull_request:
+        data_platform_repo.discard_branch(repo, row.ticket_id, plan.pr_number, close_pull_request=plan.pr_state == "open")
+    pr_state = plan.pr_state
+    if plan.pr_number is not None and plan.pr_state != "merged":
+        pr_state = data_platform_repo.pull_request_state(repo, plan.pr_number)
+        if pr_state == "merged" and data_platform_repo.rule_in_merged_pull_request(repo, plan.pr_number, _entry(row), row.user_email):
+            return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
     if plan.deactivate_principal:
         service_principals.deactivate_service_principal(row.service_principal_id)
+    if not plan.close_pull_request and pr_state == "open" and plan.pr_number is not None:
+        _refresh_pull_request(repo, row, plan.pr_number)
 
     if not cancel_access_request(row.id, user_id):
         return AccessControlConfigs.CANCEL_ALREADY_DONE.format(id=row.id)
@@ -105,7 +112,7 @@ def _check(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: str)
         return located
     repo, pr_state = located
 
-    others_on_ticket = [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
+    others_on_ticket = _pull_request_mates(row)
     plan = plan_cancel(
         principal_type=row.principal_type,
         principal_name=row.display_name,
@@ -147,6 +154,13 @@ def _locate_pull_request(row: AccessRequest) -> tuple[DataPlatformRepo, str] | s
     return repo, pr_state
 
 
+def _pull_request_mates(row: AccessRequest) -> list[AccessRequest]:
+    """The other approved requests on this request's pull request. A ticket's earlier requests whose pull request merged (and a later request
+    opened another one) are not on it: their rules are on the base branch, which `rule_on_base_branch` accounts for, and they must not keep an
+    emptied pull request open or be listed in its text."""
+    return [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id and r.pr_url and r.pr_url == row.pr_url]
+
+
 def _provisioned(row: AccessRequest) -> bool:
     """Whether the bot made the principal this request records: this request's approval did, or another request's did for the same principal."""
     if row.service_principal_provisioned:
@@ -174,20 +188,16 @@ def _settle_rule(repo: DataPlatformRepo, row: AccessRequest, plan: CancelPlan) -
     """
     if plan.rule_action == "none":
         return
-    others = [_entry(other) for other in list_approved_access_requests(row.ticket_id) if other.id != row.id]
+    others = [_entry(other) for other in _pull_request_mates(row)]
     if plan.rule_action == "keep":
         data_platform_repo.check_retained_rules(repo, row.ticket_id, row.user_email, others)
     elif not data_platform_repo.remove_rule(repo, row.ticket_id, _entry(row), row.user_email, others):
         log.info("Rule of access request %s is not on the ticket's branch: an earlier attempt removed it, or the branch is gone", row.id)
 
 
-def _close_or_refresh(repo: DataPlatformRepo, row: AccessRequest, plan: CancelPlan) -> None:
-    if plan.close_pull_request:
-        data_platform_repo.discard_branch(repo, row.ticket_id, plan.pr_number, close_pull_request=plan.pr_state == "open")
-        return
-    if plan.pr_state != "open" or plan.pr_number is None:
-        return
+def _refresh_pull_request(repo: DataPlatformRepo, row: AccessRequest, pr_number: int) -> None:
+    """Rewrite the title, body and (for a service principal) the snapshot of a pull request that stays open for the other requests on it."""
     snapshot = format_service_principals_snapshot(service_principals.list_service_principals()) if row.principal_type == "Service principals" else None
-    members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
+    members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in _pull_request_mates(row)]
     title, body = data_platform_repo.pull_request_text(row.ticket_id, members, data_platform_repo.base_rule_emails(repo))
-    data_platform_repo.refresh_pull_request(repo, row.ticket_id, plan.pr_number, snapshot, row.user_email, title, body)
+    data_platform_repo.refresh_pull_request(repo, row.ticket_id, pr_number, snapshot, row.user_email, title, body)

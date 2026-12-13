@@ -76,6 +76,11 @@ class AccessControlConfigs:
         "Can't approve `{id}`: the open pull request {pr_url} of ticket `{ticket}` targets `{base}`, but the `data-platform-repo` skill names "
         "`{expected}` as the base branch now. Nothing was changed. Put the old base branch back, or close that pull request, and approve again."
     )
+    APPROVE_BRANCH_BASE_CHANGED = (
+        "Cannot approve `{id}`: ticket `{ticket}` has a branch that earlier requests were approved on against the base branch `{old}`, and the "
+        "settings now name `{expected}`. A new pull request from that branch would carry the old base's commits along. Delete the ticket's branch on "
+        "GitHub (its earlier pull request is merged) or use another ticket id, then approve again. Nothing was changed."
+    )
     APPROVE_TICKET_SETTINGS_CHANGED = (
         "Can't approve `{id}`: request(s) {others} already on ticket `{ticket}` were approved under other `data-platform-repo` settings than the "
         "skill names now, and one ticket is one pull request edited under one set of settings. Nothing was changed. Put the old settings back, "
@@ -190,6 +195,7 @@ class AccessControlConfigs:
     REPO_SETTINGS_UNKNOWN_KEY = "the `config` block of the `data-platform-repo` skill has an unknown key `{key}`"
     REPO_SETTINGS_MISSING_KEY = "the `config` block of the `data-platform-repo` skill has no `{key}`"
     REPO_SETTINGS_BAD_VALUE = "the `{key}` of the `data-platform-repo` skill is not usable: {value}"
+    REPO_SETTINGS_SAME_PATH = "the `rules_path` and `service_principals_path` of the `data-platform-repo` skill are the same file: {path}"
     REPO_SETTINGS_UNAVAILABLE = (
         "I can't read the data platform repository settings: {reason}. Nothing was changed. "
         "Ask a bot admin to fix the `data-platform-repo` skill, then try again."

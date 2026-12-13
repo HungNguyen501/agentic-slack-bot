@@ -310,6 +310,16 @@ def test_an_open_pull_request_on_the_configured_base_branch_is_reused():
         assert data_platform_repo.check_open_pull_request(REPO, "CENG-1") == ("https://github.com/o/r/pull/3", 3)
 
 
+@pytest.mark.parametrize("exists", [True, False])
+def test_ticket_branch_exists_asks_github_for_the_tickets_branch(exists):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.branch_exists.return_value = exists
+
+        assert data_platform_repo.ticket_branch_exists(REPO, "CENG-1") is exists
+
+    assert gh.branch_exists.call_args.args[1].endswith("CENG-1")
+
+
 def test_no_open_pull_request_is_none():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.find_open_pull_request.return_value = None

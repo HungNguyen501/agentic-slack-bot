@@ -35,6 +35,7 @@ def world_fixture():
         "closed_urls": "data_platform_repo.closed_pull_request_urls",
         "check_open_pr": "data_platform_repo.check_open_pull_request",
         "pr_merged": "data_platform_repo.request_pull_request_merged",
+        "branch_exists": "data_platform_repo.ticket_branch_exists",
         "set_status": "update_access_request_status",
         "lock": "decision_lock",
         "get_request": "get_access_request",
@@ -50,6 +51,7 @@ def world_fixture():
         w.approved_on_ticket.return_value = []
         w.closed_urls.return_value = []
         w.pr_merged.return_value = False
+        w.branch_exists.return_value = True
         w.open_pr.return_value = "https://github.com/100xteam-ai/data-platform/pull/9"
         yield w
 
@@ -77,6 +79,39 @@ def test_an_open_pull_request_on_another_base_branch_refuses_the_approval_before
     world.find_or_create.assert_not_called()
     world.open_pr.assert_not_called()
     world.set_status.assert_not_called()
+
+
+MERGED_ON_OLD_BASE = access_request(
+    id="22222222-2222-4222-8222-222222222222", ticket_id="CENG-1689", repo_settings={**asdict(REPO), "base_branch": "main"}
+)
+
+
+def test_a_branch_kept_after_a_merge_on_another_base_branch_refuses_the_approval_before_anything_is_written(world):
+    world.approved_on_ticket.return_value = [MERGED_ON_OLD_BASE]
+    world.pr_merged.return_value = True  # exempt from the settings conflict, which is why the branch has to be looked at
+    world.check_open_pr.return_value = None
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    assert "against the base branch `main`" in reply
+    assert "now name `trunk`" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+@pytest.mark.parametrize("branch_exists, open_pr", [(False, None), (True, ("https://github.com/o/r/pull/9", 9))], ids=["branch-deleted", "open-pull-request"])
+def test_a_merged_pull_request_on_another_base_branch_blocks_nothing_when_there_is_no_branch_to_reuse_or_an_open_pull_request_covers_it(
+    world, branch_exists, open_pr
+):
+    world.approved_on_ticket.return_value = [MERGED_ON_OLD_BASE]
+    world.pr_merged.return_value = True
+    world.check_open_pr.return_value = open_pr
+    world.branch_exists.return_value = branch_exists
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    world.open_pr.assert_called_once()
 
 
 OLD = {"name": "data-platform", "base_branch": "main", "rules_path": "configs/old-rules.yaml", "service_principals_path": "configs/principals.yaml"}
@@ -154,12 +189,28 @@ def test_a_reactivated_principal_with_only_the_requested_groups_adds_no_warning(
     assert ":warning:" not in reply
 
 
+def test_the_retry_that_finishes_an_approval_which_reactivated_the_principal_still_warns_about_the_groups_it_kept(world):
+    # The first attempt reactivated sp-1 (flag and id recorded) and failed in the pull request; the retry finds it already active.
+    world.find_or_create.return_value = {
+        "displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "groups": [{"display": "group-a"}],
+    }  # fmt: skip
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id="sp-1", groups=["gpt-users"])
+
+    reply = review._approve(BOT, row, "C1", "UREV")
+
+    assert "`group-a`" in reply
+    world.record_principal.assert_not_called()
+    world.clear_flag.assert_not_called()
+
+
 def test_a_principal_that_was_already_active_adds_no_group_warning_even_with_other_groups(world):
     world.find_or_create.return_value = {
         "displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "groups": [{"display": "group-a"}],
     }  # fmt: skip
 
-    reply = review._approve(BOT, access_request(status="pending", groups=["gpt-users"]), "C1", "UREV")
+    row = access_request(status="pending", groups=["gpt-users"], service_principal_provisioned=False, service_principal_id=None)
+
+    reply = review._approve(BOT, row, "C1", "UREV")
 
     assert ":warning:" not in reply
 
@@ -260,12 +311,14 @@ def test_a_retry_that_finds_the_principal_it_made_before_keeps_the_flag(world):
     world.clear_flag.assert_not_called()
 
 
-def test_a_retry_that_cannot_tell_which_principal_the_flag_was_for_drops_it(world):
+def test_a_retry_whose_earlier_attempt_never_recorded_a_principal_id_keeps_the_flag_and_records_the_id_now(world):
+    # The change was made and the write of its id failed, so the retry finds the same, now active, principal: an unknown id is not a replacement.
     row = access_request(status="pending", service_principal_provisioned=True, service_principal_id=None)
 
     review._approve(BOT, row, "C1", "UREV")
 
-    world.clear_flag.assert_called_once_with(row.id)
+    world.clear_flag.assert_not_called()
+    world.record_principal.assert_called_once_with(row.id, "sp-1")
 
 
 def test_a_first_approval_that_found_an_active_principal_has_no_flag_to_clear(world):

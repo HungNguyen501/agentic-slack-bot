@@ -81,6 +81,11 @@ def check_open_pull_request(repo: DataPlatformRepo, ticket_id: str) -> tuple[str
     return url, number
 
 
+def ticket_branch_exists(repo: DataPlatformRepo, ticket_id: str) -> bool:
+    """Whether the ticket's branch is in the repository (kept after a merge, or left by a pull request closed by hand)."""
+    return github.branch_exists(repo, _branch_name(ticket_id))
+
+
 def open_data_access_pr(
     repo: DataPlatformRepo,
     ticket_id: str,

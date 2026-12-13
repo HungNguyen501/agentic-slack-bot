@@ -157,6 +157,40 @@ def test_a_second_approved_request_on_the_ticket_keeps_the_pull_request_and_refr
     world.mark_cancelled.assert_called_once_with(ID, "UREV")
 
 
+def test_requests_of_an_earlier_merged_pull_request_on_the_ticket_do_not_keep_this_pull_request_open(world):
+    earlier = access_request(
+        id=OTHER, user_email="bob@example.com", display_name="svc-bob@example.com", pr_url="https://github.com/100xteam-ai/vireox-data-platform/pull/100"
+    )
+    world.on_ticket.return_value = [access_request(), earlier]
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.discard_branch.assert_called_once_with(REPO, "CENG-1689", 287, close_pull_request=True)
+    world.refresh.assert_not_called()
+    assert world.remove_rule.call_args.args[4] == []
+    assert "close pull request" in reply
+
+
+def test_the_preview_ignores_requests_of_an_earlier_merged_pull_request_on_the_ticket(world):
+    earlier = access_request(id=OTHER, user_email="bob@example.com", pr_url="https://github.com/100xteam-ai/vireox-data-platform/pull/100")
+    world.on_ticket.return_value = [access_request(), earlier]
+
+    assert "close pull request" in cancel.preview_cancel(BOT, "1.0", "UREV", ID)
+
+
+def test_a_pull_request_that_stays_open_is_refreshed_after_the_principal_is_deactivated_so_its_snapshot_shows_it_inactive(world):
+    world.on_ticket.return_value = [access_request(), access_request(id=OTHER, user_email="bob@example.com", display_name="svc-bob@example.com")]
+    order = []
+    world.pr_state.side_effect = lambda *a: order.append("read") or "open"
+    world.deactivate.side_effect = lambda *a: order.append("deactivate")
+    world.list_principals.side_effect = lambda: order.append("snapshot") or []
+    world.refresh.side_effect = lambda *a: order.append("refresh")
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert order == ["read", "read", "deactivate", "snapshot", "refresh"]
+
+
 def test_a_pull_request_closed_by_hand_loses_its_rule_and_gets_its_leftover_branch_deleted(world):
     world.pr_state.return_value = "closed"
 
@@ -293,14 +327,29 @@ def test_a_rule_that_is_still_there_in_another_form_refuses_the_cancel_before_an
     world.mark_cancelled.assert_not_called()
 
 
-def test_a_merge_after_the_check_stops_the_cancel_before_the_principal_is_deactivated(world):
+def test_a_merge_after_the_check_that_carried_the_rule_stops_the_cancel_before_the_principal_is_deactivated(world):
     world.pr_state.side_effect = ["open", "merged"]
+    world.rule_in_merged.return_value = True  # merged before the rule came off the branch
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
     assert "already merged" in reply
     world.deactivate.assert_not_called()
     world.mark_cancelled.assert_not_called()
+
+
+def test_a_merge_after_the_rule_came_off_the_branch_deploys_nothing_of_it_so_the_cancel_finishes(world):
+    world.pr_state.side_effect = ["open", "merged"]
+    world.rule_in_merged.return_value = False
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.rule_in_merged.assert_called_once()
+    assert world.rule_in_merged.call_args.args[:2] == (REPO, 287)
+    world.deactivate.assert_called_once_with("sp-1")
+    world.refresh.assert_not_called()
+    world.mark_cancelled.assert_called_once_with(ID, "UREV")
+    assert "Request `" in reply and "cancelled" in reply
 
 
 def test_the_merged_result_is_not_judged_by_the_base_branch_the_skill_names_now(world):
@@ -355,10 +404,11 @@ def test_a_request_whose_approval_settings_were_never_recorded_is_refused_before
 
 def test_a_closed_pull_request_that_was_reopened_and_merged_during_the_cancel_stops_it_before_the_principal_is_deactivated(world):
     world.pr_state.side_effect = ["closed", "merged"]
+    world.rule_in_merged.return_value = True  # the merge carried a rule: the removal found nothing to take off the branch
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
-    world.remove_rule.assert_called_once()  # its rule was already off the branch, so the merge deployed nothing of it
+    world.remove_rule.assert_called_once()
     assert "already merged" in reply
     world.deactivate.assert_not_called()
     world.mark_cancelled.assert_not_called()
@@ -378,6 +428,7 @@ def test_the_pull_request_is_closed_before_its_state_is_read_for_the_last_time_a
 def test_a_merge_between_the_last_read_and_the_close_of_a_kept_rule_stops_the_cancel_before_the_principal_is_deactivated(world):
     world.rule_on_base.return_value = True  # the rule stays, so a merge would deploy it
     world.pr_state.side_effect = ["open", "merged"]
+    world.rule_in_merged.return_value = True
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 

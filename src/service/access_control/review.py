@@ -209,6 +209,31 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
     )
 
 
+def _ticket_refusal(repo: DataPlatformRepo, row: AccessRequest) -> str | None:
+    """The reply that refuses the approval because of what the ticket already has (requests approved under other settings, a pull request or a
+    retained branch built on another base branch), or None."""
+    # A ticket is one branch and pull request, edited under one set of settings: another approval under other settings would write to a
+    # different file or base than the requests already on it, which a cancel of those would then refuse. Requests whose pull request is
+    # merged are done with and don't count.
+    earlier = [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
+    conflicting = [r.id for r in earlier if r.repo_settings != asdict(repo) and not data_platform_repo.request_pull_request_merged(r.repo_settings, r.pr_url)]
+    if conflicting:
+        return AccessControlConfigs.APPROVE_TICKET_SETTINGS_CHANGED.format(id=row.id, ticket=row.ticket_id, others=", ".join(f"`{i}`" for i in conflicting))
+
+    try:
+        open_pull_request = data_platform_repo.check_open_pull_request(repo, row.ticket_id)
+    except PullRequestBaseError as exc:
+        return AccessControlConfigs.APPROVE_PR_BASE_CHANGED.format(
+            id=row.id, pr_url=exc.pr_url, ticket=row.ticket_id, base=exc.base, expected=repo.base_branch
+        )
+    # With no open pull request a branch kept after a merge is reused as it is, not rebased: when it was built on another base branch than the
+    # settings name now, the new pull request would carry that base's commits along with the requested rule.
+    old_bases = {(r.repo_settings or {}).get("base_branch") for r in earlier} - {None, repo.base_branch}
+    if open_pull_request is None and old_bases and data_platform_repo.ticket_branch_exists(repo, row.ticket_id):
+        return AccessControlConfigs.APPROVE_BRANCH_BASE_CHANGED.format(id=row.id, ticket=row.ticket_id, old=", ".join(sorted(old_bases)), expected=repo.base_branch)
+    return None
+
+
 def _preflight(bot: BotConfig, row: AccessRequest) -> tuple[DataPlatformRepo, set[str]] | str:
     """The repository settings and the people with a rule on the base branch, or the reply that refuses the approval. Nothing is created or
     written before this returns: a refusal, or an unreachable repository, leaves nothing to clean up."""
@@ -227,23 +252,9 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> tuple[DataPlatformRepo, se
     if isinstance(repo, str):
         return repo
 
-    # A ticket is one branch and pull request, edited under one set of settings: another approval under other settings would write to a
-    # different file or base than the requests already on it, which a cancel of those would then refuse. Requests whose pull request is
-    # merged are done with and don't count.
-    conflicting = [
-        r.id
-        for r in list_approved_access_requests(row.ticket_id)
-        if r.id != row.id and r.repo_settings != asdict(repo) and not data_platform_repo.request_pull_request_merged(r.repo_settings, r.pr_url)
-    ]
-    if conflicting:
-        return AccessControlConfigs.APPROVE_TICKET_SETTINGS_CHANGED.format(id=row.id, ticket=row.ticket_id, others=", ".join(f"`{i}`" for i in conflicting))
-
-    try:
-        data_platform_repo.check_open_pull_request(repo, row.ticket_id)
-    except PullRequestBaseError as exc:
-        return AccessControlConfigs.APPROVE_PR_BASE_CHANGED.format(
-            id=row.id, pr_url=exc.pr_url, ticket=row.ticket_id, base=exc.base, expected=repo.base_branch
-        )
+    refusal = _ticket_refusal(repo, row)
+    if refusal:
+        return refusal
 
     # The base branch's rules file is read here too, so a wrong path in the skill fails the approval while there is nothing to clean up
     # (opening the pull request reads it again later only to classify entries).
@@ -288,27 +299,7 @@ def _resolve_principal(row: AccessRequest) -> _Resolved | str:
     """The principal the rule is written for, creating the service principal when the request asks for one, or the reply that refuses the
     approval."""
     if row.principal_type == "Service principals":
-        # The record says this approval made the principal before it does (a failure in between would otherwise leave a retry finding it
-        # active, and a later cancel would never deactivate it). A failed approval may leave the flag set; it counts only once approved.
-        changed = []
-
-        def before_change() -> None:
-            changed.append(True)
-            mark_provisioned(row.id)
-
-        sp = service_principals.find_or_create_service_principal(row.user_email, before_change=before_change)
-        warning = ""
-        if changed:
-            # Ownership is of this very principal: its id is recorded now, not only when the approval ends, so a failure in the group
-            # memberships or the pull request below can't leave a flag that names no principal.
-            record_principal_id(row.id, sp["id"])
-            warning = _retained_groups_warning(sp, row)
-        elif row.service_principal_provisioned and row.service_principal_id != sp["id"]:
-            # An earlier attempt of this approval made a principal and failed; the one found now is another (an administrator replaced it, or
-            # the attempt failed before recording which), and the approval is about to record this one as its principal.
-            clear_provisioned(row.id)
-        service_principals.add_to_groups(sp, row.groups)
-        return _Resolved(sp["displayName"], sp["applicationId"], sp["id"], warning)
+        return _resolve_service_principal(row)
 
     # Submission only warned if the user wasn't found (so the request could still reach
     # review) — re-verify for real here, since approval is what actually writes the
@@ -320,6 +311,43 @@ def _resolve_principal(row: AccessRequest) -> _Resolved | str:
             "Verify the email and try approving again once it does."
         )
     return _Resolved(record.get("userName", row.user_email), row.user_email, None)
+
+
+def _resolve_service_principal(row: AccessRequest) -> _Resolved:
+    """Find, create or reactivate the request's service principal, record whether this approval made it, and add it to the requested groups."""
+    # The record says this approval made the principal before it does (a failure in between would otherwise leave a retry finding it
+    # active, and a later cancel would never deactivate it). A failed approval may leave the flag set; it counts only once approved.
+    changed = []
+
+    def before_change() -> None:
+        changed.append(True)
+        mark_provisioned(row.id)
+
+    sp = service_principals.find_or_create_service_principal(row.user_email, before_change=before_change)
+    warning = _record_ownership(row, sp, bool(changed))
+    service_principals.add_to_groups(sp, row.groups)
+    return _Resolved(sp["displayName"], sp["applicationId"], sp["id"], warning)
+
+
+def _record_ownership(row: AccessRequest, sp: dict, changed: bool) -> str:
+    """Record which principal this approval made, and return the warning about the groups it kept (empty when it made none).
+
+    The principal is this approval's when it changed it now, or when an earlier attempt marked the request and either recorded this very
+    principal or never recorded one (the write of its id is what failed: an unknown id is not a different principal, and the same warning is
+    owed on the retry that finishes the approval). Its id is recorded now, not only when the approval ends, so a failure in the group
+    memberships or the pull request can't leave a flag that names no principal. When the earlier attempt recorded another principal, an
+    administrator replaced it: the flag is dropped, since this one was not made by the approval. Leaving a principal the bot made active after a
+    cancel is worse than deactivating one an administrator made in the meantime (a deactivation is undone by reactivating it, and only
+    happens when no other approved request needs it).
+    """
+    recorded = row.service_principal_id
+    if changed or (row.service_principal_provisioned and recorded in (None, sp["id"])):
+        if recorded != sp["id"]:
+            record_principal_id(row.id, sp["id"])
+        return _retained_groups_warning(sp, row)
+    if row.service_principal_provisioned:
+        clear_provisioned(row.id)
+    return ""
 
 
 def _retained_groups_warning(sp: dict, row: AccessRequest) -> str:
