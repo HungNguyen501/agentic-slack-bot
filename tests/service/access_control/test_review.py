@@ -102,6 +102,49 @@ def test_a_branch_kept_after_a_merge_on_another_base_branch_refuses_the_approval
     world.set_status.assert_not_called()
 
 
+def test_a_branch_made_again_under_the_new_base_after_the_documented_recovery_is_not_refused_for_the_old_base_of_older_requests(world):
+    # Approved on main (pull request 5, merged), the branch deleted as the refusal said, then approved and merged on trunk (pull request 8).
+    older = access_request(id="r-old", pr_url="https://github.com/100xteam-ai/data-platform/pull/5", repo_settings={**asdict(REPO), "base_branch": "main"})
+    newer = access_request(id="r-new", pr_url="https://github.com/100xteam-ai/data-platform/pull/8", repo_settings=asdict(REPO))
+    world.approved_on_ticket.return_value = [newer, older]
+    world.pr_merged.return_value = True
+    world.check_open_pr.return_value = None
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    world.open_pr.assert_called_once()
+
+
+def test_the_latest_pull_request_decides_which_base_branch_the_kept_branch_was_built_on(world):
+    older = access_request(id="r-old", pr_url="https://github.com/100xteam-ai/data-platform/pull/5", repo_settings=asdict(REPO))
+    newer = access_request(
+        id="r-new", pr_url="https://github.com/100xteam-ai/data-platform/pull/8", repo_settings={**asdict(REPO), "base_branch": "main"}
+    )
+    world.approved_on_ticket.return_value = [older, newer]
+    world.pr_merged.return_value = True
+    world.check_open_pr.return_value = None
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert "against the base branch `main`" in reply
+    world.open_pr.assert_not_called()
+
+
+def test_requests_on_a_pull_request_closed_with_its_deleted_branch_refuse_the_approval_instead_of_being_repointed_at_a_pull_request_without_their_rules(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-lost", pr_url=CLOSED_PR)]
+    world.check_open_pr.return_value = None
+    world.closed_urls.return_value = [CLOSED_PR]
+    world.branch_exists.return_value = False
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert "`r-lost`" in reply
+    assert "ticket's branch is gone" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.replace_urls.assert_not_called()
+
+
 @pytest.mark.parametrize("branch_exists, open_pr", [(False, None), (True, ("https://github.com/o/r/pull/9", 9))], ids=["branch-deleted", "open-pull-request"])
 def test_a_merged_pull_request_on_another_base_branch_blocks_nothing_when_there_is_no_branch_to_reuse_or_an_open_pull_request_covers_it(
     world, branch_exists, open_pr

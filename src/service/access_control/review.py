@@ -6,11 +6,12 @@ control flow rather than another agent tool.
 """
 import logging
 from dataclasses import asdict, dataclass
-from typing import NamedTuple
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
 from domain.access_control.access_request_submission import VerifiedAccessRequest
+from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import DecisionBusyError, PullRequestBaseError
 from domain.access_control.repo_settings import DataPlatformRepo
@@ -29,6 +30,7 @@ from infra.db.access_requests import (
 )
 from service.access_control import cancel, data_platform_repo, principals, service_principals
 from service.access_control.verified import to_verified
+from shared.configs import GithubConfigs
 
 log = logging.getLogger("service.access_control.review")
 
@@ -216,6 +218,16 @@ class _TicketCheck(NamedTuple):
     open_pull_request: tuple[str, int] | None
 
 
+def _latest_base_branch(repo: DataPlatformRepo, earlier: list[AccessRequest]) -> str | None:
+    """The base branch the ticket's latest pull request in this repository was approved against (None when none is recorded): a branch kept
+    after a merge is the one that pull request was opened from, so it is what the branch was built on, however many settings came before it
+    (a branch deleted and made again under new settings has a newer pull request than the old ones)."""
+    on_repo = [r for r in earlier if r.repo_settings and pull_request_number(r.pr_url) is not None and pull_request_in_repo(r.pr_url, GithubConfigs.OWNER, repo.name)]
+    if not on_repo:
+        return None
+    return max(on_repo, key=lambda r: pull_request_number(r.pr_url)).repo_settings.get("base_branch")
+
+
 def _ticket_check(repo: DataPlatformRepo, row: AccessRequest, earlier: list[AccessRequest]) -> _TicketCheck:
     """Refuse the approval because of what the ticket already has: requests approved under other settings, an open pull request or a retained
     branch built on another base branch, or a retained branch without the rules file the settings name."""
@@ -236,9 +248,8 @@ def _ticket_check(repo: DataPlatformRepo, row: AccessRequest, earlier: list[Acce
         )
     # With no open pull request a branch kept after a merge is reused as it is, not rebased: when it was built on another base branch than the
     # settings name now, the new pull request would carry that base's commits along with the requested rule.
-    old_bases = {(r.repo_settings or {}).get("base_branch") for r in earlier} - {None, repo.base_branch}
-    if open_pull_request is None and old_bases and data_platform_repo.ticket_branch_exists(repo, row.ticket_id):
-        old = ", ".join(sorted(old_bases))
+    old = _latest_base_branch(repo, earlier)
+    if open_pull_request is None and old not in (None, repo.base_branch) and data_platform_repo.ticket_branch_exists(repo, row.ticket_id):
         return _TicketCheck(AccessControlConfigs.APPROVE_BRANCH_BASE_CHANGED.format(id=row.id, ticket=row.ticket_id, old=old, expected=repo.base_branch), None)
     # The rules file is appended to on the ticket's branch once the principal exists: a branch that has none (it was edited by hand, or built
     # under another path) would fail the publication after Databricks was changed.
@@ -295,6 +306,11 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     # A pull request closed by hand is replaced by a new one on the same branch, so the earlier requests that name one found closed without
     # merging are repointed at the new one after it is opened (a merged pull request's requests keep theirs, since their access is live).
     closed = data_platform_repo.closed_pull_request_urls(repo, {r.pr_url for r in earlier if r.pr_url})
+    # A pull request closed because its branch was deleted took the rules of its requests with it: a new branch is made from the base branch and
+    # would hold only this request's rule, while repointing those requests at it would promise access that merging it never grants.
+    lost = [r.id for r in earlier if r.pr_url in closed]
+    if lost and not data_platform_repo.ticket_branch_exists(repo, row.ticket_id):
+        return AccessControlConfigs.APPROVE_BRANCH_GONE.format(id=row.id, ticket=row.ticket_id, others=", ".join(f"`{i}`" for i in lost))
     # The new pull request holds the requests on the open one and on the closed ones it replaces; those of a merged one are in the base branch.
     open_url = check.open_pull_request[0] if check.open_pull_request else None
     on_pull_request = [r for r in earlier if r.pr_url and (r.pr_url in closed or r.pr_url == open_url)]
