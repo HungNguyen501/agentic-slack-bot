@@ -37,7 +37,7 @@ def access_request(**overrides) -> AccessRequest:
         "groups": ["gpt-users"],
         "tags": ["cdp"],
         "service_principal_id": "sp-1",
-        "pr_url": "https://github.com/org/repo/pull/287",
+        "pr_url": "https://github.com/100xteam-ai/data-platform/pull/287",
         "service_principal_provisioned": True,
     }
     return AccessRequest(**{**fields, **overrides})

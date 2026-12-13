@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 from infra.clients.databricks.scim import list_scim_resources, set_service_principal_active
@@ -26,3 +27,18 @@ def test_set_service_principal_active_replaces_the_active_flag_of_that_principal
 
     assert patch_request.call_args.args[0].endswith("/ServicePrincipals/sp-1")
     assert patch_request.call_args.kwargs["json"]["Operations"] == [{"op": "replace", "path": "active", "value": active}]
+
+
+def test_list_scim_resources_stops_when_the_whole_listing_runs_past_its_time_budget():
+    page = MagicMock()
+    page.json.return_value = {"Resources": [{"displayName": "g"}], "totalResults": 10**6}
+
+    with (
+        patch("infra.clients.databricks.scim.httpx.get", autospec=True, return_value=page) as get,
+        patch("infra.clients.databricks.scim.time.monotonic", autospec=True, side_effect=[0.0, 1.0, 10.0]),
+        pytest.raises(httpx.ReadTimeout, match="took longer than 5"),
+    ):
+        list_scim_resources("Groups", timeout=30.0, total_timeout=5.0)
+
+    assert get.call_count == 1
+    assert get.call_args.kwargs["timeout"] == 4.0

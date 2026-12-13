@@ -4,6 +4,7 @@ Real HTTP/transport failures propagate to the caller (RQ's retry/failure handlin
 being swallowed into strings like sql.py/jobs.py do for the LLM tool-call layer.
 """
 import logging
+import time
 
 import httpx
 
@@ -12,12 +13,14 @@ from .client import DatabricksConfigs, auth_headers, raise_for_status_with_body
 log = logging.getLogger("infra.clients.databricks.scim")
 
 
-def list_scim_resources(resource_path: str, timeout: float = 30.0) -> list[dict]:
+def list_scim_resources(resource_path: str, timeout: float = 30.0, total_timeout: float | None = None) -> list[dict]:
     """Page through a workspace SCIM v2 collection and return all Resources.
 
     Args:
         resource_path: SCIM resource name, e.g. "Users", "ServicePrincipals", or "Groups".
         timeout: Seconds each page request may take.
+        total_timeout: Seconds the whole listing may take, all pages together; a listing still going when it runs out raises
+            `httpx.ReadTimeout`. None means no overall limit.
 
     Returns:
         All resources across all pages, up to the safety cap (logs a warning if the cap is
@@ -25,13 +28,20 @@ def list_scim_resources(resource_path: str, timeout: float = 30.0) -> list[dict]
     """
     resources: list[dict] = []
     start_index = 1
+    deadline = time.monotonic() + total_timeout if total_timeout is not None else None
 
     for page_num in range(DatabricksConfigs.SCIM_MAX_PAGES):
+        page_timeout = timeout
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise httpx.ReadTimeout(f"Listing {resource_path} took longer than {total_timeout} s")
+            page_timeout = min(timeout, remaining)
         resp = httpx.get(
             f"{DatabricksConfigs.HOST}/api/2.0/preview/scim/v2/{resource_path}",
             headers=auth_headers(),
             params={"startIndex": start_index, "count": DatabricksConfigs.SCIM_PAGE_SIZE},
-            timeout=timeout,
+            timeout=page_timeout,
         )
         resp.raise_for_status()
         data = resp.json()

@@ -10,10 +10,18 @@ from datetime import UTC, datetime
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.errors import DecisionBusyError
 from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
-from infra.db.access_requests import AccessRequest, get_access_request, list_approved_access_requests, mark_provisioned, update_access_request_status
+from infra.db.access_requests import (
+    AccessRequest,
+    decision_lock,
+    get_access_request,
+    list_approved_access_requests,
+    mark_provisioned,
+    update_access_request_status,
+)
 from service.access_control import cancel, data_platform_repo, principals, service_principals
 from service.access_control.verified import to_verified
 
@@ -139,7 +147,11 @@ def handle_review_decision(
         update_access_request_status(row.id, "rejected")
         return f"Request `{request_id}` rejected by <@{user_id}>."
 
-    return _approve(bot, row, channel, user_id)
+    try:
+        with decision_lock(row.ticket_id, row.user_email):
+            return _approve(bot, row, channel, user_id)
+    except DecisionBusyError:
+        return AccessControlConfigs.DECISION_BUSY.format(ticket=row.ticket_id, email=row.user_email)
 
 
 def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str) -> str:
@@ -196,12 +208,9 @@ def _resolve_principal(row: AccessRequest) -> tuple[str, str, str | None] | str:
     """The (display name, principal, service principal id) the rule is written for, creating the service principal when the request asks for one,
     or the reply that refuses the approval."""
     if row.principal_type == "Service principals":
-        resolved = service_principals.find_or_create_service_principal(row.user_email)
-        sp = resolved.sp
-        if resolved.provisioned:
-            # Recorded before the pull request work: a retry after a failure finds the principal already there, and without this
-            # the record would never say that this approval made it, so a later cancel would leave it active.
-            mark_provisioned(row.id)
+        # The record says this approval made the principal before it does (a failure in between would otherwise leave a retry finding it
+        # active, and a later cancel would never deactivate it). A failed approval may leave the flag set; it counts only once approved.
+        sp = service_principals.find_or_create_service_principal(row.user_email, before_change=lambda: mark_provisioned(row.id))
         service_principals.add_to_groups(sp, row.groups)
         return sp["displayName"], sp["applicationId"], sp["id"]
 

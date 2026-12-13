@@ -1,11 +1,12 @@
 from contextlib import ExitStack
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from tests.support.access_requests import REPO, access_request
 
-from domain.access_control.errors import RepoSettingsError
+from domain.access_control.errors import DecisionBusyError, RepoSettingsError
 from domain.bots.models import BotConfig
 from service.access_control import review
 
@@ -27,15 +28,15 @@ def world_fixture():
         "approved_on_ticket": "list_approved_access_requests",
         "mark_provisioned": "mark_provisioned",
         "set_status": "update_access_request_status",
+        "lock": "decision_lock",
+        "get_request": "get_access_request",
     }
     with ExitStack() as stack:
         mocks = {key: stack.enter_context(patch(f"service.access_control.review.{target}", autospec=True)) for key, target in names.items()}
         w = SimpleNamespace(**mocks)
         w.authorized.return_value = True
         w.settings.return_value = REPO
-        w.find_or_create.return_value = review.service_principals.ResolvedPrincipal(
-            {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1"}, provisioned=True
-        )
+        w.find_or_create.return_value = {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1"}
         w.list_principals.return_value = []
         w.base_emails.return_value = set()
         w.approved_on_ticket.return_value = []
@@ -63,3 +64,33 @@ def test_an_approval_opens_the_pull_request_with_the_settings_and_names_the_repo
     assert world.open_pr.call_args.args[0] == REPO
     assert "data-platform's CI/CD" in reply
     world.set_status.assert_called_once()
+
+
+def test_an_approval_runs_under_the_lock_of_its_ticket_and_email(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=datetime(2099, 1, 1, tzinfo=UTC))
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "approve", "11111111-1111-4111-8111-111111111111")
+
+    world.lock.assert_called_once_with("CENG-1689", "jane@example.com")
+    assert reply.startswith("Request `11111111-1111-4111-8111-111111111111` approved")
+
+
+def test_an_approval_refuses_instead_of_waiting_when_another_decision_holds_the_ticket_or_the_email(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=datetime(2099, 1, 1, tzinfo=UTC))
+    world.lock.side_effect = DecisionBusyError("access_ticket:CENG-1689")
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "approve", "11111111-1111-4111-8111-111111111111")
+
+    assert "Another approval or cancel for ticket `CENG-1689` or for `jane@example.com` is running" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+
+
+def test_the_principal_is_recorded_as_made_by_this_request_before_it_is_changed(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=datetime(2099, 1, 1, tzinfo=UTC))
+
+    review.handle_review_decision(BOT, "C1", "1.0", "UREV", "approve", "11111111-1111-4111-8111-111111111111")
+
+    before_change = world.find_or_create.call_args.kwargs["before_change"]
+    before_change()
+    world.mark_provisioned.assert_called_once_with("11111111-1111-4111-8111-111111111111")

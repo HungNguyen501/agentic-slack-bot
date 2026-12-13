@@ -52,8 +52,9 @@ reviewer replies "approve <id>" / "reject <id>" in the thread
     opens a PR on the data-platform repo via service/access_control/data_platform_repo.py (repo, base branch and file paths come from the
     `data-platform-repo` skill's config block, read on every use), updates status
 reviewer replies "cancel <id>" (preview) then "confirm cancel <id>" in the thread (only while the PR is not merged)
-  → service/access_control/cancel.py removes the rule from the ticket's PR (closes it when it was the last one),
-    deactivates the service principal only if that approval created or reactivated it and no other approved request needs it, marks the request cancelled
+  → service/access_control/cancel.py removes the rule from the ticket's branch unless it is shared or already on the base branch (closes the PR when it was the last one),
+    deactivates the service principal only if the bot created or reactivated it for a request for that email and no other approved request needs it,
+    marks the request cancelled (approve and confirm cancel run under a per-ticket and per-email advisory lock)
 ```
 
 **Service principal secret generation** (synchronous, no separate approval step):
@@ -175,7 +176,7 @@ Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXT
 - `id uuid`, `bot_id`, `request_type`, `channel_ids text[]`, `reviewers text[]` (Slack user IDs allowed to approve/reject, or — for `service_principal_secret` — allowed to call the tool at all)
 
 **Supabase `access_requests` table** — submitted requests + review state:
-- `id uuid`, `bot_id`, `request_type`, `channel`, `thread_ts`, `requester_id`, `reviewers text[]`, `status` (`pending`/`approved`/`rejected`/`cancelled`), `ticket_id` (a Linear id, normalised to `KEY-123`), `service_principal_provisioned` (V23: the approval created or reactivated the principal; false for older rows, which a cancel never touches), `cancelled_by`, `cancelled_at`, `user_email`, `principal_type`, `display_name`, `principal`, `filter_column`, `allowed_value`, `scope_column`, `scope_value`, `groups text[]`, `tags text[]`, `service_principal_id`, `pr_url`, `expires_at` (24h from creation)
+- `id uuid`, `bot_id`, `request_type`, `channel`, `thread_ts`, `requester_id`, `reviewers text[]`, `status` (`pending`/`approved`/`rejected`/`cancelled`), `ticket_id` (a Linear id, normalised to `KEY-123`), `service_principal_provisioned` (V23: the approval is about to create or reactivate the principal, set before the change; false for older rows, which a cancel never touches), `cancelled_by`, `cancelled_at`, `user_email`, `principal_type`, `display_name`, `principal`, `filter_column`, `allowed_value`, `scope_column`, `scope_value`, `groups text[]`, `tags text[]`, `service_principal_id`, `pr_url`, `expires_at` (24h from creation)
 
 **Supabase `service_principal_secrets` table** — cached Databricks service-principal OAuth secrets, shared across all bots in the workspace (one row per `email`, replaced on rotation — including when the service principal itself is deleted and recreated with a new `client_id`):
 - `id uuid`, `service_account` (svc-prefixed display name), `client_id`, `email` (bare address, unique, the lookup key), `dbx_secret_id`, `secret_hash`, `secret_encrypted bytea` (Fernet-encrypted), `status`, `dbx_create_time`, `dbx_update_time`, `dbx_expire_time`, `requested_by`

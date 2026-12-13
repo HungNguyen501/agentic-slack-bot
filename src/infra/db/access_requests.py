@@ -1,10 +1,13 @@
 """Supabase access_requests table — submitted data access request CRUD."""
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any
 
 import psycopg
 
+from domain.access_control.errors import DecisionBusyError
 from infra.db.connection import connect
 
 
@@ -37,7 +40,8 @@ class AccessRequest:
     tags: list[str] = field(default_factory=list)
     service_principal_id: str | None = None
     pr_url: str | None = None
-    # True once this request's approval created its service principal or reactivated an inactive one (RFC-010); a cancel deactivates only such a principal.
+    # True once this request's approval is about to create its service principal or reactivate an inactive one (RFC-010, set before the change);
+    # a cancel deactivates only a principal the bot made for some request for that email.
     service_principal_provisioned: bool = False
     cancelled_by: str | None = None
     cancelled_at: datetime | None = None
@@ -222,8 +226,22 @@ def list_approved_by_email(email: str, exclude_id: str) -> list[AccessRequest]:
         return [_row_to_access_request(row) for row in cur.fetchall()]
 
 
+def other_request_provisioned(email: str, exclude_id: str) -> bool:
+    """Whether the bot created or reactivated the service principal of this email for another request that was approved (any status since).
+
+    A request still pending is left out: its flag may have been set by an approval that failed before the principal was touched.
+    """
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM access_requests WHERE lower(user_email) = lower(%s) AND id <> %s "
+            "AND service_principal_provisioned AND status IN ('approved', 'cancelled')) AS provisioned",
+            (email, exclude_id),
+        )
+        return bool(cur.fetchone()["provisioned"])
+
+
 def mark_provisioned(id: str) -> None:
-    """Record that this request's approval created its service principal or reactivated an inactive one. Only ever sets the flag."""
+    """Record that this request's approval is about to create its service principal or reactivate an inactive one. Only ever sets the flag."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute("UPDATE access_requests SET service_principal_provisioned = true WHERE id = %s", (id,))
 
@@ -240,3 +258,24 @@ def cancel_access_request(id: str, cancelled_by: str) -> bool:
             (cancelled_by, id),
         )
         return cur.rowcount == 1
+
+
+@contextmanager
+def decision_lock(ticket_id: str, email: str) -> Iterator[None]:
+    """Hold database locks on a ticket and on an email for the whole block, so approvals and cancels that touch the same pull request or
+    the same service principal never overlap, across workers.
+
+    Without them a cancel could plan to close a pull request while an approval adds a request to it, or two requests could create and
+    deactivate one principal at once. The locks are transaction-scoped (taken on a connection whose transaction stays open for the block,
+    which also works behind a transaction pooler) and non-blocking: the second caller is refused, not queued. Both are tried in the same
+    order every time, so two callers can't each wait for the other's.
+
+    Raises:
+        DecisionBusyError: another approval or cancel holds one of them.
+    """
+    with connect() as conn, conn.cursor() as cur:
+        for key in (f"access_ticket:{ticket_id}", f"access_principal:{email.lower()}"):
+            cur.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS locked", (key,))
+            if not cur.fetchone()["locked"]:
+                raise DecisionBusyError(key)
+        yield

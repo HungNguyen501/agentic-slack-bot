@@ -4,7 +4,7 @@ import pytest
 from tests.support.access_requests import REPO, access_request
 
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import RepoSettingsError
+from domain.access_control.errors import RepoSettingsError, RuleNotRemovableError
 from domain.skills.models import AgentSkill
 from service.access_control import data_platform_repo
 from service.access_control.verified import to_verified
@@ -108,3 +108,53 @@ def test_pull_request_text_marks_each_request_existing_or_new_by_the_rules_on_th
     assert "CENG-1" in title
     assert "- **Existing** `jane@example.com`" in body
     assert "- **New** `bob@example.com`" in body
+
+
+ENTRY = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n"
+
+
+def test_remove_rule_commits_the_file_without_the_entry():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = ("rules:\n" + ENTRY, "sha")
+
+        removed = data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com")
+
+    assert removed is True
+    assert gh.update_file.call_args.args[:4] == (REPO, "configs/rules.yaml", "govern/CENG-1", "rules:\n")
+
+
+def test_remove_rule_is_false_when_an_earlier_attempt_already_removed_it():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = ("rules:\n  - user_email: bob@example.com\n", "sha")
+
+        assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com") is False
+
+    gh.update_file.assert_not_called()
+
+
+def test_remove_rule_is_false_when_the_branch_is_gone():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = None
+
+        assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com") is False
+
+    gh.update_file.assert_not_called()
+
+
+def test_remove_rule_refuses_a_rule_that_is_still_there_in_another_form():
+    reformatted = 'rules:\n  - display_name: "svc-jane"\n    user_email: "jane@example.com"\n    principal: app-1\n'
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = (reformatted, "sha")
+
+        with pytest.raises(RuleNotRemovableError):
+            data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com")
+
+    gh.update_file.assert_not_called()
+
+
+@pytest.mark.parametrize(("base", "expected"), [("rules:\n" + ENTRY, True), ("rules:\n  - user_email: bob@example.com\n", False)])
+def test_rule_on_base_branch_looks_for_the_exact_entry_on_the_base_branch(base, expected):
+    with patch("service.access_control.data_platform_repo.github.get_file", autospec=True, return_value=(base, "sha")) as get_file:
+        assert data_platform_repo.rule_on_base_branch(REPO, ENTRY) is expected
+
+    get_file.assert_called_once_with(REPO, REPO.rules_path, REPO.base_branch)

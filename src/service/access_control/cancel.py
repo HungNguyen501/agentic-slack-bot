@@ -5,13 +5,23 @@ Like approve and reject, this bypasses the LLM agent loop (see `review.py`): a d
 import logging
 
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
-from domain.access_control.cancel_plan import CancelPlan, describe_steps, plan_cancel, pull_request_number
+from domain.access_control.cancel_plan import CancelPlan, describe_steps, plan_cancel, pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.errors import DecisionBusyError, RuleNotRemovableError
 from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
-from infra.db.access_requests import AccessRequest, cancel_access_request, get_access_request, list_approved_access_requests, list_approved_by_email
+from infra.db.access_requests import (
+    AccessRequest,
+    cancel_access_request,
+    decision_lock,
+    get_access_request,
+    list_approved_access_requests,
+    list_approved_by_email,
+    other_request_provisioned,
+)
 from service.access_control import data_platform_repo, service_principals
 from service.access_control.verified import to_verified
+from shared.configs import GithubConfigs
 
 log = logging.getLogger("service.access_control.cancel")
 
@@ -37,13 +47,31 @@ def confirm_cancel(bot: BotConfig, thread_ts: str, user_id: str | None, request_
     Every step checks before it acts and the status changes last, so a failure part-way leaves the request approved and confirming again
     finishes the rest. Exceptions from GitHub or Databricks propagate to the caller, which tells the reviewer something went wrong.
     """
+    row = get_access_request(bot.bot_id, request_id, thread_ts)
+    if row is None:
+        return AccessControlConfigs.CANCEL_NOT_FOUND.format(id=request_id)
+    try:
+        # The check and the plan are read under the lock too: a plan made before a concurrent approval joined the ticket would be stale.
+        with decision_lock(row.ticket_id, row.user_email):
+            return _confirm(bot, thread_ts, user_id, request_id)
+    except DecisionBusyError:
+        return AccessControlConfigs.DECISION_BUSY.format(ticket=row.ticket_id, email=row.user_email)
+
+
+def _confirm(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: str) -> str:
     checked = _check(bot, thread_ts, user_id, request_id)
     if isinstance(checked, str):
         return checked
     row, plan, repo = checked
 
-    if plan.pr_state == "open":
-        _remove_rule(repo, row)
+    if plan.rule_action == "remove":
+        try:
+            _remove_rule(repo, row)
+        except RuleNotRemovableError:
+            return AccessControlConfigs.CANCEL_RULE_NOT_REMOVABLE.format(id=row.id, pr_url=row.pr_url)
+    # Read again before anything irreversible: a merge since the check made the rule live, and the principal must stay.
+    if plan.pr_state == "open" and plan.pr_number is not None and data_platform_repo.pull_request_state(repo, plan.pr_number) == "merged":
+        return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
     if plan.deactivate_principal:
         service_principals.deactivate_service_principal(row.service_principal_id)
     _close_or_refresh(repo, row, plan)
@@ -72,28 +100,45 @@ def _check(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: str)
     if isinstance(repo, str):
         return repo
 
+    # The pull request number means something only in the repository it was opened in: if the skill names another one now, the number would
+    # read an unrelated pull request and bypass the merged check.
+    if not pull_request_in_repo(row.pr_url, GithubConfigs.OWNER, repo.name):
+        return AccessControlConfigs.CANCEL_REPO_CHANGED.format(id=row.id, pr_url=row.pr_url, repo=repo.name)
+
     pr_number = pull_request_number(row.pr_url)
     pr_state = data_platform_repo.pull_request_state(repo, pr_number) if pr_number is not None else "closed"
     if pr_state == "merged":
         return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
 
+    others_on_ticket = [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
     plan = plan_cancel(
         principal_type=row.principal_type,
         principal_name=row.display_name,
         pr_url=row.pr_url,
         pr_state=pr_state,
-        other_ids_on_ticket=[r.id for r in list_approved_access_requests(row.ticket_id) if r.id != row.id],
+        other_ids_on_ticket=[r.id for r in others_on_ticket],
         other_ids_same_email=[r.id for r in list_approved_by_email(row.user_email, row.id)],
-        provisioned=row.service_principal_provisioned,
+        provisioned=row.service_principal_provisioned or other_request_provisioned(row.user_email, row.id),
         principal_id=row.service_principal_id,
+        keep_rule=_rule_still_needed(repo, row, others_on_ticket),
     )
     return row, plan, repo
 
 
+def _entry(row: AccessRequest) -> str:
+    return format_rules_entry(to_verified(row, row.display_name, row.principal))
+
+
+def _rule_still_needed(repo: DataPlatformRepo, row: AccessRequest, others_on_ticket: list[AccessRequest]) -> bool:
+    """Whether the rule must stay on the branch: approvals append an entry only when its exact text is not in the file yet, so two requests can
+    share one block, and an entry the base branch already has was never appended at all."""
+    entry = _entry(row)
+    return any(_entry(other) == entry for other in others_on_ticket) or data_platform_repo.rule_on_base_branch(repo, entry)
+
+
 def _remove_rule(repo: DataPlatformRepo, row: AccessRequest) -> None:
-    entry = format_rules_entry(to_verified(row, row.display_name, row.principal))
-    if not data_platform_repo.remove_rule(repo, row.ticket_id, entry, row.user_email):
-        log.warning("Rule of access request %s not found on the ticket's branch: already removed, or its text changed since the approval", row.id)
+    if not data_platform_repo.remove_rule(repo, row.ticket_id, _entry(row), row.user_email):
+        log.info("Rule of access request %s is not on the ticket's branch: an earlier attempt removed it, or the branch is gone", row.id)
 
 
 def _close_or_refresh(repo: DataPlatformRepo, row: AccessRequest, plan: CancelPlan) -> None:

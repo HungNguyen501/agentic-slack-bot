@@ -2,11 +2,11 @@
 import logging
 import re
 
-from domain.access_control.access_control_rules import remove_rules_entry, rule_emails
+from domain.access_control.access_control_rules import remove_rules_entry, rule_emails, rule_present
 from domain.access_control.access_request_pr import PrEntry, build_pr
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import RepoSettingsError
+from domain.access_control.errors import RepoSettingsError, RuleNotRemovableError
 from domain.access_control.repo_settings import DataPlatformRepo, parse_repo_settings
 from infra.clients import github
 from infra.db import agent_skills
@@ -138,17 +138,30 @@ def pull_request_state(repo: DataPlatformRepo, pr_number: int) -> str:
     return "merged" if merged else state
 
 
+def rule_on_base_branch(repo: DataPlatformRepo, rules_entry_text: str) -> bool:
+    """Whether the base branch's rules file already holds this exact entry (an approval then appended nothing, so a cancel must not remove it)."""
+    content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
+    return rules_entry_text in content
+
+
 def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, user_email: str) -> bool:
     """Remove a request's rule from the ticket's branch.
 
     Returns:
-        True if the rule was removed by this call; False if it was not on the branch (already removed by an earlier attempt, or
-        the text no longer matches what was appended, which the caller logs).
+        True if the rule was removed by this call; False if it is not on the branch (removed by an earlier attempt, or the branch is gone).
+
+    Raises:
+        RuleNotRemovableError: The rule is still in the file but its text no longer matches what was appended, so it can't be removed safely.
     """
     branch = _branch_name(ticket_id)
-    content, _ = github.get_file(repo, repo.rules_path, branch)
+    found = github.try_get_file(repo, repo.rules_path, branch)
+    if found is None:
+        return False
+    content, _ = found
     updated = remove_rules_entry(content, rules_entry_text)
     if updated == content:
+        if rule_present(content, rules_entry_text):
+            raise RuleNotRemovableError(f"The rule for {user_email} is on {branch} in a different form than the one appended")
         return False
     github.update_file(repo, repo.rules_path, branch, updated, f"govern: {ticket_id} Remove row filter access rule for {user_email} (cancelled)")
     return True

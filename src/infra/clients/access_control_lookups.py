@@ -30,6 +30,6 @@ def workspace_group_names(timeout: float) -> set[str]:
         CheckUnavailableError: Databricks could not be read (error status, network failure or timeout).
     """
     try:
-        return {group.get("displayName") for group in list_scim_resources("Groups", timeout=timeout)}
+        return {group.get("displayName") for group in list_scim_resources("Groups", timeout=timeout, total_timeout=timeout)}
     except httpx.HTTPError as exc:
         raise CheckUnavailableError(f"Databricks: {exc}") from exc

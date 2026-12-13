@@ -77,15 +77,38 @@ def test_the_client_has_no_way_to_merge_a_pull_request():
     assert not [name for name in dir(github) if "merge" in name.lower() and callable(getattr(github, name))]
 
 
-@pytest.mark.parametrize("status", [404, 422])
-def test_delete_branch_accepts_a_branch_that_is_already_gone(status):
+def test_delete_branch_accepts_a_branch_that_is_already_gone():
     with (
-        patch("infra.clients.github.httpx.delete", autospec=True, return_value=MagicMock(status_code=status)) as delete,
+        patch("infra.clients.github.httpx.delete", autospec=True, return_value=MagicMock(status_code=404)) as delete,
         patch("infra.clients.github._headers", autospec=True, return_value={}),
     ):
         github.delete_branch(REPO, "govern/CENG-1")
 
     assert delete.call_args.args[0].endswith("/git/refs/heads/govern/CENG-1")
+
+
+def test_delete_branch_accepts_a_422_only_after_finding_the_branch_missing():
+    with (
+        patch("infra.clients.github.httpx.delete", autospec=True, return_value=MagicMock(status_code=422)),
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=MagicMock(status_code=404)) as lookup,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        github.delete_branch(REPO, "govern/CENG-1")
+
+    assert lookup.call_args.args[0].endswith("/git/ref/heads/govern/CENG-1")
+
+
+def test_delete_branch_raises_on_a_422_when_the_branch_still_exists():
+    refused = MagicMock(status_code=422)
+    refused.raise_for_status.side_effect = httpx.HTTPStatusError("422", request=MagicMock(), response=refused)
+
+    with (
+        patch("infra.clients.github.httpx.delete", autospec=True, return_value=refused),
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=MagicMock(status_code=200)),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        github.delete_branch(REPO, "govern/CENG-1")
 
 
 def test_delete_branch_raises_on_another_error():
@@ -169,3 +192,17 @@ def test_a_call_that_names_no_repository_finds_the_installation_of_the_owner(app
     github._headers()
 
     assert get.call_args.args[0] == f"https://api.github.com/orgs/{GithubConfigs.OWNER}/installation"
+
+
+def test_try_get_file_is_none_for_a_missing_file_or_branch():
+    error = httpx.HTTPStatusError("missing", request=MagicMock(), response=MagicMock(status_code=404))
+
+    with patch("infra.clients.github.get_file", autospec=True, side_effect=error):
+        assert github.try_get_file(REPO, "a.yaml", "govern/CENG-1") is None
+
+
+def test_try_get_file_raises_on_any_other_error():
+    error = httpx.HTTPStatusError("boom", request=MagicMock(), response=MagicMock(status_code=500))
+
+    with patch("infra.clients.github.get_file", autospec=True, side_effect=error), pytest.raises(httpx.HTTPStatusError):
+        github.try_get_file(REPO, "a.yaml", "main")

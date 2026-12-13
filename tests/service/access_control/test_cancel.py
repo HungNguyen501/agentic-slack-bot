@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from tests.support.access_requests import REPO, access_request
 
-from domain.access_control.errors import RepoSettingsError
+from domain.access_control.errors import DecisionBusyError, RepoSettingsError, RuleNotRemovableError
 from domain.bots.models import BotConfig
 from service.access_control import cancel
 
@@ -21,6 +21,8 @@ def world_fixture():
         "get_request": "get_access_request",
         "on_ticket": "list_approved_access_requests",
         "same_email": "list_approved_by_email",
+        "other_provisioned": "other_request_provisioned",
+        "lock": "decision_lock",
         "mark_cancelled": "cancel_access_request",
         "settings": "data_platform_repo.repo_settings",
         "pr_state": "data_platform_repo.pull_request_state",
@@ -28,6 +30,7 @@ def world_fixture():
         "discard_branch": "data_platform_repo.discard_branch",
         "refresh": "data_platform_repo.refresh_pull_request",
         "base_emails": "data_platform_repo.base_rule_emails",
+        "rule_on_base": "data_platform_repo.rule_on_base_branch",
         "deactivate": "service_principals.deactivate_service_principal",
         "list_principals": "service_principals.list_service_principals",
     }
@@ -37,11 +40,13 @@ def world_fixture():
         w.get_request.return_value = access_request()
         w.on_ticket.return_value = [access_request()]
         w.same_email.return_value = []
+        w.other_provisioned.return_value = False
         w.mark_cancelled.return_value = True
         w.settings.return_value = REPO
         w.pr_state.return_value = "open"
         w.remove_rule.return_value = True
         w.base_emails.return_value = set()
+        w.rule_on_base.return_value = False
         w.list_principals.return_value = []
         yield w
 
@@ -55,7 +60,8 @@ def test_the_preview_says_what_would_happen_and_changes_nothing(world):
     reply = cancel.preview_cancel(BOT, "1.0", "UREV", ID)
 
     assert f"Reply `confirm cancel {ID}`" in reply
-    assert "close that pull request (without merging)" in reply
+    assert "close pull request" in reply
+    assert "remove its rule from the ticket's branch" in reply
     assert "deactivate service principal `svc-jane@example.com`" in reply
     assert not any(m.called for m in writes(world))
 
@@ -133,7 +139,7 @@ def test_a_pull_request_closed_by_hand_only_gets_its_leftover_branch_deleted(wor
 @pytest.mark.parametrize(
     "row, same_email, reason",
     [
-        (access_request(service_principal_provisioned=False), [], "did not create it"),
+        (access_request(service_principal_provisioned=False), [], "did not create or reactivate it"),
         (access_request(), [access_request(id=OTHER, ticket_id="CENG-1")], OTHER),
     ],
     ids=["not-provisioned-or-approved-before-cancel-existed", "another-approved-request-needs-it"],
@@ -201,3 +207,112 @@ def test_unusable_repository_settings_refuse_a_cancel_before_anything_is_read_fr
     assert "no ```config block" in reply
     world.pr_state.assert_not_called()
     assert not any(m.called for m in writes(world))
+
+
+def test_a_rule_that_another_approved_request_shares_is_left_in_place_and_the_pull_request_is_refreshed(world):
+    twin = access_request(id=OTHER)
+    world.on_ticket.return_value = [access_request(), twin]
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.remove_rule.assert_not_called()
+    world.refresh.assert_called_once()
+    assert "leave its rule in place" in reply
+    world.mark_cancelled.assert_called_once_with(ID, "UREV")
+
+
+def test_a_rule_the_base_branch_already_has_is_never_removed(world):
+    world.rule_on_base.return_value = True
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.remove_rule.assert_not_called()
+    assert "already on the base branch" in reply
+    world.mark_cancelled.assert_called_once_with(ID, "UREV")
+
+
+def test_the_preview_says_when_the_rule_stays(world):
+    world.rule_on_base.return_value = True
+
+    assert "leave its rule in place" in cancel.preview_cancel(BOT, "1.0", "UREV", ID)
+
+
+def test_the_rule_comes_off_the_retained_branch_of_a_pull_request_closed_by_hand_while_others_share_it(world):
+    world.pr_state.return_value = "closed"
+    world.on_ticket.return_value = [access_request(), access_request(id=OTHER, user_email="bob@example.com", display_name="svc-bob@example.com")]
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.remove_rule.assert_called_once()
+    world.discard_branch.assert_not_called()
+    world.refresh.assert_not_called()
+    world.mark_cancelled.assert_called_once_with(ID, "UREV")
+
+
+def test_a_rule_that_is_still_there_in_another_form_refuses_the_cancel_before_anything_else_changes(world):
+    world.remove_rule.side_effect = RuleNotRemovableError("edited")
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert "no longer matches the text the approval added" in reply
+    world.deactivate.assert_not_called()
+    world.discard_branch.assert_not_called()
+    world.mark_cancelled.assert_not_called()
+
+
+def test_a_merge_after_the_check_stops_the_cancel_before_the_principal_is_deactivated(world):
+    world.pr_state.side_effect = ["open", "merged"]
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert "already merged" in reply
+    world.deactivate.assert_not_called()
+    world.discard_branch.assert_not_called()
+    world.mark_cancelled.assert_not_called()
+
+
+def test_a_pull_request_of_another_repository_than_the_settings_names_is_refused_without_reading_it(world):
+    world.get_request.return_value = access_request(pr_url="https://github.com/100xteam-ai/vireox-data-platform/pull/287")
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert "is not in `data-platform`" in reply
+    world.pr_state.assert_not_called()
+    assert not any(m.called for m in writes(world))
+
+
+def test_a_principal_another_request_for_the_same_email_created_is_deactivated_when_the_last_approved_request_is_cancelled(world):
+    world.get_request.return_value = access_request(service_principal_provisioned=False)
+    world.other_provisioned.return_value = True
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.other_provisioned.assert_called_once_with("jane@example.com", ID)
+    world.deactivate.assert_called_once_with("sp-1")
+    assert "created or reactivated it for a request for this email" in reply
+
+
+def test_a_principal_no_request_of_the_bot_ever_made_stays_active_whatever_the_order_of_cancels(world):
+    world.get_request.return_value = access_request(service_principal_provisioned=False)
+    world.other_provisioned.return_value = False
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.deactivate.assert_not_called()
+
+
+def test_a_cancel_waits_for_nobody_and_refuses_when_another_decision_holds_the_ticket_or_the_email(world):
+    world.lock.side_effect = DecisionBusyError("access_ticket:CENG-1689")
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.lock.assert_called_once_with("CENG-1689", "jane@example.com")
+    assert "Another approval or cancel for ticket `CENG-1689` or for `jane@example.com` is running" in reply
+    assert not any(m.called for m in writes(world))
+    world.pr_state.assert_not_called()
+
+
+def test_the_preview_takes_no_lock(world):
+    cancel.preview_cancel(BOT, "1.0", "UREV", ID)
+
+    world.lock.assert_not_called()

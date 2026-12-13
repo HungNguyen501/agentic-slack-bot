@@ -76,6 +76,16 @@ def get_file(repo: DataPlatformRepo, path: str, ref: str, timeout: float = 30.0)
     return base64.b64decode(data["content"]).decode("utf-8"), data["sha"]
 
 
+def try_get_file(repo: DataPlatformRepo, path: str, ref: str) -> tuple[str, str] | None:
+    """`get_file`, or None when the file (or the ref it is read at, such as a deleted branch) does not exist."""
+    try:
+        return get_file(repo, path, ref)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+        return None
+
+
 def ensure_branch(repo: DataPlatformRepo, branch: str) -> None:
     """Create `branch` off the base branch's current commit if it doesn't already exist."""
     check = httpx.get(f"{_api(repo)}/git/ref/heads/{branch}", headers=_headers(repo), timeout=30.0)
@@ -97,12 +107,8 @@ def ensure_branch(repo: DataPlatformRepo, branch: str) -> None:
 
 def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, message: str) -> None:
     """Create or overwrite a file on `branch` with `content` (a single commit on that branch)."""
-    try:
-        _, sha = get_file(repo, path, branch)
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code != 404:
-            raise
-        sha = None
+    found = try_get_file(repo, path, branch)
+    sha = found[1] if found else None
 
     payload = {
         "message": message,
@@ -173,7 +179,16 @@ def close_pull_request(repo: DataPlatformRepo, number: int) -> None:
 
 
 def delete_branch(repo: DataPlatformRepo, branch: str) -> None:
-    """Delete a branch; one that is already gone is not an error (GitHub answers 404 or 422)."""
+    """Delete a branch; one that is already gone is not an error.
+
+    GitHub answers 404 for a missing branch but 422 both for a missing reference and for a deletion it refuses, so a 422 counts as gone only
+    after the branch is looked up and found missing.
+    """
     resp = httpx.delete(f"{_api(repo)}/git/refs/heads/{branch}", headers=_headers(repo), timeout=30.0)
-    if resp.status_code not in (404, 422):
-        resp.raise_for_status()
+    if resp.status_code == 404:
+        return
+    if resp.status_code == 422:
+        lookup = httpx.get(f"{_api(repo)}/git/ref/heads/{branch}", headers=_headers(repo), timeout=30.0)
+        if lookup.status_code == 404:
+            return
+    resp.raise_for_status()

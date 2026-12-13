@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from domain.access_control.configs import AccessControlConfigs
 
 _PULL_REQUEST_URL = re.compile(r"/pull/(\d+)")
+_PULL_REQUEST_REPO = re.compile(r"github\.com/([^/]+)/([^/]+)/pull/\d+")
 
 
 @dataclass(frozen=True)
@@ -14,6 +15,8 @@ class CancelPlan:
     Args:
         pr_state: "open" or "closed" (a pull request closed without merging); merged ones are refused before a plan is made.
         pr_number: The pull request's number, None when the request records no pull request.
+        rule_action: "remove" (take the rule off the ticket's branch), "keep" (an identical rule is still needed, or was already on the base
+            branch) or "none" (the branch is deleted, or there is no branch work to do).
         close_pull_request: No other approved request is on the ticket, so the pull request is closed (when open) and its branch deleted.
         deactivate_principal: The service principal is deactivated.
         principal_note: Why the principal is deactivated or kept, in words; empty when the request has no service principal.
@@ -21,6 +24,7 @@ class CancelPlan:
 
     pr_state: str
     pr_number: int | None
+    rule_action: str
     close_pull_request: bool
     deactivate_principal: bool
     principal_note: str
@@ -30,6 +34,12 @@ def pull_request_number(pr_url: str | None) -> int | None:
     """The number in a pull request's html url (`.../pull/287`), or None."""
     match = _PULL_REQUEST_URL.search(pr_url or "")
     return int(match.group(1)) if match else None
+
+
+def pull_request_in_repo(pr_url: str | None, owner: str, name: str) -> bool:
+    """Whether the pull request's url is in this repository. A url that names none (or no url) is not a mismatch: there is nothing to compare."""
+    match = _PULL_REQUEST_REPO.search(pr_url or "")
+    return match is None or (match.group(1), match.group(2)) == (owner, name)
 
 
 def plan_cancel(
@@ -42,6 +52,7 @@ def plan_cancel(
     other_ids_same_email: list[str],
     provisioned: bool,
     principal_id: str | None,
+    keep_rule: bool,
 ) -> CancelPlan:
     """Decide what a cancel does.
 
@@ -52,8 +63,10 @@ def plan_cancel(
         pr_state: "open" or "closed".
         other_ids_on_ticket: Ids of the other approved requests on the same ticket (they share the pull request).
         other_ids_same_email: Ids of the other approved requests for the same email, on any ticket.
-        provisioned: Whether this request's approval created the principal or reactivated it.
+        provisioned: Whether the bot created the principal or reactivated it, for this request or for another request for the same email
+            (ownership belongs to the principal, so it does not matter which of the requests made it).
         principal_id: The workspace id recorded on the request; without it there is nothing to deactivate.
+        keep_rule: Whether the rule must stay: another approved request on the ticket has the identical entry, or the base branch already has it.
     """
     has_principal = principal_type == "Service principals"
     if not has_principal:
@@ -66,10 +79,16 @@ def plan_cancel(
         note = AccessControlConfigs.CANCEL_PRINCIPAL_KEEP_NEEDED.format(name=principal_name, ids=", ".join(f"`{i}`" for i in other_ids_same_email))
     else:
         note = AccessControlConfigs.CANCEL_PRINCIPAL_DEACTIVATE.format(name=principal_name)
+    close_pull_request = not other_ids_on_ticket
+    # The branch stays (and can be reopened or reused by a later approval) unless it is deleted, so a rule that isn't kept comes off it
+    # even when its pull request was closed by hand; an open pull request that is being closed loses its rule first, so it never grants it meanwhile.
+    touches_branch = pr_state == "open" or not close_pull_request
+    rule_action = ("keep" if keep_rule else "remove") if touches_branch else "none"
     return CancelPlan(
         pr_state=pr_state,
         pr_number=pull_request_number(pr_url),
-        close_pull_request=not other_ids_on_ticket,
+        rule_action=rule_action,
+        close_pull_request=close_pull_request,
         deactivate_principal=has_principal and provisioned and bool(principal_id) and not other_ids_same_email,
         principal_note=note,
     )
@@ -77,6 +96,11 @@ def plan_cancel(
 
 def describe_steps(plan: CancelPlan, pr_url: str | None) -> list[str]:
     """The plan as the lines a reviewer reads (the preview says "would ...", the confirmation lists what was done in the same words)."""
+    rule_lines = {
+        "remove": [AccessControlConfigs.CANCEL_RULE_REMOVE],
+        "keep": [AccessControlConfigs.CANCEL_RULE_KEEP],
+        "none": [],
+    }[plan.rule_action]
     if plan.pr_number is None:
         pr_line = AccessControlConfigs.CANCEL_PR_UNKNOWN
     elif plan.pr_state == "closed":
@@ -85,4 +109,4 @@ def describe_steps(plan: CancelPlan, pr_url: str | None) -> list[str]:
     else:
         template = AccessControlConfigs.CANCEL_PR_CLOSE if plan.close_pull_request else AccessControlConfigs.CANCEL_PR_REFRESH
         pr_line = template.format(pr_url=pr_url)
-    return [pr_line, *([plan.principal_note] if plan.principal_note else [])]
+    return [*rule_lines, pr_line, *([plan.principal_note] if plan.principal_note else [])]

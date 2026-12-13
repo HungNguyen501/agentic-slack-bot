@@ -1,4 +1,6 @@
-from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, rule_emails
+import pytest
+
+from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, rule_emails, rule_present
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 
 RULES = """\
@@ -40,3 +42,36 @@ def test_remove_rules_entry_undoes_what_format_rules_entry_appended():
     base = "rules:\n  - user_email: bob@example.com\n"
 
     assert remove_rules_entry(base + format_rules_entry(verified), format_rules_entry(verified)) == base
+
+
+@pytest.mark.parametrize("written", ['"Jane@Example.com"', "'Jane@Example.com'", "Jane@Example.com"])
+def test_rule_emails_ignores_the_quotes_around_a_yaml_value(written):
+    assert rule_emails(f"rules:\n  - user_email: {written}\n") == {"jane@example.com"}
+
+
+ENTRY = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n"
+
+
+def test_rule_present_sees_the_rule_in_the_text_it_was_appended_in():
+    assert rule_present("rules:\n" + ENTRY, ENTRY) is True
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        'rules:\n  - display_name: "svc-jane"\n    user_email: "jane@example.com"\n    principal: app-1\n',
+        "rules:\n  - principal: app-1\n    user_email: jane@example.com\n    display_name: svc-jane\n",
+        "rules:\n  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    extra: kept\n",
+    ],
+    ids=["quoted", "reordered", "with-another-key"],
+)
+def test_rule_present_sees_the_rule_in_another_formatting(content):
+    assert rule_present(content, ENTRY) is True
+
+
+def test_rule_present_does_not_confuse_another_persons_rule_with_it():
+    assert rule_present("rules:\n  - display_name: svc-bob\n    user_email: bob@example.com\n    principal: app-2\n", ENTRY) is False
+
+
+def test_rule_present_cannot_verify_absence_in_a_file_that_is_not_yaml():
+    assert rule_present("rules: [unclosed\n", ENTRY) is True

@@ -1,9 +1,11 @@
 from functools import partial
 from uuid import UUID
 
+import pytest
 from tests.support.access_requests import access_request
 from tests.support.db import fake_connect as shared_fake_connect
 
+from domain.access_control.errors import DecisionBusyError
 from infra.db import access_requests
 
 fake_connect = partial(shared_fake_connect, "infra.db.access_requests.connect")
@@ -64,3 +66,33 @@ def test_cancel_access_request_only_changes_an_approved_request_and_reports_whet
 def test_cancel_access_request_is_false_when_another_cancel_got_there_first():
     with fake_connect(rowcount=0):
         assert access_requests.cancel_access_request("r1", "UREV") is False
+
+
+def test_other_request_provisioned_looks_at_approved_and_cancelled_requests_for_the_email_only():
+    with fake_connect(fetchone={"provisioned": True}) as cur:
+        assert access_requests.other_request_provisioned("Jane@Example.com", "11111111-1111-4111-8111-111111111111") is True
+
+    sql, params = cur.execute.call_args.args
+    assert "lower(user_email) = lower(%s)" in sql
+    assert "service_principal_provisioned" in sql
+    assert "status IN ('approved', 'cancelled')" in sql
+    assert "id <> %s" in sql
+    assert params == ("Jane@Example.com", "11111111-1111-4111-8111-111111111111")
+
+
+def test_decision_lock_takes_a_lock_per_ticket_and_per_email_and_holds_them_for_the_block():
+    with fake_connect(fetchone={"locked": True}) as cur, access_requests.decision_lock("CENG-1", "Jane@Example.com"):
+        assert cur.execute.call_count == 2
+
+    keys = [call.args[1] for call in cur.execute.call_args_list]
+    assert keys == [("access_ticket:CENG-1",), ("access_principal:jane@example.com",)]
+    assert all("pg_try_advisory_xact_lock" in call.args[0] for call in cur.execute.call_args_list)
+
+
+@pytest.mark.parametrize(("answers", "busy"), [([False], "access_ticket:CENG-1"), ([True, False], "access_principal:jane@example.com")])
+def test_decision_lock_refuses_instead_of_waiting_when_either_lock_is_held(answers, busy):
+    with fake_connect() as cur:
+        cur.fetchone.side_effect = [{"locked": a} for a in answers]
+
+        with pytest.raises(DecisionBusyError, match=busy), access_requests.decision_lock("CENG-1", "jane@example.com"):
+            pytest.fail("the block must not run")

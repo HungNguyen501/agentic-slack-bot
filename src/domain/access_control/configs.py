@@ -63,17 +63,31 @@ class AccessControlConfigs:
         "Request `{id}` can't be cancelled: its pull request {pr_url} is already merged, so the change is live. "
         "Ask the data team to revoke it."
     )
+    CANCEL_REPO_CHANGED = (
+        "Request `{id}` can't be cancelled here: its pull request {pr_url} is not in `{repo}`, the repository the `data-platform-repo` skill names now. "
+        "Restore the skill's `repo` value, or ask the data team to handle it."
+    )
+    CANCEL_RULE_NOT_REMOVABLE = (
+        "Request `{id}` was not cancelled: its rule is still on the branch of {pr_url} but no longer matches the text the approval added "
+        "(someone edited it). Nothing was changed. Remove the rule from the pull request by hand, then confirm again."
+    )
+    DECISION_BUSY = "Another approval or cancel for ticket `{ticket}` or for `{email}` is running. Nothing was changed; try again in a minute."
     CANCEL_ALREADY_DONE = "Request `{id}` was already cancelled."
     CANCEL_PREVIEW = "Cancelling request `{id}` would:\n{steps}\nNothing has changed yet. Reply `confirm cancel {id}` to do it."
     CANCEL_DONE = "Request `{id}` cancelled by <@{user}>. Steps taken:\n{steps}"
-    CANCEL_PR_CLOSE = "remove its rule from {pr_url}, close that pull request (without merging) and delete its branch"
-    CANCEL_PR_REFRESH = "remove its rule from {pr_url} and refresh the pull request's description (other approved requests stay on it)"
-    CANCEL_PR_CLOSED_ALREADY = "leave the pull request {pr_url} as it is (already closed, not merged) and delete its leftover branch"
-    CANCEL_PR_CLOSED_KEEP = "leave the pull request {pr_url} as it is (already closed, not merged)"
+    CANCEL_RULE_REMOVE = "remove its rule from the ticket's branch"
+    CANCEL_RULE_KEEP = "leave its rule in place (an identical rule is needed by another approved request on the ticket, or is already on the base branch)"
+    CANCEL_PR_CLOSE = "close pull request {pr_url} (without merging) and delete its branch"
+    CANCEL_PR_REFRESH = "refresh the description of pull request {pr_url} (other approved requests stay on it)"
+    CANCEL_PR_CLOSED_ALREADY = "leave pull request {pr_url} as it is (already closed, not merged) and delete its leftover branch"
+    CANCEL_PR_CLOSED_KEEP = "leave pull request {pr_url} as it is (already closed, not merged)"
     CANCEL_PR_UNKNOWN = "change nothing on GitHub (no pull request is recorded for it)"
-    CANCEL_PRINCIPAL_DEACTIVATE = "deactivate service principal `{name}` (it was created or reactivated by this approval and no other approved request needs it)"
+    CANCEL_PRINCIPAL_DEACTIVATE = (
+        "deactivate service principal `{name}` (the bot created or reactivated it for a request for this email, and no other approved request needs it)"
+    )
     CANCEL_PRINCIPAL_KEEP_NOT_PROVISIONED = (
-        "keep service principal `{name}` active (this approval did not create it, or the approval predates cancelling and the record is not kept)"
+        "keep service principal `{name}` active "
+        "(the bot did not create or reactivate it for any request for this email, or those approvals predate cancelling and the record is not kept)"
     )
     CANCEL_PRINCIPAL_KEEP_NO_ID = "keep service principal `{name}` active (no principal id is recorded for this request, so there is nothing to deactivate)"
     CANCEL_PRINCIPAL_KEEP_NEEDED = "keep service principal `{name}` active (approved request(s) {ids} also need it)"

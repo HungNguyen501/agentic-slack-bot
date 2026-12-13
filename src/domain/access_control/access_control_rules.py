@@ -10,7 +10,8 @@ from domain.access_control.access_request_submission import VerifiedAccessReques
 
 def rule_emails(content: str) -> set[str]:
     """Every user_email in a rules_v2.yaml text, lower-cased (the people who already have a rule)."""
-    return {email.lower() for email in re.findall(r"^\s*(?:-\s+)?user_email:\s*(\S+)", content, flags=re.MULTILINE)}
+    found = re.findall(r"^\s*(?:-\s+)?user_email:\s*(\S+)", content, flags=re.MULTILINE)
+    return {email.strip("'\"").lower() for email in found}
 
 
 def remove_rules_entry(content: str, entry_text: str) -> str:
@@ -24,6 +25,26 @@ def remove_rules_entry(content: str, entry_text: str) -> str:
         The text with that block removed and nothing else changed, or `content` unchanged when the block is not there (a retry).
     """
     return content.replace(entry_text, "", 1)
+
+
+def rule_present(content: str, entry_text: str) -> bool:
+    """Whether the file still holds the rule an entry describes, whatever its formatting (quotes, spacing, key order).
+
+    Compares what the YAML means, not its text. A file that can't be read as YAML counts as holding it: absence can't be verified.
+    """
+    try:
+        wanted = yaml.safe_load(entry_text)[0]
+        return _contains(yaml.safe_load(content), wanted)
+    except (yaml.YAMLError, IndexError, KeyError, TypeError):
+        return True
+
+
+def _contains(node: object, wanted: dict) -> bool:
+    if isinstance(node, dict):
+        return all(key in node and node[key] == value for key, value in wanted.items()) or any(_contains(child, wanted) for child in node.values())
+    if isinstance(node, list):
+        return any(_contains(child, wanted) for child in node)
+    return False
 
 
 def format_rules_entry(v: VerifiedAccessRequest) -> str:

@@ -4,7 +4,7 @@ Like principals.py, real HTTP/transport failures propagate (RQ's retry/failure h
 than being swallowed — this is called from the reviewer-approval workflow, not the LLM tool layer.
 """
 import logging
-from typing import NamedTuple
+from collections.abc import Callable
 
 from infra.clients.databricks import add_group_member, create_service_principal, list_scim_resources, set_service_principal_active
 from service.access_control.principals import find_service_principal_by_email
@@ -42,35 +42,31 @@ def _find_group_ids(group_names: list[str]) -> dict[str, str]:
     return resolved
 
 
-class ResolvedPrincipal(NamedTuple):
-    """A service principal for a request, and whether the approval made it usable: it created the principal or reactivated an inactive one."""
-
-    sp: dict
-    provisioned: bool
-
-
-def find_or_create_service_principal(email: str) -> ResolvedPrincipal:
+def find_or_create_service_principal(email: str, before_change: Callable[[], None]) -> dict:
     """Find the "svc-<email>" service principal and make sure it is active, creating it if it doesn't exist.
 
     Args:
         email: The verified user_email the access request was submitted for.
+        before_change: Called just before this call creates the principal or reactivates an inactive one (a cancelled request's principal
+            is deactivated, and a later approval for the same email brings it back), and not at all when the principal is already active.
+            The caller records there that the approval is about to make it: recorded afterwards, a failure between the change and the
+            record would leave a retry finding an active principal and never knowing it was ours.
 
     Returns:
-        The service principal's SCIM resource (id, applicationId, displayName, ...), with `provisioned` True when this call created it
-        or reactivated it (a cancelled request's principal is deactivated, and a later approval for the same email brings it back).
+        The service principal's SCIM resource (id, applicationId, displayName, ...).
     """
     display_name = f"svc-{email}"
     sp = find_service_principal_by_email(email)
     if sp is None:
+        before_change()
         sp = create_service_principal(display_name)
         log.info("Created service principal %s (id=%s)", display_name, sp.get("id"))
-        return ResolvedPrincipal(sp, True)
-    if sp.get("active") is False:
+    elif sp.get("active") is False:
+        before_change()
         set_service_principal_active(sp["id"], True)
         sp = {**sp, "active": True}
         log.info("Reactivated service principal %s (id=%s)", display_name, sp.get("id"))
-        return ResolvedPrincipal(sp, True)
-    return ResolvedPrincipal(sp, False)
+    return sp
 
 
 def add_to_groups(sp: dict, groups: list[str]) -> None:

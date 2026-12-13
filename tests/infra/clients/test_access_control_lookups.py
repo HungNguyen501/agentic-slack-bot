@@ -31,7 +31,7 @@ def test_workspace_group_names_lists_the_groups_display_names():
     with patch("infra.clients.access_control_lookups.list_scim_resources", autospec=True, return_value=groups) as listing:
         names = access_control_lookups.workspace_group_names(7.0)
 
-    listing.assert_called_once_with("Groups", timeout=7.0)
+    listing.assert_called_once_with("Groups", timeout=7.0, total_timeout=7.0)
     assert names == {"gpt-users", "other"}
 
 
