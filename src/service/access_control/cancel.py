@@ -65,23 +65,9 @@ def _confirm(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: st
         return checked
     row, plan, repo = checked
 
-    try:
-        _settle_rule(repo, row, plan)
-    except RuleNotRemovableError:
-        return AccessControlConfigs.CANCEL_RULE_NOT_REMOVABLE.format(id=row.id, pr_url=row.pr_url)
-    # The order is deliberate. The rule is off the branch first (or checked, when it stays), so a merge from here on deploys without it; then
-    # the pull request is closed when this was its last request, and only then is its state read again, before anything irreversible, for any
-    # pull request that was not merged when read first (a closed one can be reopened and merged). A merge that carried the rule made the change
-    # live and the principal must stay; one that came after the rule was taken off did not. Closing before the read means a merge between the
-    # read and a later close can't happen at all for a pull request the cancel closes. Last the principal is deactivated, and only then is a
-    # pull request that stays open refreshed, so the service principal snapshot it carries shows the principal as deactivated.
-    if plan.close_pull_request:
-        data_platform_repo.discard_branch(repo, row.ticket_id, plan.pr_number, close_pull_request=plan.pr_state == "open")
-    pr_state = plan.pr_state
-    if plan.pr_number is not None and plan.pr_state != "merged":
-        pr_state = data_platform_repo.pull_request_state(repo, plan.pr_number)
-        if pr_state == "merged" and data_platform_repo.rule_in_merged_pull_request(repo, plan.pr_number, _entry(row), row.user_email):
-            return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
+    pr_state, refusal = _settle_github(repo, row, plan)
+    if refusal:
+        return refusal
     if plan.deactivate_principal:
         service_principals.deactivate_service_principal(row.service_principal_id)
     if not plan.close_pull_request and pr_state == "open" and plan.pr_number is not None:
@@ -92,6 +78,32 @@ def _confirm(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: st
     log.info("Access request %s cancelled by %s (pr=%s deactivated=%s)", row.id, user_id, plan.pr_state, plan.deactivate_principal)
     steps = "\n".join(f"• {line}" for line in describe_steps(plan, row.pr_url))
     return AccessControlConfigs.CANCEL_DONE.format(id=row.id, user=user_id, steps=steps)
+
+
+def _settle_github(repo: DataPlatformRepo, row: AccessRequest, plan: CancelPlan) -> tuple[str, str | None]:
+    """Everything a cancel does on GitHub before the principal is touched: the rule comes off the branch (or is checked, when it stays), the pull
+    request is closed when this was its last request, and its state is read again.
+
+    Returns:
+        The pull request's state at the last read and the reply that refuses the cancel, or None.
+    """
+    # The order is deliberate. The rule is off the branch first, so a merge from here on deploys without it; then the pull request is closed
+    # when this was its last request, and only then is its state read again, for any pull request that was not merged when read first (a
+    # closed one can be reopened and merged). A merge that carried the rule made the change live and the principal must stay; one that came
+    # after the rule was taken off did not. Closing before the read means a merge between the read and a later close can't happen at all for a
+    # pull request the cancel closes.
+    try:
+        _settle_rule(repo, row, plan)
+    except RuleNotRemovableError:
+        return plan.pr_state, AccessControlConfigs.CANCEL_RULE_NOT_REMOVABLE.format(id=row.id, pr_url=row.pr_url)
+    if plan.close_pull_request:
+        data_platform_repo.discard_branch(repo, row.ticket_id, plan.pr_number, close_pull_request=plan.pr_state == "open")
+    pr_state = plan.pr_state
+    if plan.pr_number is not None and plan.pr_state != "merged":
+        pr_state = data_platform_repo.pull_request_state(repo, plan.pr_number)
+        if pr_state == "merged" and data_platform_repo.rule_in_merged_pull_request(repo, plan.pr_number, _entry(row), row.user_email):
+            return pr_state, AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
+    return pr_state, None
 
 
 def _check(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: str) -> tuple[AccessRequest, CancelPlan, DataPlatformRepo] | str:

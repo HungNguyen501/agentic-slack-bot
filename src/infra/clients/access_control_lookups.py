@@ -29,9 +29,10 @@ def _within[T](seconds: float, source: str, call: Callable[[], T]) -> T:
         return pool.submit(call).result(timeout=seconds)
     except TimeoutError as exc:
         raise CheckUnavailableError(f"{source}: no answer within {seconds:g} s") from exc
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
         # ValueError covers a body that is not JSON, a content field that is not base64 and bytes that are not UTF-8; KeyError a reply
-        # without the field the client reads. The lookups only feed advisory notes, so none of them may fail the submission.
+        # without the field the client reads; TypeError and AttributeError a field or entry of the wrong type (`Resources: null`, a null
+        # in the list). The lookups only feed advisory notes, so none of them may fail the submission.
         raise CheckUnavailableError(f"{source}: {type(exc).__name__}") from exc
     finally:
         pool.shutdown(wait=False)

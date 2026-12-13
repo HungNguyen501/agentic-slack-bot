@@ -1,6 +1,6 @@
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -97,6 +97,25 @@ def test_base_rules_text_turns_an_answer_that_cannot_be_read_into_check_unavaila
 def test_workspace_group_names_turns_an_answer_that_is_not_json_into_check_unavailable():
     with (
         patch("infra.clients.access_control_lookups.list_scim_resources", autospec=True, side_effect=ValueError("Expecting value")),
+        pytest.raises(CheckUnavailableError, match="Databricks"),
+    ):
+        access_control_lookups.workspace_group_names(7.0)
+
+
+@pytest.mark.parametrize("body", [{"Resources": None}, [], None], ids=["null-resources", "body-is-a-list", "body-is-null"])
+def test_workspace_group_names_turns_a_listing_of_the_wrong_shape_into_check_unavailable(body):
+    response = MagicMock(spec=httpx.Response)
+    response.json.return_value = body
+    with (
+        patch("infra.clients.databricks.scim.httpx.get", autospec=True, return_value=response),
+        pytest.raises(CheckUnavailableError, match="Databricks"),
+    ):
+        access_control_lookups.workspace_group_names(7.0)
+
+
+def test_workspace_group_names_turns_a_null_entry_of_the_listing_into_check_unavailable():
+    with (
+        patch("infra.clients.access_control_lookups.list_scim_resources", autospec=True, return_value=[None]),
         pytest.raises(CheckUnavailableError, match="Databricks"),
     ):
         access_control_lookups.workspace_group_names(7.0)
