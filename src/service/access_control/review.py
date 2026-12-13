@@ -5,7 +5,7 @@ user chose exact-keyword detection over LLM-inferred intent, so this is plain, t
 control flow rather than another agent tool.
 """
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
@@ -176,8 +176,42 @@ def _decide(bot: BotConfig, channel: str, thread_ts: str, user_id: str | None, d
     return _approve(bot, row, channel, user_id)
 
 
+@dataclass(frozen=True)
+class _Resolved:
+    """The principal a rule is written for: its display name, the principal (applicationId or email), the service principal id (None for a
+    user) and, when the approval reactivated a principal, a note on the group memberships it kept."""
+
+    display_name: str
+    principal: str
+    service_principal_id: str | None
+    warning: str = ""
+
+
 def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str) -> str:
-    """Resolve the principal, open the data-platform PR, and mark the request approved."""
+    """Resolve the principal, open the data-platform PR, and mark the request approved. Everything that can refuse runs first (`_preflight`),
+    before the principal is touched."""
+    preflight = _preflight(bot, row)
+    if isinstance(preflight, str):
+        return preflight
+    repo, existing_emails = preflight
+
+    resolved = _resolve_principal(row)
+    if isinstance(resolved, str):
+        return resolved
+    pr_url = _publish(repo, row, resolved, existing_emails)
+
+    log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
+    return (
+        f"Request `{row.id}` approved by <@{approver_id}>. PR opened: {pr_url}\n"
+        "Merging this PR on GitHub applies the change — merging to the base branch triggers "
+        f"{repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
+        "deploy step is needed; just approve and merge the PR itself once it looks right." + resolved.warning
+    )
+
+
+def _preflight(bot: BotConfig, row: AccessRequest) -> tuple[DataPlatformRepo, set[str]] | str:
+    """The repository settings and the people with a rule on the base branch, or the reply that refuses the approval. Nothing is created or
+    written before this returns: a refusal, or an unreachable repository, leaves nothing to clean up."""
     # Re-validate against access_request_categories rather than trusting the submission-time
     # snapshot — the category or this channel's entry in it may have been revoked since the
     # request was submitted, and approval is what actually writes to the data-platform repo.
@@ -188,14 +222,22 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
             f"so I can't approve `{row.id}`. Please reach out to your data team directly."
         )
 
-    # Before anything is created: a missing or broken skill must refuse the approval, not leave a service principal behind.
+    # A missing or broken skill must refuse the approval, not leave a service principal behind.
     repo = data_platform_repo.repo_settings_or_refusal()
     if isinstance(repo, str):
         return repo
 
-    # Also before anything is created: the base branch's rules file is read here, so an unreachable repository or a wrong path in the skill
-    # fails the approval while there is still nothing to clean up (opening the pull request reads it again later only to classify entries).
-    existing_emails = data_platform_repo.base_rule_emails(repo)
+    # A ticket is one branch and pull request, edited under one set of settings: another approval under other settings would write to a
+    # different file or base than the requests already on it, which a cancel of those would then refuse. Requests whose pull request is
+    # merged are done with and don't count.
+    conflicting = [
+        r.id
+        for r in list_approved_access_requests(row.ticket_id)
+        if r.id != row.id and r.repo_settings != asdict(repo) and not data_platform_repo.request_pull_request_merged(r.repo_settings, r.pr_url)
+    ]
+    if conflicting:
+        return AccessControlConfigs.APPROVE_TICKET_SETTINGS_CHANGED.format(id=row.id, ticket=row.ticket_id, others=", ".join(f"`{i}`" for i in conflicting))
+
     try:
         data_platform_repo.check_open_pull_request(repo, row.ticket_id)
     except PullRequestBaseError as exc:
@@ -203,13 +245,14 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
             id=row.id, pr_url=exc.pr_url, ticket=row.ticket_id, base=exc.base, expected=repo.base_branch
         )
 
-    resolved = _resolve_principal(row)
-    if isinstance(resolved, str):
-        return resolved
-    display_name, principal, service_principal_id = resolved
+    # The base branch's rules file is read here too, so a wrong path in the skill fails the approval while there is nothing to clean up
+    # (opening the pull request reads it again later only to classify entries).
+    return repo, data_platform_repo.base_rule_emails(repo)
 
-    verified = to_verified(row, display_name, principal)
-    rules_entry = format_rules_entry(verified)
+
+def _publish(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved, existing_emails: set[str]) -> str:
+    """Open (or update) the ticket's pull request with this request's rule, then record the approval; returns the pull request's url."""
+    verified = to_verified(row, resolved.display_name, resolved.principal)
     sp_snapshot = (
         format_service_principals_snapshot(service_principals.list_service_principals())
         if row.principal_type == "Service principals"
@@ -217,25 +260,19 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
     )
     pr_title, pr_body = _pull_request_text(row, verified, existing_emails)
 
-    pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, row.user_email, rules_entry, sp_snapshot, pr_title, pr_body)
+    pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, row.user_email, format_rules_entry(verified), sp_snapshot, pr_title, pr_body)
     _follow_replaced_pull_request(repo, row, pr_url)
 
     update_access_request_status(
         row.id,
         "approved",
         pr_url=pr_url,
-        service_principal_id=service_principal_id,
-        principal=principal,
-        display_name=display_name,
+        service_principal_id=resolved.service_principal_id,
+        principal=resolved.principal,
+        display_name=resolved.display_name,
         repo_settings=asdict(repo),
     )
-    log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
-    return (
-        f"Request `{row.id}` approved by <@{approver_id}>. PR opened: {pr_url}\n"
-        "Merging this PR on GitHub applies the change — merging to the base branch triggers "
-        f"{repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
-        "deploy step is needed; just approve and merge the PR itself once it looks right."
-    )
+    return pr_url
 
 
 def _follow_replaced_pull_request(repo: DataPlatformRepo, row: AccessRequest, pr_url: str) -> None:
@@ -247,9 +284,9 @@ def _follow_replaced_pull_request(repo: DataPlatformRepo, row: AccessRequest, pr
         replace_ticket_pr_urls(row.ticket_id, closed, pr_url)
 
 
-def _resolve_principal(row: AccessRequest) -> tuple[str, str, str | None] | str:
-    """The (display name, principal, service principal id) the rule is written for, creating the service principal when the request asks for one,
-    or the reply that refuses the approval."""
+def _resolve_principal(row: AccessRequest) -> _Resolved | str:
+    """The principal the rule is written for, creating the service principal when the request asks for one, or the reply that refuses the
+    approval."""
     if row.principal_type == "Service principals":
         # The record says this approval made the principal before it does (a failure in between would otherwise leave a retry finding it
         # active, and a later cancel would never deactivate it). A failed approval may leave the flag set; it counts only once approved.
@@ -260,16 +297,18 @@ def _resolve_principal(row: AccessRequest) -> tuple[str, str, str | None] | str:
             mark_provisioned(row.id)
 
         sp = service_principals.find_or_create_service_principal(row.user_email, before_change=before_change)
+        warning = ""
         if changed:
             # Ownership is of this very principal: its id is recorded now, not only when the approval ends, so a failure in the group
             # memberships or the pull request below can't leave a flag that names no principal.
             record_principal_id(row.id, sp["id"])
+            warning = _retained_groups_warning(sp, row)
         elif row.service_principal_provisioned and row.service_principal_id != sp["id"]:
             # An earlier attempt of this approval made a principal and failed; the one found now is another (an administrator replaced it, or
             # the attempt failed before recording which), and the approval is about to record this one as its principal.
             clear_provisioned(row.id)
         service_principals.add_to_groups(sp, row.groups)
-        return sp["displayName"], sp["applicationId"], sp["id"]
+        return _Resolved(sp["displayName"], sp["applicationId"], sp["id"], warning)
 
     # Submission only warned if the user wasn't found (so the request could still reach
     # review) — re-verify for real here, since approval is what actually writes the
@@ -280,7 +319,17 @@ def _resolve_principal(row: AccessRequest) -> tuple[str, str, str | None] | str:
             f"Cannot approve `{row.id}` — user `{row.user_email}` still doesn't exist in Databricks. "
             "Verify the email and try approving again once it does."
         )
-    return record.get("userName", row.user_email), row.user_email, None
+    return _Resolved(record.get("userName", row.user_email), row.user_email, None)
+
+
+def _retained_groups_warning(sp: dict, row: AccessRequest) -> str:
+    """A line for the reply when a reactivated principal still belongs to groups this request did not ask for: a cancel only deactivates a
+    principal and leaves its memberships, so reactivating it brings back those of earlier requests. They are told, not removed: the bot
+    can't tell which of them an administrator manages by hand."""
+    kept = sorted(str(g.get("display")) for g in sp.get("groups", []) if g.get("display") and g.get("display") not in row.groups)
+    if not kept:
+        return ""
+    return AccessControlConfigs.APPROVE_REACTIVATED_GROUPS.format(name=sp.get("displayName"), kept=", ".join(f"`{g}`" for g in kept))
 
 
 def _pull_request_text(row: AccessRequest, verified: VerifiedAccessRequest, existing_emails: set[str]) -> tuple[str, str]:

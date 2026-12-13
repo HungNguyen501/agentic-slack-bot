@@ -87,6 +87,20 @@ def test_a_deeply_nested_file_is_unreadable_not_a_crash(deep):
     assert has_rule_for_principal(deep, ENTRY, "jane@example.com") is True
 
 
+MALFORMED_SCALAR = "rules:\n  - user_email: jane@example.com\n    principal: app-1\n    expires: 2026-13-01\n"
+
+
+def test_rule_emails_reports_a_value_that_cannot_be_constructed_as_an_unavailable_check():
+    with pytest.raises(CheckUnavailableError):
+        rule_emails(MALFORMED_SCALAR)
+
+
+def test_the_rule_checks_cannot_verify_absence_in_a_file_with_a_value_that_cannot_be_constructed():
+    assert holds_rule(MALFORMED_SCALAR, ENTRY, "jane@example.com") is True
+    assert has_unexplained_rule(MALFORMED_SCALAR, "jane@example.com", ["rules:\n" + ENTRY]) is True
+    assert has_rule_for_principal(MALFORMED_SCALAR, ENTRY, "jane@example.com") is True
+
+
 def test_has_rule_for_principal_sees_a_rule_whose_access_was_edited():
     edited = "rules:\n  - display_name: svc-jane-x\n    user_email: JANE@example.com\n    principal: app-1\n    allowed_value: WIDER\n"
 

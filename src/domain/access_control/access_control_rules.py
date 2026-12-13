@@ -27,7 +27,11 @@ def _load(text: str) -> object:
         raise yaml.YAMLError("the rules file is nested too deeply")
     if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(text, Loader=_LOADER)):
         raise yaml.YAMLError("aliases are not supported in a rules file")
-    return yaml.load(text, Loader=_LOADER)
+    try:
+        return yaml.load(text, Loader=_LOADER)
+    except (ValueError, OverflowError) as exc:
+        # The constructors of typed scalars (a date such as 2026-13-01, a huge float) raise these rather than a YAMLError.
+        raise yaml.YAMLError(f"a value of the rules file can't be read: {exc}") from exc
 
 
 def _nesting(text: str) -> int:

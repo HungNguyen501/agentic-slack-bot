@@ -76,6 +76,15 @@ class AccessControlConfigs:
         "Can't approve `{id}`: the open pull request {pr_url} of ticket `{ticket}` targets `{base}`, but the `data-platform-repo` skill names "
         "`{expected}` as the base branch now. Nothing was changed. Put the old base branch back, or close that pull request, and approve again."
     )
+    APPROVE_TICKET_SETTINGS_CHANGED = (
+        "Can't approve `{id}`: request(s) {others} already on ticket `{ticket}` were approved under other `data-platform-repo` settings than the "
+        "skill names now, and one ticket is one pull request edited under one set of settings. Nothing was changed. Put the old settings back, "
+        "or finish or cancel those requests first, then approve again."
+    )
+    APPROVE_REACTIVATED_GROUPS = (
+        "\n:warning: `{name}` was inactive and is active again; it is still a member of {kept} from earlier requests (cancelling a request leaves "
+        "a principal's groups). Remove it from those in Databricks if they should not apply to this request."
+    )
     CANCEL_SETTINGS_UNKNOWN = (
         "Request `{id}` was not cancelled: the repository settings its approval of {pr_url} used were not recorded, so its rule can't be looked for "
         "with certainty. Nothing was changed. Take the rule off the pull request by hand."

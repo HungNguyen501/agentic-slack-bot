@@ -189,6 +189,46 @@ def closed_pull_request_urls(repo: DataPlatformRepo, pr_urls: set[str]) -> list[
     return closed
 
 
+def check_retained_rules(repo: DataPlatformRepo, ticket_id: str, user_email: str, other_entries: list[str]) -> None:
+    """For a cancel that leaves the request's rule on the branch (it is shared, or the base branch has it): check that the branch holds nothing
+    else for this person than the base branch and the other requests on the ticket account for, so an edited rule can't stay in the pull request
+    behind a cancel that reports success.
+
+    Raises:
+        RuleNotRemovableError: See `remove_rule`.
+    """
+    branch = _branch_name(ticket_id)
+    found = github.try_get_file(repo, repo.rules_path, branch)
+    if found is None:
+        _refuse_missing_rules_file(repo, branch)
+        return
+    base_content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
+    if has_unexplained_rule(found[0], user_email, [base_content, *other_entries]):
+        raise RuleNotRemovableError(f"{branch} holds a rule for {user_email} that was not appended by an approval of this ticket")
+
+
+def _refuse_missing_rules_file(repo: DataPlatformRepo, branch: str) -> None:
+    """A branch that is gone has nothing to check or remove. A branch that exists without the rules file the skill names now is not the one the
+    approval wrote to (the skill's path changed), and treating that as "removed" would leave the rule in the open pull request."""
+    if github.branch_exists(repo, branch):
+        raise RuleNotRemovableError(f"{repo.rules_path} is not on {branch}: the rules path in the skill changed since the approval")
+
+
+def request_pull_request_merged(settings: dict | None, pr_url: str | None) -> bool:
+    """Whether the pull request a request recorded is merged, read under the settings that request was approved with (they may name another
+    repository than the skill does now). False when it can't be told: no settings, no recorded pull request, or one in another repository."""
+    number = pull_request_number(pr_url)
+    if settings is None or number is None:
+        return False
+    try:
+        approved_with = DataPlatformRepo(**settings)
+    except TypeError:
+        return False
+    if not pull_request_in_repo(pr_url, GithubConfigs.OWNER, approved_with.name):
+        return False
+    return pull_request_state(approved_with, number) == "merged"
+
+
 def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, user_email: str, other_entries: list[str]) -> bool:
     """Remove a request's rule from the ticket's branch.
 
@@ -211,10 +251,7 @@ def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, u
     branch = _branch_name(ticket_id)
     found = github.try_get_file(repo, repo.rules_path, branch)
     if found is None:
-        # A branch that is gone has nothing to remove. A branch that exists without the rules file the skill names now is not the one the
-        # approval wrote to (the skill's path changed), and treating that as "removed" would leave the rule in the open pull request.
-        if github.branch_exists(repo, branch):
-            raise RuleNotRemovableError(f"{repo.rules_path} is not on {branch}: the rules path in the skill changed since the approval")
+        _refuse_missing_rules_file(repo, branch)
         return False
     content, sha = found
     updated = remove_rules_entry(content, rules_entry_text)

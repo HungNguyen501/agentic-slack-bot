@@ -65,21 +65,20 @@ def _confirm(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: st
         return checked
     row, plan, repo = checked
 
-    if plan.rule_action == "remove":
-        try:
-            _remove_rule(repo, row)
-        except RuleNotRemovableError:
-            return AccessControlConfigs.CANCEL_RULE_NOT_REMOVABLE.format(id=row.id, pr_url=row.pr_url)
-    # The order is deliberate. The rule is off the branch first, so a merge from here on deploys without it. The state is read again next, before
-    # anything irreversible, for any pull request that was not merged when read first (a closed one can be reopened and merged): a merge
-    # between the check and the rule's removal made the rule live, and the principal must stay. Only then is the principal deactivated and
-    # the pull request closed. A merge in the last moments between that read and the close is not prevented (GitHub has no compare-and-set
-    # for it), but it merges a branch the rule is already gone from, so it deploys nothing this cancel was meant to take back.
+    try:
+        _settle_rule(repo, row, plan)
+    except RuleNotRemovableError:
+        return AccessControlConfigs.CANCEL_RULE_NOT_REMOVABLE.format(id=row.id, pr_url=row.pr_url)
+    # The order is deliberate. The rule is off the branch first (or checked, when it stays), so a merge from here on deploys without it; then
+    # the pull request is closed or refreshed, and only then is its state read again, before anything irreversible, for any pull request that
+    # was not merged when read first (a closed one can be reopened and merged): a merge up to this point made the rule live, and the principal
+    # must stay. Last the principal is deactivated. Closing before the read means a merge between the read and a later close can't happen at
+    # all for a pull request the cancel closes; for one it leaves open (a shared ticket), the merge is of a branch the rule is gone from.
+    _close_or_refresh(repo, row, plan)
     if plan.pr_number is not None and plan.pr_state != "merged" and data_platform_repo.pull_request_state(repo, plan.pr_number) == "merged":
         return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
     if plan.deactivate_principal:
         service_principals.deactivate_service_principal(row.service_principal_id)
-    _close_or_refresh(repo, row, plan)
 
     if not cancel_access_request(row.id, user_id):
         return AccessControlConfigs.CANCEL_ALREADY_DONE.format(id=row.id)
@@ -166,9 +165,19 @@ def _rule_still_needed(repo: DataPlatformRepo, row: AccessRequest, others_on_tic
     return any(_entry(other) == entry for other in others_on_ticket) or data_platform_repo.rule_on_base_branch(repo, entry, row.user_email)
 
 
-def _remove_rule(repo: DataPlatformRepo, row: AccessRequest) -> None:
+def _settle_rule(repo: DataPlatformRepo, row: AccessRequest, plan: CancelPlan) -> None:
+    """Take the rule off the ticket's branch, or, when it stays (shared with another request, or already on the base branch), check that the
+    branch holds nothing else for this person that no approval accounts for.
+
+    Raises:
+        RuleNotRemovableError: See `data_platform_repo.remove_rule`.
+    """
+    if plan.rule_action == "none":
+        return
     others = [_entry(other) for other in list_approved_access_requests(row.ticket_id) if other.id != row.id]
-    if not data_platform_repo.remove_rule(repo, row.ticket_id, _entry(row), row.user_email, others):
+    if plan.rule_action == "keep":
+        data_platform_repo.check_retained_rules(repo, row.ticket_id, row.user_email, others)
+    elif not data_platform_repo.remove_rule(repo, row.ticket_id, _entry(row), row.user_email, others):
         log.info("Rule of access request %s is not on the ticket's branch: an earlier attempt removed it, or the branch is gone", row.id)
 
 

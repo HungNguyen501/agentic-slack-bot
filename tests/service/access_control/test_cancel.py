@@ -33,6 +33,7 @@ def world_fixture():
         "base_emails": "data_platform_repo.base_rule_emails",
         "rule_on_base": "data_platform_repo.rule_on_base_branch",
         "rule_in_merged": "data_platform_repo.rule_in_merged_pull_request",
+        "check_retained": "data_platform_repo.check_retained_rules",
         "deactivate": "service_principals.deactivate_service_principal",
         "list_principals": "service_principals.list_service_principals",
     }
@@ -299,7 +300,6 @@ def test_a_merge_after_the_check_stops_the_cancel_before_the_principal_is_deacti
 
     assert "already merged" in reply
     world.deactivate.assert_not_called()
-    world.discard_branch.assert_not_called()
     world.mark_cancelled.assert_not_called()
 
 
@@ -361,8 +361,54 @@ def test_a_closed_pull_request_that_was_reopened_and_merged_during_the_cancel_st
     world.remove_rule.assert_called_once()  # its rule was already off the branch, so the merge deployed nothing of it
     assert "already merged" in reply
     world.deactivate.assert_not_called()
-    world.discard_branch.assert_not_called()
     world.mark_cancelled.assert_not_called()
+
+
+def test_the_pull_request_is_closed_before_its_state_is_read_for_the_last_time_and_the_principal_is_deactivated_after(world):
+    order = []
+    world.discard_branch.side_effect = lambda *a, **k: order.append("close")
+    world.pr_state.side_effect = lambda *a: order.append("read") or "open"
+    world.deactivate.side_effect = lambda *a: order.append("deactivate")
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert order == ["read", "close", "read", "deactivate"]
+
+
+def test_a_merge_between_the_last_read_and_the_close_of_a_kept_rule_stops_the_cancel_before_the_principal_is_deactivated(world):
+    world.rule_on_base.return_value = True  # the rule stays, so a merge would deploy it
+    world.pr_state.side_effect = ["open", "merged"]
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.check_retained.assert_called_once()
+    world.remove_rule.assert_not_called()
+    assert "already merged" in reply
+    world.deactivate.assert_not_called()
+    world.mark_cancelled.assert_not_called()
+
+
+def test_a_kept_rule_is_checked_on_the_branch_and_an_unexplained_rule_refuses_the_cancel_before_anything_changes(world):
+    world.rule_on_base.return_value = True
+    world.check_retained.side_effect = RuleNotRemovableError("edited")
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert "can't be taken off the branch" in reply
+    world.deactivate.assert_not_called()
+    world.discard_branch.assert_not_called()
+    world.refresh.assert_not_called()
+    world.mark_cancelled.assert_not_called()
+
+
+def test_a_rule_shared_with_another_request_is_checked_against_that_requests_entry(world):
+    other = access_request(id="22222222-2222-4222-8222-222222222222", user_email="jane@example.com")
+    world.on_ticket.return_value = [access_request(), other]
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert world.check_retained.call_args.args[:3] == (REPO, "CENG-1689", "jane@example.com")
+    assert len(world.check_retained.call_args.args[3]) == 1
 
 
 def test_a_pull_request_of_another_repository_than_the_settings_names_is_refused_without_reading_it(world):

@@ -34,6 +34,7 @@ def world_fixture():
         "clear_flag": "clear_provisioned",
         "closed_urls": "data_platform_repo.closed_pull_request_urls",
         "check_open_pr": "data_platform_repo.check_open_pull_request",
+        "pr_merged": "data_platform_repo.request_pull_request_merged",
         "set_status": "update_access_request_status",
         "lock": "decision_lock",
         "get_request": "get_access_request",
@@ -48,6 +49,7 @@ def world_fixture():
         w.base_emails.return_value = set()
         w.approved_on_ticket.return_value = []
         w.closed_urls.return_value = []
+        w.pr_merged.return_value = False
         w.open_pr.return_value = "https://github.com/100xteam-ai/data-platform/pull/9"
         yield w
 
@@ -75,6 +77,91 @@ def test_an_open_pull_request_on_another_base_branch_refuses_the_approval_before
     world.find_or_create.assert_not_called()
     world.open_pr.assert_not_called()
     world.set_status.assert_not_called()
+
+
+OLD = {"name": "data-platform", "base_branch": "main", "rules_path": "configs/old-rules.yaml", "service_principals_path": "configs/principals.yaml"}
+
+
+@pytest.mark.parametrize("earlier", [OLD, None], ids=["other-settings", "settings-never-recorded"])
+def test_an_earlier_request_on_the_ticket_approved_under_other_settings_refuses_the_approval_before_anything_is_created(world, earlier):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", repo_settings=earlier)]
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    assert "`r-old`" in reply
+    assert "approved under other `data-platform-repo` settings" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.replace_urls.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_a_closed_pull_request_replaced_after_a_settings_change_is_refused_too_instead_of_repointing_requests_that_would_then_refuse_to_cancel(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", pr_url=CLOSED_PR, repo_settings=OLD)]
+    world.closed_urls.return_value = [CLOSED_PR]
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    assert "approved under other" in reply
+    world.open_pr.assert_not_called()
+    world.replace_urls.assert_not_called()
+
+
+def test_an_earlier_request_whose_pull_request_is_merged_does_not_stop_a_later_approval_under_new_settings(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", pr_url=MERGED_PR, repo_settings=OLD)]
+    world.pr_merged.return_value = True
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    world.pr_merged.assert_called_once_with(OLD, MERGED_PR)
+    assert "approved by <@UREV>" in reply
+
+
+def test_earlier_requests_under_the_same_settings_are_not_looked_up_on_github(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-same", repo_settings=asdict(REPO))]
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    world.pr_merged.assert_not_called()
+
+
+def test_reactivating_a_principal_tells_the_reviewer_which_groups_it_kept_from_earlier_requests(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {
+            "displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1",
+            "groups": [{"display": "gpt-users"}, {"display": "group-a"}],
+        }  # fmt: skip
+
+    world.find_or_create.side_effect = reactivate
+
+    reply = review._approve(BOT, access_request(status="pending", groups=["gpt-users"]), "C1", "UREV")
+
+    assert ":warning:" in reply
+    assert "`group-a`" in reply
+    assert "`gpt-users`" not in reply
+
+
+def test_a_reactivated_principal_with_only_the_requested_groups_adds_no_warning(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "groups": [{"display": "gpt-users"}]}
+
+    world.find_or_create.side_effect = reactivate
+
+    reply = review._approve(BOT, access_request(status="pending", groups=["gpt-users"]), "C1", "UREV")
+
+    assert ":warning:" not in reply
+
+
+def test_a_principal_that_was_already_active_adds_no_group_warning_even_with_other_groups(world):
+    world.find_or_create.return_value = {
+        "displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "groups": [{"display": "group-a"}],
+    }  # fmt: skip
+
+    reply = review._approve(BOT, access_request(status="pending", groups=["gpt-users"]), "C1", "UREV")
+
+    assert ":warning:" not in reply
 
 
 def test_an_approval_opens_the_pull_request_with_the_settings_and_names_the_repository_in_its_reply(world):

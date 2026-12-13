@@ -346,3 +346,64 @@ def test_a_rule_edited_before_the_merge_still_counts_as_merged():
         gh.try_get_file.return_value = (edited, "blob")
 
         assert data_platform_repo.rule_in_merged_pull_request(REPO, 287, ENTRY, "jane@example.com") is True
+
+
+def test_check_retained_rules_accepts_a_branch_that_holds_only_what_the_base_and_the_other_requests_account_for():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = ("rules:\n" + ENTRY, "sha")
+        gh.get_file.return_value = ("rules:\n" + ENTRY, "base-sha")
+
+        data_platform_repo.check_retained_rules(REPO, "CENG-1", "jane@example.com", [])
+
+    gh.update_file.assert_not_called()
+
+
+def test_check_retained_rules_refuses_a_rule_that_was_edited_on_the_branch():
+    edited = "rules:\n  - display_name: svc-jane-edited\n    user_email: jane@example.com\n    principal: app-1\n    allowed_value: WIDER\n"
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = (edited, "sha")
+        gh.get_file.return_value = ("rules:\n" + ENTRY, "base-sha")
+
+        with pytest.raises(RuleNotRemovableError):
+            data_platform_repo.check_retained_rules(REPO, "CENG-1", "jane@example.com", [ENTRY])
+
+
+@pytest.mark.parametrize(("branch_exists", "raises"), [(True, True), (False, False)], ids=["no-rules-file-on-a-branch", "branch-gone"])
+def test_check_retained_rules_without_the_rules_file(branch_exists, raises):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = None
+        gh.branch_exists.return_value = branch_exists
+
+        if raises:
+            with pytest.raises(RuleNotRemovableError, match="rules path in the skill changed"):
+                data_platform_repo.check_retained_rules(REPO, "CENG-1", "jane@example.com", [])
+        else:
+            data_platform_repo.check_retained_rules(REPO, "CENG-1", "jane@example.com", [])
+
+
+OLD_SETTINGS = {"name": "old-repo", "base_branch": "main", "rules_path": "r.yaml", "service_principals_path": "p.yaml"}
+
+
+def test_a_requests_pull_request_is_read_under_the_settings_it_was_approved_with():
+    with patch("service.access_control.data_platform_repo.pull_request_state", autospec=True, return_value="merged") as state:
+        merged = data_platform_repo.request_pull_request_merged(OLD_SETTINGS, "https://github.com/100xteam-ai/old-repo/pull/7")
+
+    assert merged is True
+    state.assert_called_once_with(data_platform_repo.DataPlatformRepo(**OLD_SETTINGS), 7)
+
+
+@pytest.mark.parametrize(
+    ("settings", "url"),
+    [
+        (None, "https://github.com/100xteam-ai/old-repo/pull/7"),
+        (OLD_SETTINGS, None),
+        (OLD_SETTINGS, "https://github.com/100xteam-ai/another-repo/pull/7"),
+        ({"name": "old-repo"}, "https://github.com/100xteam-ai/old-repo/pull/7"),
+    ],
+    ids=["no-settings", "no-url", "url-in-another-repository", "settings-of-another-shape"],
+)
+def test_a_pull_request_that_cannot_be_located_is_not_taken_for_merged(settings, url):
+    with patch("service.access_control.data_platform_repo.pull_request_state", autospec=True) as state:
+        assert data_platform_repo.request_pull_request_merged(settings, url) is False
+
+    state.assert_not_called()
