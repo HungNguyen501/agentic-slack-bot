@@ -83,3 +83,20 @@ def test_workspace_group_names_stops_waiting_when_the_whole_call_passes_the_dead
         release.set()
 
     assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("error", [ValueError("not json"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"), KeyError("content")])
+def test_base_rules_text_turns_an_answer_that_cannot_be_read_into_check_unavailable(error):
+    with (
+        patch("infra.clients.access_control_lookups.github.get_file", autospec=True, side_effect=error),
+        pytest.raises(CheckUnavailableError, match="GitHub"),
+    ):
+        access_control_lookups.base_rules_text(REPO, 5.0)
+
+
+def test_workspace_group_names_turns_an_answer_that_is_not_json_into_check_unavailable():
+    with (
+        patch("infra.clients.access_control_lookups.list_scim_resources", autospec=True, side_effect=ValueError("Expecting value")),
+        pytest.raises(CheckUnavailableError, match="Databricks"),
+    ):
+        access_control_lookups.workspace_group_names(7.0)

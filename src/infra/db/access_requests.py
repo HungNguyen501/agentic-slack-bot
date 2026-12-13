@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from domain.access_control.errors import DecisionBusyError
 from infra.db.connection import connect
@@ -45,6 +46,8 @@ class AccessRequest:
     service_principal_provisioned: bool = False
     cancelled_by: str | None = None
     cancelled_at: datetime | None = None
+    # The repository settings the approval used (`DataPlatformRepo` as a dict), None for requests approved before it was recorded.
+    repo_settings: dict | None = None
 
 
 def _columns() -> str:
@@ -77,6 +80,7 @@ def _row_to_access_request(row: Any) -> AccessRequest:
         service_principal_provisioned=bool(row.get("service_principal_provisioned")),
         cancelled_by=row.get("cancelled_by"),
         cancelled_at=row.get("cancelled_at"),
+        repo_settings=row.get("repo_settings"),
         expires_at=row["expires_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -189,6 +193,7 @@ def update_access_request_status(
     service_principal_id: str | None = None,
     principal: str | None = None,
     display_name: str | None = None,
+    repo_settings: dict | None = None,
 ) -> None:
     """Update an access request's status and, on approval, the resolved principal fields.
 
@@ -200,14 +205,16 @@ def update_access_request_status(
             principal, set on approval for the "Service principals" path only.
         principal: The resolved principal identifier (applicationId or user email).
         display_name: The resolved display name.
+        repo_settings: The data-platform repository settings the approval used, set on approval.
     """
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE access_requests SET status = %s, pr_url = COALESCE(%s, pr_url), "
             "service_principal_id = COALESCE(%s, service_principal_id), "
-            "principal = COALESCE(%s, principal), display_name = COALESCE(%s, display_name) "
+            "principal = COALESCE(%s, principal), display_name = COALESCE(%s, display_name), "
+            "repo_settings = COALESCE(%s, repo_settings) "
             "WHERE id = %s",
-            (status, pr_url, service_principal_id, principal, display_name, id),
+            (status, pr_url, service_principal_id, principal, display_name, Jsonb(repo_settings) if repo_settings is not None else None, id),
         )
 
 
@@ -252,6 +259,12 @@ def other_request_provisioned(email: str, exclude_id: str, service_principal_id:
             (email, exclude_id, service_principal_id),
         )
         return bool(cur.fetchone()["provisioned"])
+
+
+def clear_provisioned(id: str) -> None:
+    """Forget that this request's approval made its service principal: a retry found another one in its place that it did not make."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE access_requests SET service_principal_provisioned = false WHERE id = %s", (id,))
 
 
 def record_principal_id(id: str, service_principal_id: str) -> None:

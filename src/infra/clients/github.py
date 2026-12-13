@@ -114,10 +114,18 @@ def ensure_branch(repo: DataPlatformRepo, branch: str) -> None:
     resp.raise_for_status()
 
 
-def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, message: str) -> None:
-    """Create or overwrite a file on `branch` with `content` (a single commit on that branch)."""
-    found = try_get_file(repo, path, branch)
-    sha = found[1] if found else None
+def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, message: str, expected_sha: str | None = None) -> None:
+    """Create or overwrite a file on `branch` with `content` (a single commit on that branch).
+
+    Args:
+        expected_sha: The blob sha of the version the content was made from. GitHub then refuses the write (409) when the file changed since,
+            instead of overwriting the newer version; without it the file's current sha is looked up and used, which is only right for a
+            caller that did not read the file first.
+    """
+    sha = expected_sha
+    if sha is None:
+        found = try_get_file(repo, path, branch)
+        sha = found[1] if found else None
 
     payload = {
         "message": message,
@@ -179,6 +187,13 @@ def get_pull_request(repo: DataPlatformRepo, number: int) -> tuple[str, bool]:
     resp.raise_for_status()
     data = resp.json()
     return data["state"], bool(data.get("merged"))
+
+
+def result_commit_sha(repo: DataPlatformRepo, number: int) -> str | None:
+    """The commit a merged pull request produced on its base branch (GitHub records it as `merge_commit_sha`), None when it has none."""
+    resp = httpx.get(f"{_api(repo)}/pulls/{number}", headers=_headers(repo), timeout=30.0)
+    resp.raise_for_status()
+    return resp.json().get("merge_commit_sha") or None
 
 
 def close_pull_request(repo: DataPlatformRepo, number: int) -> None:

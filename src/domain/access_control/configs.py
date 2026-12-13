@@ -72,6 +72,11 @@ class AccessControlConfigs:
         "that the approval did not add (someone edited it), or the rules file the `data-platform-repo` skill names now is not on that branch "
         "(its `rules_path` changed since the approval). Nothing was changed. Fix the pull request by hand, then confirm again."
     )
+    CANCEL_SETTINGS_CHANGED = (
+        "Request `{id}` was not cancelled: the `data-platform-repo` skill names another repository, branch or files than the approval of "
+        "{pr_url} used, so its rule could be looked for in the wrong place. Nothing was changed. Put the old settings back and confirm again, "
+        "or take the rule off the pull request by hand."
+    )
     DECISION_BUSY = "Another approval or cancel for ticket `{ticket}` or for `{email}` is running. Nothing was changed; try again in a minute."
     CANCEL_ALREADY_DONE = "Request `{id}` was already cancelled."
     CANCEL_PREVIEW = "Cancelling request `{id}` would:\n{steps}\nNothing has changed yet. Reply `confirm cancel {id}` to do it."

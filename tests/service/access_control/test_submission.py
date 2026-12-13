@@ -104,6 +104,16 @@ def test_read_lookups_reads_the_rules_and_the_groups_with_the_note_timeout():
     assert lookups == _Lookups({"bob@example.com"}, {"gpt-users"})
 
 
+def test_read_lookups_leaves_the_rules_unknown_when_the_file_is_not_valid_yaml():
+    with (
+        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
+        patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value="rules: [unclosed\n"),
+    ):
+        lookups = _read_lookups([])
+
+    assert lookups == _Lookups(None, None)
+
+
 def test_read_lookups_does_not_list_groups_when_none_are_requested():
     with (
         patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),

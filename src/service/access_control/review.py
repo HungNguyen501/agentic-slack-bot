@@ -5,6 +5,7 @@ user chose exact-keyword detection over LLM-inferred intent, so this is plain, t
 control flow rather than another agent tool.
 """
 import logging
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
@@ -16,6 +17,7 @@ from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
 from infra.db.access_requests import (
     AccessRequest,
+    clear_provisioned,
     decision_lock,
     get_access_request,
     list_approved_access_requests,
@@ -219,6 +221,7 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
         service_principal_id=service_principal_id,
         principal=principal,
         display_name=display_name,
+        repo_settings=asdict(repo),
     )
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
@@ -255,6 +258,10 @@ def _resolve_principal(row: AccessRequest) -> tuple[str, str, str | None] | str:
             # Ownership is of this very principal: its id is recorded now, not only when the approval ends, so a failure in the group
             # memberships or the pull request below can't leave a flag that names no principal.
             record_principal_id(row.id, sp["id"])
+        elif row.service_principal_provisioned and row.service_principal_id != sp["id"]:
+            # An earlier attempt of this approval made a principal and failed; the one found now is another (an administrator replaced it, or
+            # the attempt failed before recording which), and the approval is about to record this one as its principal.
+            clear_provisioned(row.id)
         service_principals.add_to_groups(sp, row.groups)
         return sp["displayName"], sp["applicationId"], sp["id"]
 

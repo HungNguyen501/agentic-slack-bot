@@ -1,5 +1,6 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from tests.support.access_requests import REPO, access_request
 
@@ -81,6 +82,7 @@ def test_the_pull_request_opens_on_the_branch_files_and_base_of_the_settings():
         (REPO, "configs/rules.yaml", "govern/CENG-1"),
         (REPO, "configs/principals.yaml", "govern/CENG-1"),
     ]
+    assert gh.update_file.call_args_list[0].kwargs["expected_sha"] == "sha"
     assert url == "https://github.com/o/r/pull/9"
 
 
@@ -114,11 +116,13 @@ ENTRY = "  - display_name: svc-jane\n    user_email: jane@example.com\n    princ
 def test_remove_rule_commits_the_file_without_the_entry():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = ("rules:\n" + ENTRY, "sha")
+        gh.get_file.return_value = ("rules:\n", "base-sha")
 
         removed = data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", [])
 
     assert removed is True
     assert gh.update_file.call_args.args[:4] == (REPO, "configs/rules.yaml", "govern/CENG-1", "rules:\n")
+    assert gh.update_file.call_args.kwargs["expected_sha"] == "sha"
 
 
 def test_remove_rule_is_false_when_an_earlier_attempt_already_removed_it():
@@ -224,3 +228,76 @@ def test_closed_pull_request_urls_keeps_only_those_of_this_repository_found_clos
         )
 
     assert closed == [PR_OPEN]
+
+
+def test_remove_rule_removes_a_duplicated_copy_too():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = ("rules:\n" + ENTRY + ENTRY, "sha")
+        gh.get_file.return_value = ("rules:\n", "base-sha")
+
+        assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", []) is True
+
+    assert gh.update_file.call_args.args[3] == "rules:\n"
+
+
+def test_remove_rule_refuses_before_writing_when_an_edited_copy_would_stay_on_the_branch():
+    edited_copy = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    allowed_value: WIDER\n"
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = ("rules:\n" + ENTRY + edited_copy, "sha")
+        gh.get_file.return_value = ("rules:\n", "base-sha")
+
+        with pytest.raises(RuleNotRemovableError):
+            data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", [])
+
+    gh.update_file.assert_not_called()
+
+
+def test_remove_rule_lets_a_write_conflict_propagate_so_a_file_edited_in_between_is_not_overwritten():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = ("rules:\n" + ENTRY, "sha-read")
+        gh.get_file.return_value = ("rules:\n", "base-sha")
+        gh.update_file.side_effect = httpx.HTTPStatusError("409", request=MagicMock(), response=MagicMock(status_code=409))
+
+        with pytest.raises(httpx.HTTPStatusError):
+            data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", [])
+
+    assert gh.update_file.call_args.kwargs["expected_sha"] == "sha-read"
+
+
+@pytest.mark.parametrize(
+    ("at_merge", "expected"),
+    [
+        ("rules:\n" + ENTRY, True),
+        ("rules:\n  - user_email: bob@example.com\n", False),
+    ],
+    ids=["rule-merged", "rule-left-out"],
+)
+def test_the_merged_result_is_read_at_the_commit_the_pull_request_produced(at_merge, expected):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.result_commit_sha.return_value = "abc123"
+        gh.try_get_file.return_value = (at_merge, "blob")
+
+        assert data_platform_repo.rule_in_merged_pull_request(REPO, 287, ENTRY, "jane@example.com") is expected
+
+    gh.result_commit_sha.assert_called_once_with(REPO, 287)
+    gh.try_get_file.assert_called_once_with(REPO, REPO.rules_path, "abc123")
+
+
+def test_a_rule_edited_on_the_base_branch_after_the_merge_does_not_change_what_the_merge_held():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.result_commit_sha.return_value = "abc123"
+        gh.try_get_file.return_value = ("rules:\n" + ENTRY, "blob")
+        gh.get_file.return_value = ("rules:\n  - user_email: jane@example.com\n    allowed_value: EDITED\n", "sha")
+
+        assert data_platform_repo.rule_in_merged_pull_request(REPO, 287, ENTRY, "jane@example.com") is True
+
+    gh.get_file.assert_not_called()
+
+
+@pytest.mark.parametrize(("sha", "file"), [(None, ("rules:\n", "blob")), ("abc123", None)], ids=["no-merge-commit", "no-rules-file-at-it"])
+def test_a_merged_result_that_cannot_be_read_counts_as_holding_the_rule(sha, file):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.result_commit_sha.return_value = sha
+        gh.try_get_file.return_value = file
+
+        assert data_platform_repo.rule_in_merged_pull_request(REPO, 287, ENTRY, "jane@example.com") is True

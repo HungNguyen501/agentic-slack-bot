@@ -100,6 +100,52 @@ def test_branch_exists_raises_on_another_error():
         github.branch_exists(REPO, "govern/CENG-1")
 
 
+def test_update_file_writes_against_the_sha_the_caller_read_and_does_not_look_the_file_up():
+    with (
+        patch("infra.clients.github.httpx.put", autospec=True) as put,
+        patch("infra.clients.github.try_get_file", autospec=True) as lookup,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        github.update_file(REPO, "rules.yaml", "govern/CENG-1", "new", "msg", expected_sha="blob-1")
+
+    lookup.assert_not_called()
+    assert put.call_args.kwargs["json"]["sha"] == "blob-1"
+
+
+def test_update_file_without_an_expected_sha_uses_the_current_one():
+    with (
+        patch("infra.clients.github.httpx.put", autospec=True) as put,
+        patch("infra.clients.github.try_get_file", autospec=True, return_value=("old", "blob-now")),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        github.update_file(REPO, "rules.yaml", "govern/CENG-1", "new", "msg")
+
+    assert put.call_args.kwargs["json"]["sha"] == "blob-now"
+
+
+def test_update_file_lets_a_conflict_with_a_newer_version_propagate():
+    refused = MagicMock(status_code=409)
+    refused.raise_for_status.side_effect = httpx.HTTPStatusError("409", request=MagicMock(), response=refused)
+
+    with (
+        patch("infra.clients.github.httpx.put", autospec=True, return_value=refused),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        github.update_file(REPO, "rules.yaml", "govern/CENG-1", "new", "msg", expected_sha="stale")
+
+
+@pytest.mark.parametrize(("body", "expected"), [({"merge_commit_sha": "abc123"}, "abc123"), ({"merge_commit_sha": None}, None), ({}, None)])
+def test_result_commit_sha_reads_the_commit_a_merged_pull_request_produced(body, expected):
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=MagicMock(json=MagicMock(return_value=body))) as get,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        assert github.result_commit_sha(REPO, 287) == expected
+
+    assert get.call_args.args[0].endswith("/pulls/287")
+
+
 def test_delete_branch_accepts_a_branch_that_is_already_gone():
     with (
         patch("infra.clients.github.httpx.delete", autospec=True, return_value=MagicMock(status_code=404)) as delete,

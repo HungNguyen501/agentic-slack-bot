@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+from dataclasses import asdict
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -30,6 +31,7 @@ def world_fixture():
         "mark_provisioned": "mark_provisioned",
         "replace_urls": "replace_ticket_pr_urls",
         "record_principal": "record_principal_id",
+        "clear_flag": "clear_provisioned",
         "closed_urls": "data_platform_repo.closed_pull_request_urls",
         "set_status": "update_access_request_status",
         "lock": "decision_lock",
@@ -137,6 +139,45 @@ def test_the_principal_this_approval_made_is_recorded_by_id_right_after_the_chan
 
     world.mark_provisioned.assert_called_once()
     world.record_principal.assert_called_once_with("11111111-1111-4111-8111-111111111111", "sp-new")
+
+
+def test_a_retry_that_finds_a_replacement_principal_does_not_keep_the_flag_of_the_one_it_made_before(world):
+    # The first attempt made sp-1 (flag and id recorded) and failed; an administrator replaced it, so the retry finds sp-1's replacement.
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id="sp-1")
+    world.find_or_create.return_value = {"displayName": "svc-jane@example.com", "applicationId": "app-2", "id": "sp-2"}
+
+    review._approve(BOT, row, "C1", "UREV")
+
+    world.clear_flag.assert_called_once_with(row.id)
+    assert world.set_status.call_args.kwargs["service_principal_id"] == "sp-2"
+
+
+def test_a_retry_that_finds_the_principal_it_made_before_keeps_the_flag(world):
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id="sp-1")
+
+    review._approve(BOT, row, "C1", "UREV")
+
+    world.clear_flag.assert_not_called()
+
+
+def test_a_retry_that_cannot_tell_which_principal_the_flag_was_for_drops_it(world):
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id=None)
+
+    review._approve(BOT, row, "C1", "UREV")
+
+    world.clear_flag.assert_called_once_with(row.id)
+
+
+def test_a_first_approval_that_found_an_active_principal_has_no_flag_to_clear(world):
+    review._approve(BOT, access_request(status="pending", service_principal_provisioned=False, service_principal_id=None), "C1", "UREV")
+
+    world.clear_flag.assert_not_called()
+
+
+def test_the_approval_records_the_repository_settings_it_used(world):
+    review._approve(BOT, access_request(status="pending"), "C1", "UREV")
+
+    assert world.set_status.call_args.kwargs["repo_settings"] == asdict(REPO)
 
 
 def test_a_principal_that_was_already_active_is_not_recorded_as_made_by_this_approval(world):

@@ -1,5 +1,6 @@
 import pytest
 
+from domain.access_control.errors import CheckUnavailableError
 from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, has_unexplained_rule, holds_rule, rule_emails
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 
@@ -42,6 +43,30 @@ def test_remove_rules_entry_undoes_what_format_rules_entry_appended():
     base = "rules:\n  - user_email: bob@example.com\n"
 
     assert remove_rules_entry(base + format_rules_entry(verified), format_rules_entry(verified)) == base
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        'rules:\n  - "user_email": jane@example.com\n',
+        "rules:\n  - {user_email: jane@example.com, principal: app-1}\n",
+        "rules:\n  - principal: app-1\n    user_email:   'JANE@example.com'   # kept\n",
+    ],
+    ids=["quoted-key", "flow-style", "comment-after"],
+)
+def test_rule_emails_reads_the_yaml_not_its_text(content):
+    assert rule_emails(content) == {"jane@example.com"}
+
+
+def test_rule_emails_refuses_a_file_that_is_not_yaml_instead_of_answering_nobody():
+    with pytest.raises(CheckUnavailableError):
+        rule_emails("rules: [unclosed\n")
+
+
+def test_remove_rules_entry_removes_every_whole_copy_of_the_entry():
+    content = "rules:\n" + ENTRY + "  - user_email: bob@example.com\n" + ENTRY
+
+    assert remove_rules_entry(content, ENTRY) == "rules:\n  - user_email: bob@example.com\n"
 
 
 @pytest.mark.parametrize("written", ['"Jane@Example.com"', "'Jane@Example.com'", "Jane@Example.com"])

@@ -93,6 +93,33 @@ def test_other_request_provisioned_looks_at_requests_that_made_this_very_princip
     assert params == ("Jane@Example.com", "11111111-1111-4111-8111-111111111111", "sp-1")
 
 
+def test_update_access_request_status_stores_the_repository_settings_the_approval_used():
+    settings = {"name": "data-platform", "base_branch": "trunk", "rules_path": "a.yaml", "service_principals_path": "b.yaml"}
+    with fake_connect() as cur:
+        access_requests.update_access_request_status("r1", "approved", pr_url="https://github.com/o/r/pull/9", repo_settings=settings)
+
+    sql, params = cur.execute.call_args.args
+    assert "repo_settings = COALESCE(%s, repo_settings)" in sql
+    assert params[5].obj == settings
+    assert params[-1] == "r1"
+
+
+def test_update_access_request_status_leaves_the_stored_settings_alone_without_new_ones():
+    with fake_connect() as cur:
+        access_requests.update_access_request_status("r1", "rejected")
+
+    assert cur.execute.call_args.args[1][5] is None
+
+
+def test_clear_provisioned_forgets_that_the_request_made_its_principal():
+    with fake_connect() as cur:
+        access_requests.clear_provisioned("r1")
+
+    sql, params = cur.execute.call_args.args
+    assert "service_principal_provisioned = false WHERE id = %s" in sql
+    assert params == ("r1",)
+
+
 def test_record_principal_id_sets_the_id_of_that_request():
     with fake_connect() as cur:
         access_requests.record_principal_id("r1", "sp-1")

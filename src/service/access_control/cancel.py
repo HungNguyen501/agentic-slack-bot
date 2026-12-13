@@ -3,6 +3,7 @@
 Like approve and reject, this bypasses the LLM agent loop (see `review.py`): a destructive change to access is exact-keyword control flow.
 """
 import logging
+from dataclasses import asdict
 
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
 from domain.access_control.cancel_plan import CancelPlan, describe_steps, plan_cancel, pull_request_in_repo, pull_request_number
@@ -99,21 +100,10 @@ def _check(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: str)
     if user_id not in row.reviewers:
         return AccessControlConfigs.CANCEL_NOT_REVIEWER
 
-    repo = data_platform_repo.repo_settings_or_refusal()
-    if isinstance(repo, str):
-        return repo
-
-    # The pull request number means something only in the repository it was opened in: if the skill names another one now, the number would
-    # read an unrelated pull request and bypass the merged check.
-    if not pull_request_in_repo(row.pr_url, GithubConfigs.OWNER, repo.name):
-        return AccessControlConfigs.CANCEL_REPO_CHANGED.format(id=row.id, pr_url=row.pr_url, repo=repo.name)
-
-    pr_number = pull_request_number(row.pr_url)
-    pr_state = data_platform_repo.pull_request_state(repo, pr_number) if pr_number is not None else "closed"
-    # A merged pull request makes the change live and refuses the cancel, unless what it merged does not hold this rule: a cancel that removed
-    # the rule from the branch and then failed before finishing, whose pull request was merged before the retry, has nothing left to take back.
-    if pr_state == "merged" and data_platform_repo.rule_on_base_branch(repo, _entry(row), row.user_email):
-        return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
+    located = _locate_pull_request(row)
+    if isinstance(located, str):
+        return located
+    repo, pr_state = located
 
     others_on_ticket = [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
     plan = plan_cancel(
@@ -128,6 +118,30 @@ def _check(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: str)
         keep_rule=_rule_still_needed(repo, row, others_on_ticket),
     )
     return row, plan, repo
+
+
+def _locate_pull_request(row: AccessRequest) -> tuple[DataPlatformRepo, str] | str:
+    """The repository settings and the state ("open", "closed", or "merged" without this rule) of the request's pull request, or the reply that
+    refuses: the skill is unusable, names other settings than the approval used, or the pull request is merged with the rule."""
+    repo = data_platform_repo.repo_settings_or_refusal()
+    if isinstance(repo, str):
+        return repo
+
+    # The pull request number means something only in the repository it was opened in, and the branch and files only under the settings the
+    # approval used: with others, a rule could be looked for in the wrong file or branch and be reported as already gone.
+    if not pull_request_in_repo(row.pr_url, GithubConfigs.OWNER, repo.name):
+        return AccessControlConfigs.CANCEL_REPO_CHANGED.format(id=row.id, pr_url=row.pr_url, repo=repo.name)
+    if row.repo_settings is not None and row.repo_settings != asdict(repo):
+        return AccessControlConfigs.CANCEL_SETTINGS_CHANGED.format(id=row.id, pr_url=row.pr_url)
+
+    pr_number = pull_request_number(row.pr_url)
+    pr_state = data_platform_repo.pull_request_state(repo, pr_number) if pr_number is not None else "closed"
+    # A merged pull request makes the change live and refuses the cancel, unless what it merged does not hold this rule: a cancel that removed
+    # the rule from the branch and then failed before finishing, whose pull request was merged before the retry, has nothing left to take back.
+    # What it merged is read at its own merge commit: the base branch may have changed since, or the rule been edited after the merge.
+    if pr_state == "merged" and data_platform_repo.rule_in_merged_pull_request(repo, pr_number, _entry(row), row.user_email):
+        return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
+    return repo, pr_state
 
 
 def _provisioned(row: AccessRequest) -> bool:

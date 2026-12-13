@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -31,6 +32,7 @@ def world_fixture():
         "refresh": "data_platform_repo.refresh_pull_request",
         "base_emails": "data_platform_repo.base_rule_emails",
         "rule_on_base": "data_platform_repo.rule_on_base_branch",
+        "rule_in_merged": "data_platform_repo.rule_in_merged_pull_request",
         "deactivate": "service_principals.deactivate_service_principal",
         "list_principals": "service_principals.list_service_principals",
     }
@@ -47,6 +49,7 @@ def world_fixture():
         w.remove_rule.return_value = True
         w.base_emails.return_value = set()
         w.rule_on_base.return_value = False
+        w.rule_in_merged.return_value = False
         w.list_principals.return_value = []
         yield w
 
@@ -88,7 +91,7 @@ def test_a_cancel_that_is_not_allowed_says_why_and_changes_nothing(world, action
 @pytest.mark.parametrize("action", [cancel.preview_cancel, cancel.confirm_cancel])
 def test_a_merged_pull_request_is_refused_because_the_change_is_live(world, action):
     world.pr_state.return_value = "merged"
-    world.rule_on_base.return_value = True
+    world.rule_in_merged.return_value = True
 
     reply = action(BOT, "1.0", "UREV", ID)
 
@@ -99,9 +102,11 @@ def test_a_merged_pull_request_is_refused_because_the_change_is_live(world, acti
 
 def test_a_merged_pull_request_that_does_not_hold_the_rule_lets_an_interrupted_cancel_finish(world):
     world.pr_state.return_value = "merged"
-    world.rule_on_base.return_value = False
+    world.rule_in_merged.return_value = False
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+    world.rule_in_merged.assert_called_once()
+    assert world.rule_in_merged.call_args.args[:2] == (REPO, 287)
 
     world.remove_rule.assert_not_called()
     world.discard_branch.assert_not_called()
@@ -113,7 +118,7 @@ def test_a_merged_pull_request_that_does_not_hold_the_rule_lets_an_interrupted_c
 
 def test_the_preview_of_a_merged_pull_request_that_does_not_hold_the_rule_changes_nothing(world):
     world.pr_state.return_value = "merged"
-    world.rule_on_base.return_value = False
+    world.rule_in_merged.return_value = False
 
     reply = cancel.preview_cancel(BOT, "1.0", "UREV", ID)
 
@@ -296,6 +301,46 @@ def test_a_merge_after_the_check_stops_the_cancel_before_the_principal_is_deacti
     world.deactivate.assert_not_called()
     world.discard_branch.assert_not_called()
     world.mark_cancelled.assert_not_called()
+
+
+def test_the_merged_result_is_not_judged_by_the_base_branch_the_skill_names_now(world):
+    world.pr_state.return_value = "merged"
+    world.rule_in_merged.return_value = True
+    world.rule_on_base.return_value = False  # the skill's base branch changed, or the live rule was edited after the merge
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert "already merged" in reply
+    world.deactivate.assert_not_called()
+    world.mark_cancelled.assert_not_called()
+
+
+@pytest.mark.parametrize("action", [cancel.preview_cancel, cancel.confirm_cancel])
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"name": "data-platform", "base_branch": "main", "rules_path": "configs/rules.yaml", "service_principals_path": "configs/principals.yaml"},
+        {"name": "data-platform", "base_branch": "trunk", "rules_path": "other/rules.yaml", "service_principals_path": "configs/principals.yaml"},
+    ],
+    ids=["other-base-branch", "other-rules-path-in-the-same-repository"],
+)
+def test_settings_that_differ_from_the_ones_the_approval_used_refuse_the_cancel_before_anything_is_read_or_changed(world, action, stored):
+    world.get_request.return_value = access_request(repo_settings=stored)
+
+    reply = action(BOT, "1.0", "UREV", ID)
+
+    assert "names another repository, branch or files than the approval" in reply
+    world.pr_state.assert_not_called()
+    assert not any(m.called for m in writes(world))
+
+
+@pytest.mark.parametrize("stored", [None, asdict(REPO)], ids=["approved-before-settings-were-recorded", "same-settings"])
+def test_a_request_approved_under_the_same_settings_or_before_they_were_recorded_can_be_cancelled(world, stored):
+    world.get_request.return_value = access_request(repo_settings=stored)
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    assert "cancelled by <@UREV>" in reply
 
 
 def test_a_pull_request_of_another_repository_than_the_settings_names_is_refused_without_reading_it(world):

@@ -105,7 +105,7 @@ def open_data_access_pr(
     branch = _branch_name(ticket_id)
     github.ensure_branch(repo, branch)
 
-    current_rules_content, _ = github.get_file(repo, repo.rules_path, branch)
+    current_rules_content, rules_sha = github.get_file(repo, repo.rules_path, branch)
     if rules_entry_text not in current_rules_content:
         if not current_rules_content.endswith("\n"):
             current_rules_content += "\n"
@@ -115,6 +115,7 @@ def open_data_access_pr(
             branch,
             current_rules_content + rules_entry_text,
             f"govern: {ticket_id} Add/ update row filter access rule for {user_email}",
+            expected_sha=rules_sha,
         )
 
     if service_principals_yaml is not None:
@@ -146,6 +147,19 @@ def rule_on_base_branch(repo: DataPlatformRepo, rules_entry_text: str, user_emai
     so a cancel must not remove it, and a merged pull request that has it made it live)."""
     content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
     return holds_rule(content, rules_entry_text, user_email)
+
+
+def rule_in_merged_pull_request(repo: DataPlatformRepo, pr_number: int, rules_entry_text: str, user_email: str) -> bool:
+    """Whether what a merged pull request merged holds the rule of this entry, read at the commit it produced (not on a branch that has
+    moved on since: a rule edited after the merge was still live when it merged, and the skill's base branch may have changed).
+
+    True also when that can't be told (no merge commit recorded, or no rules file at it): a cancel must not mistake "unknown" for "absent".
+    """
+    sha = github.result_commit_sha(repo, pr_number)
+    if sha is None:
+        return True
+    found = github.try_get_file(repo, repo.rules_path, sha)
+    return True if found is None else holds_rule(found[0], rules_entry_text, user_email)
 
 
 def closed_pull_request_urls(repo: DataPlatformRepo, pr_urls: set[str]) -> list[str]:
@@ -185,14 +199,19 @@ def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, u
         if github.branch_exists(repo, branch):
             raise RuleNotRemovableError(f"{repo.rules_path} is not on {branch}: the rules path in the skill changed since the approval")
         return False
-    content, _ = found
+    content, sha = found
     updated = remove_rules_entry(content, rules_entry_text)
+    base_content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
+    # What is left must be explained too, not only what was found: a second, edited or duplicated copy would otherwise stay on the branch.
+    if has_unexplained_rule(updated, user_email, [base_content, *other_entries]):
+        raise RuleNotRemovableError(f"{branch} holds a rule for {user_email} that was not appended by an approval of this ticket")
     if updated == content:
-        base_content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
-        if has_unexplained_rule(content, user_email, [base_content, *other_entries]):
-            raise RuleNotRemovableError(f"{branch} holds a rule for {user_email} that was not appended by an approval of this ticket")
         return False
-    github.update_file(repo, repo.rules_path, branch, updated, f"govern: {ticket_id} Remove row filter access rule for {user_email} (cancelled)")
+    # Written against the version that was checked: a file someone edited in between is refused by GitHub (409), not overwritten, and a
+    # retry reads and checks the new version.
+    github.update_file(
+        repo, repo.rules_path, branch, updated, f"govern: {ticket_id} Remove row filter access rule for {user_email} (cancelled)", expected_sha=sha
+    )
     return True
 
 

@@ -1,17 +1,36 @@
 """Renders the two data-platform config files a service-principal request approval touches:
 rules_v2.yaml (an appended row) and service_principals.yaml (a fully regenerated snapshot).
 """
-import re
-
 import yaml
 
 from domain.access_control.access_request_submission import VerifiedAccessRequest
+from domain.access_control.errors import CheckUnavailableError
+
+# The C parser when libyaml is there: the rules file is large and read on every approval, cancel and submission.
+_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
 def rule_emails(content: str) -> set[str]:
-    """Every user_email in a rules_v2.yaml text, lower-cased (the people who already have a rule)."""
-    found = re.findall(r"^\s*(?:-\s+)?user_email:\s*(\S+)", content, flags=re.MULTILINE)
-    return {email.strip("'\"").lower() for email in found}
+    """Every user_email in a rules_v2.yaml text, lower-cased (the people who already have a rule).
+
+    Read from the parsed YAML, so quoted keys and values and flow-style entries count as much as plain ones.
+
+    Raises:
+        CheckUnavailableError: The text is not valid YAML, so who has a rule can't be told (an empty answer would read as "nobody").
+    """
+    try:
+        return _emails(yaml.load(content, Loader=_LOADER))
+    except yaml.YAMLError as exc:
+        raise CheckUnavailableError("the rules file is not valid YAML") from exc
+
+
+def _emails(node: object) -> set[str]:
+    if isinstance(node, dict):
+        own = {str(node["user_email"]).strip().lower()} if node.get("user_email") is not None else set()
+        return own.union(*(_emails(child) for child in node.values()))
+    if isinstance(node, list):
+        return set().union(*(_emails(child) for child in node))
+    return set()
 
 
 def remove_rules_entry(content: str, entry_text: str) -> str:
@@ -22,17 +41,21 @@ def remove_rules_entry(content: str, entry_text: str) -> str:
         entry_text: The exact entry text that was appended (with its trailing newline).
 
     Returns:
-        The text with that block removed and nothing else changed, or `content` unchanged when the block is not there (a retry) or is
+        The text with every copy of that block removed (someone may have duplicated it while editing the pull request) and nothing else
+        changed, or `content` unchanged when the block is not there (a retry) or is
         not the whole of an entry: a match that starts mid-line, or is followed by more lines of the same list item (a key added by hand,
         even after blank or comment lines), would leave a fragment behind that breaks the file.
     """
+    result = content
     start = 0
-    while (index := content.find(entry_text, start)) != -1:
+    while (index := result.find(entry_text, start)) != -1:
         end = index + len(entry_text)
-        if (index == 0 or content[index - 1] == "\n") and not _continues_item(content[end:]):
-            return content[:index] + content[end:]
-        start = index + 1
-    return content
+        if (index == 0 or result[index - 1] == "\n") and not _continues_item(result[end:]):
+            result = result[:index] + result[end:]
+            start = index
+        else:
+            start = index + 1
+    return result
 
 
 def _continues_item(rest: str) -> bool:
@@ -49,8 +72,8 @@ def holds_rule(content: str, entry_text: str, email: str) -> bool:
     if entry_text in content:
         return True
     try:
-        wanted = [_comparable(rule) for rule in _rules_of(yaml.safe_load(entry_text), email)]
-        present = [_comparable(rule) for rule in _rules_of(yaml.safe_load(content), email)]
+        wanted = [_comparable(rule) for rule in _rules_of(yaml.load(entry_text, Loader=_LOADER), email)]
+        present = [_comparable(rule) for rule in _rules_of(yaml.load(content, Loader=_LOADER), email)]
     except yaml.YAMLError:
         return True
     return bool(wanted) and all(rule in present for rule in wanted)
@@ -73,8 +96,8 @@ def has_unexplained_rule(content: str, email: str, explained_texts: list[str]) -
         True when a rule for the email is not in any explained text, or when a text can't be read as YAML (absence can't be verified).
     """
     try:
-        found = _rules_of(yaml.safe_load(content), email)
-        explained = [_comparable(rule) for text in explained_texts for rule in _rules_of(yaml.safe_load(text), email)]
+        found = _rules_of(yaml.load(content, Loader=_LOADER), email)
+        explained = [_comparable(rule) for text in explained_texts for rule in _rules_of(yaml.load(text, Loader=_LOADER), email)]
     except yaml.YAMLError:
         return True
     return any(_comparable(rule) not in explained for rule in found)

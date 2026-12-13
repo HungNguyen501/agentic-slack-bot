@@ -22,15 +22,17 @@ def _within[T](seconds: float, source: str, call: Callable[[], T]) -> T:
     deadline), and its result is dropped.
 
     Raises:
-        CheckUnavailableError: The deadline passed, or the call failed with an HTTP error.
+        CheckUnavailableError: The deadline passed, or the call failed with an HTTP error or an answer that could not be read.
     """
     pool = ThreadPoolExecutor(max_workers=1)
     try:
         return pool.submit(call).result(timeout=seconds)
     except TimeoutError as exc:
         raise CheckUnavailableError(f"{source}: no answer within {seconds:g} s") from exc
-    except httpx.HTTPError as exc:
-        raise CheckUnavailableError(f"{source}: {exc}") from exc
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        # ValueError covers a body that is not JSON, a content field that is not base64 and bytes that are not UTF-8; KeyError a reply
+        # without the field the client reads. The lookups only feed advisory notes, so none of them may fail the submission.
+        raise CheckUnavailableError(f"{source}: {type(exc).__name__}") from exc
     finally:
         pool.shutdown(wait=False)
 
