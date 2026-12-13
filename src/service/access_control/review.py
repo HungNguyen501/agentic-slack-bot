@@ -136,7 +136,7 @@ def handle_review_decision(
 
     try:
         with decision_lock(row.ticket_id, row.user_email):
-            return _decide(bot, channel, thread_ts, user_id, decision, request_id)
+            return _decide(bot, thread_ts, user_id, decision, request_id)
     except DecisionBusyError:
         return AccessControlConfigs.DECISION_BUSY.format(ticket=row.ticket_id, email=row.user_email)
 
@@ -162,7 +162,7 @@ def _refusal(row: AccessRequest | None, request_id: str, user_id: str | None) ->
     return None
 
 
-def _decide(bot: BotConfig, channel: str, thread_ts: str, user_id: str | None, decision: str, request_id: str) -> str:
+def _decide(bot: BotConfig, thread_ts: str, user_id: str | None, decision: str, request_id: str) -> str:
     """Approve or reject, with the ticket's and the email's locks held. The request is read again: the first read, made to know which locks
     to take, may be older than a decision that finished while this one waited for them."""
     row = get_access_request(bot.bot_id, request_id, thread_ts)
@@ -173,7 +173,7 @@ def _decide(bot: BotConfig, channel: str, thread_ts: str, user_id: str | None, d
     if decision == "reject":
         update_access_request_status(row.id, "rejected")
         return f"Request `{request_id}` rejected by <@{user_id}>."
-    return _approve(bot, row, channel, user_id)
+    return _approve(bot, row, user_id)
 
 
 @dataclass(frozen=True)
@@ -187,18 +187,18 @@ class _Resolved:
     warning: str = ""
 
 
-def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str) -> str:
+def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     """Resolve the principal, open the data-platform PR, and mark the request approved. Everything that can refuse runs first (`_preflight`),
     before the principal is touched."""
     preflight = _preflight(bot, row)
     if isinstance(preflight, str):
         return preflight
-    repo, existing_emails = preflight
+    repo, existing_emails, closed_pull_requests = preflight
 
     resolved = _resolve_principal(row)
     if isinstance(resolved, str):
         return resolved
-    pr_url = _publish(repo, row, resolved, existing_emails)
+    pr_url = _publish(repo, row, resolved, existing_emails, closed_pull_requests)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
@@ -209,13 +209,12 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
     )
 
 
-def _ticket_refusal(repo: DataPlatformRepo, row: AccessRequest) -> str | None:
+def _ticket_refusal(repo: DataPlatformRepo, row: AccessRequest, earlier: list[AccessRequest]) -> str | None:
     """The reply that refuses the approval because of what the ticket already has (requests approved under other settings, a pull request or a
     retained branch built on another base branch), or None."""
     # A ticket is one branch and pull request, edited under one set of settings: another approval under other settings would write to a
     # different file or base than the requests already on it, which a cancel of those would then refuse. Requests whose pull request is
     # merged are done with and don't count.
-    earlier = [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
     conflicting = [r.id for r in earlier if r.repo_settings != asdict(repo) and not data_platform_repo.request_pull_request_merged(r.repo_settings, r.pr_url)]
     if conflicting:
         return AccessControlConfigs.APPROVE_TICKET_SETTINGS_CHANGED.format(id=row.id, ticket=row.ticket_id, others=", ".join(f"`{i}`" for i in conflicting))
@@ -234,9 +233,10 @@ def _ticket_refusal(repo: DataPlatformRepo, row: AccessRequest) -> str | None:
     return None
 
 
-def _preflight(bot: BotConfig, row: AccessRequest) -> tuple[DataPlatformRepo, set[str]] | str:
-    """The repository settings and the people with a rule on the base branch, or the reply that refuses the approval. Nothing is created or
-    written before this returns: a refusal, or an unreachable repository, leaves nothing to clean up."""
+def _preflight(bot: BotConfig, row: AccessRequest) -> tuple[DataPlatformRepo, set[str], list[str]] | str:
+    """The repository settings, the people with a rule on the base branch and the ticket's earlier pull requests found closed without merging,
+    or the reply that refuses the approval. Every read of GitHub the approval needs is made here: nothing is created or written before this
+    returns, so a refusal, or a repository that can't be read, leaves nothing to clean up and no published pull request without its record."""
     # Re-validate against access_request_categories rather than trusting the submission-time
     # snapshot — the category or this channel's entry in it may have been revoked since the
     # request was submitted, and approval is what actually writes to the data-platform repo.
@@ -252,16 +252,20 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> tuple[DataPlatformRepo, se
     if isinstance(repo, str):
         return repo
 
-    refusal = _ticket_refusal(repo, row)
+    earlier = [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
+    refusal = _ticket_refusal(repo, row, earlier)
     if refusal:
         return refusal
 
     # The base branch's rules file is read here too, so a wrong path in the skill fails the approval while there is nothing to clean up
     # (opening the pull request reads it again later only to classify entries).
-    return repo, data_platform_repo.base_rule_emails(repo)
+    emails = data_platform_repo.base_rule_emails(repo)
+    # A pull request closed by hand is replaced by a new one on the same branch, so the earlier requests that name one found closed without
+    # merging are repointed at the new one after it is opened (a merged pull request's requests keep theirs, since their access is live).
+    return repo, emails, data_platform_repo.closed_pull_request_urls(repo, {r.pr_url for r in earlier if r.pr_url})
 
 
-def _publish(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved, existing_emails: set[str]) -> str:
+def _publish(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved, existing_emails: set[str], closed_pull_requests: list[str]) -> str:
     """Open (or update) the ticket's pull request with this request's rule, then record the approval; returns the pull request's url."""
     verified = to_verified(row, resolved.display_name, resolved.principal)
     sp_snapshot = (
@@ -272,7 +276,12 @@ def _publish(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved, ex
     pr_title, pr_body = _pull_request_text(row, verified, existing_emails)
 
     pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, row.user_email, format_rules_entry(verified), sp_snapshot, pr_title, pr_body)
-    _follow_replaced_pull_request(repo, row, pr_url)
+    # Repointed before the approval is recorded: the database writes are the only steps left, and a failure of either leaves a request that
+    # can be approved again (the repoint is repeated, finding nothing left to do), where the reverse order could leave an approved request
+    # naming a closed pull request, whose cancel would then take the ticket's branch away from the new one.
+    stale = [url for url in closed_pull_requests if url != pr_url]
+    if stale:
+        replace_ticket_pr_urls(row.ticket_id, stale, pr_url)
 
     update_access_request_status(
         row.id,
@@ -284,15 +293,6 @@ def _publish(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved, ex
         repo_settings=asdict(repo),
     )
     return pr_url
-
-
-def _follow_replaced_pull_request(repo: DataPlatformRepo, row: AccessRequest, pr_url: str) -> None:
-    """A pull request closed by hand is replaced by a new one on the same branch: the ticket's earlier requests that name a pull request found
-    closed without merging now name the new one. A merged pull request's requests keep theirs, since their access is live."""
-    earlier = {r.pr_url for r in list_approved_access_requests(row.ticket_id) if r.pr_url and r.pr_url != pr_url}
-    closed = data_platform_repo.closed_pull_request_urls(repo, earlier)
-    if closed:
-        replace_ticket_pr_urls(row.ticket_id, closed, pr_url)
 
 
 def _resolve_principal(row: AccessRequest) -> _Resolved | str:
