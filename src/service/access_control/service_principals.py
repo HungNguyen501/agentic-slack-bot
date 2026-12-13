@@ -6,6 +6,7 @@ than being swallowed — this is called from the reviewer-approval workflow, not
 import logging
 from collections.abc import Callable
 
+from domain.access_control.errors import ServicePrincipalNotFoundError
 from infra.clients.databricks import add_group_member, create_service_principal, list_scim_resources, set_service_principal_active
 from service.access_control.principals import find_service_principal_by_email
 
@@ -80,6 +81,13 @@ def add_to_groups(sp: dict, groups: list[str]) -> None:
 
 
 def deactivate_service_principal(service_principal_id: str) -> None:
-    """Deactivate a service principal (it stays in the workspace and keeps its groups, so an approval can reactivate it)."""
-    set_service_principal_active(service_principal_id, False)
+    """Deactivate a service principal (it stays in the workspace and keeps its groups, so an approval can reactivate it).
+
+    One that no longer exists (an administrator deleted it) counts as deactivated: failing here would block the rest of a cancel for good.
+    """
+    try:
+        set_service_principal_active(service_principal_id, False)
+    except ServicePrincipalNotFoundError:
+        log.warning("Service principal id=%s no longer exists; nothing to deactivate", service_principal_id)
+        return
     log.info("Deactivated service principal id=%s", service_principal_id)

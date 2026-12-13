@@ -28,7 +28,9 @@ def world_fixture():
         "open_pr": "data_platform_repo.open_data_access_pr",
         "approved_on_ticket": "list_approved_access_requests",
         "mark_provisioned": "mark_provisioned",
-        "set_pr_url": "set_ticket_pr_url",
+        "replace_urls": "replace_ticket_pr_urls",
+        "record_principal": "record_principal_id",
+        "closed_urls": "data_platform_repo.closed_pull_request_urls",
         "set_status": "update_access_request_status",
         "lock": "decision_lock",
         "get_request": "get_access_request",
@@ -42,6 +44,7 @@ def world_fixture():
         w.list_principals.return_value = []
         w.base_emails.return_value = set()
         w.approved_on_ticket.return_value = []
+        w.closed_urls.return_value = []
         w.open_pr.return_value = "https://github.com/100xteam-ai/data-platform/pull/9"
         yield w
 
@@ -80,10 +83,67 @@ def test_an_unreadable_base_branch_refuses_the_approval_before_a_service_princip
     world.set_status.assert_not_called()
 
 
-def test_an_approval_points_every_approved_request_of_the_ticket_at_the_pull_request_it_opened(world):
+NEW_PR = "https://github.com/100xteam-ai/data-platform/pull/9"
+CLOSED_PR = "https://github.com/100xteam-ai/data-platform/pull/3"
+MERGED_PR = "https://github.com/100xteam-ai/data-platform/pull/4"
+
+
+def test_requests_naming_a_pull_request_found_closed_follow_the_ticket_to_the_new_one(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", pr_url=CLOSED_PR), access_request(id="r-merged", pr_url=MERGED_PR)]
+    world.closed_urls.return_value = [CLOSED_PR]
+
     review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
 
-    world.set_pr_url.assert_called_once_with("CENG-1689", "https://github.com/100xteam-ai/data-platform/pull/9")
+    assert world.closed_urls.call_args.args == (REPO, {CLOSED_PR, MERGED_PR})
+    world.replace_urls.assert_called_once_with("CENG-1689", [CLOSED_PR], NEW_PR)
+
+
+def test_requests_whose_pull_request_was_merged_keep_it_when_a_later_approval_opens_a_new_one(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-merged", pr_url=MERGED_PR)]
+    world.closed_urls.return_value = []
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    world.replace_urls.assert_not_called()
+
+
+def test_requests_already_naming_the_new_pull_request_are_not_looked_at(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-same", pr_url=NEW_PR)]
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    assert world.closed_urls.call_args.args == (REPO, set())
+    world.replace_urls.assert_not_called()
+
+
+def test_the_pull_requests_are_compared_before_the_request_is_marked_approved(world):
+    order = []
+    world.closed_urls.side_effect = lambda *a: order.append("compare") or []
+    world.set_status.side_effect = lambda *a, **k: order.append("approved")
+
+    review._approve(BOT, access_request(status="pending"), "C1", "UREV")
+
+    assert order == ["compare", "approved"]
+
+
+def test_the_principal_this_approval_made_is_recorded_by_id_right_after_the_change(world):
+    def change(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-new"}
+
+    world.find_or_create.side_effect = change
+
+    review._approve(BOT, access_request(status="pending"), "C1", "UREV")
+
+    world.mark_provisioned.assert_called_once()
+    world.record_principal.assert_called_once_with("11111111-1111-4111-8111-111111111111", "sp-new")
+
+
+def test_a_principal_that_was_already_active_is_not_recorded_as_made_by_this_approval(world):
+    review._approve(BOT, access_request(status="pending"), "C1", "UREV")
+
+    world.mark_provisioned.assert_not_called()
+    world.record_principal.assert_not_called()
 
 
 def test_an_approval_runs_under_the_lock_of_its_ticket_and_email(world):

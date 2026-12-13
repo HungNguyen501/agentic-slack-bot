@@ -88,11 +88,36 @@ def test_a_cancel_that_is_not_allowed_says_why_and_changes_nothing(world, action
 @pytest.mark.parametrize("action", [cancel.preview_cancel, cancel.confirm_cancel])
 def test_a_merged_pull_request_is_refused_because_the_change_is_live(world, action):
     world.pr_state.return_value = "merged"
+    world.rule_on_base.return_value = True
 
     reply = action(BOT, "1.0", "UREV", ID)
 
     assert "already merged" in reply
     assert "pull/287" in reply
+    assert not any(m.called for m in writes(world))
+
+
+def test_a_merged_pull_request_that_does_not_hold_the_rule_lets_an_interrupted_cancel_finish(world):
+    world.pr_state.return_value = "merged"
+    world.rule_on_base.return_value = False
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.remove_rule.assert_not_called()
+    world.discard_branch.assert_not_called()
+    world.refresh.assert_not_called()
+    world.deactivate.assert_called_once_with("sp-1")
+    world.mark_cancelled.assert_called_once_with(ID, "UREV")
+    assert "already merged, and what it merged does not hold this rule" in reply
+
+
+def test_the_preview_of_a_merged_pull_request_that_does_not_hold_the_rule_changes_nothing(world):
+    world.pr_state.return_value = "merged"
+    world.rule_on_base.return_value = False
+
+    reply = cancel.preview_cancel(BOT, "1.0", "UREV", ID)
+
+    assert "nothing to take back" in reply
     assert not any(m.called for m in writes(world))
 
 
@@ -186,6 +211,7 @@ def test_a_request_without_a_recorded_pull_request_touches_nothing_on_github(wor
 
     world.pr_state.assert_not_called()
     world.remove_rule.assert_not_called()
+    world.discard_branch.assert_not_called()
     world.refresh.assert_not_called()
     world.mark_cancelled.assert_called_once()
 
@@ -255,7 +281,7 @@ def test_a_rule_that_is_still_there_in_another_form_refuses_the_cancel_before_an
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
-    assert "no longer matches the text the approval added" in reply
+    assert "can't be taken off the branch" in reply
     world.deactivate.assert_not_called()
     world.discard_branch.assert_not_called()
     world.mark_cancelled.assert_not_called()
@@ -288,9 +314,18 @@ def test_a_principal_another_request_for_the_same_email_created_is_deactivated_w
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
-    world.other_provisioned.assert_called_once_with("jane@example.com", ID)
+    world.other_provisioned.assert_called_once_with("jane@example.com", ID, "sp-1")
     world.deactivate.assert_called_once_with("sp-1")
     assert "created or reactivated it for a request for this email" in reply
+
+
+def test_a_request_with_no_recorded_principal_does_not_ask_whether_another_request_made_one(world):
+    world.get_request.return_value = access_request(service_principal_provisioned=False, service_principal_id=None)
+
+    cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.other_provisioned.assert_not_called()
+    world.deactivate.assert_not_called()
 
 
 def test_a_principal_no_request_of_the_bot_ever_made_stays_active_whatever_the_order_of_cancels(world):

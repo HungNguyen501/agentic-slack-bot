@@ -13,11 +13,13 @@ class CancelPlan:
     """The steps of a cancel.
 
     Args:
-        pr_state: "open" or "closed" (a pull request closed without merging); merged ones are refused before a plan is made.
+        pr_state: "open", "closed" (a pull request closed without merging) or "merged" (only when the merged result does not hold the rule:
+            one that does is refused before a plan is made).
         pr_number: The pull request's number, None when the request records no pull request.
         rule_action: "remove" (take the rule off the ticket's branch), "keep" (an identical rule is still needed, or was already on the base
             branch) or "none" (the branch is deleted, or there is no branch work to do).
-        close_pull_request: No other approved request is on the ticket, so the pull request is closed (when open) and its branch deleted.
+        close_pull_request: No other approved request is on the ticket, so the pull request is closed (when open) and its branch deleted. Never
+            set when the request records no pull request, or the pull request is merged: there is then no GitHub work.
         deactivate_principal: The service principal is deactivated.
         principal_note: Why the principal is deactivated or kept, in words; empty when the request has no service principal.
     """
@@ -60,7 +62,7 @@ def plan_cancel(
         principal_type: The request's principal type; only "Service principals" has a principal to deactivate.
         principal_name: The principal's display name, for the wording.
         pr_url: The pull request recorded on the request.
-        pr_state: "open" or "closed".
+        pr_state: "open", "closed" or "merged".
         other_ids_on_ticket: Ids of the other approved requests on the same ticket (they share the pull request).
         other_ids_same_email: Ids of the other approved requests for the same email, on any ticket.
         provisioned: Whether the bot created the principal or reactivated it, for this request or for another request for the same email
@@ -79,14 +81,17 @@ def plan_cancel(
         note = AccessControlConfigs.CANCEL_PRINCIPAL_KEEP_NEEDED.format(name=principal_name, ids=", ".join(f"`{i}`" for i in other_ids_same_email))
     else:
         note = AccessControlConfigs.CANCEL_PRINCIPAL_DEACTIVATE.format(name=principal_name)
-    close_pull_request = not other_ids_on_ticket
+    pr_number = pull_request_number(pr_url)
+    # Without a recorded pull request nothing says which branch is this request's, and a merged pull request's branch has nothing left to change.
+    no_github_work = pr_number is None or pr_state == "merged"
+    close_pull_request = not other_ids_on_ticket and not no_github_work
     # The branch stays (and can be reopened or reused by a later approval) unless it is deleted, so a rule that isn't kept comes off it
     # even when its pull request was closed by hand; an open pull request that is being closed loses its rule first, so it never grants it meanwhile.
-    touches_branch = pr_state == "open" or not close_pull_request
+    touches_branch = not no_github_work and (pr_state == "open" or not close_pull_request)
     rule_action = ("keep" if keep_rule else "remove") if touches_branch else "none"
     return CancelPlan(
         pr_state=pr_state,
-        pr_number=pull_request_number(pr_url),
+        pr_number=pr_number,
         rule_action=rule_action,
         close_pull_request=close_pull_request,
         deactivate_principal=has_principal and provisioned and bool(principal_id) and not other_ids_same_email,
@@ -103,6 +108,8 @@ def describe_steps(plan: CancelPlan, pr_url: str | None) -> list[str]:
     }[plan.rule_action]
     if plan.pr_number is None:
         pr_line = AccessControlConfigs.CANCEL_PR_UNKNOWN
+    elif plan.pr_state == "merged":
+        pr_line = AccessControlConfigs.CANCEL_PR_MERGED_WITHOUT_RULE.format(pr_url=pr_url)
     elif plan.pr_state == "closed":
         template = AccessControlConfigs.CANCEL_PR_CLOSED_ALREADY if plan.close_pull_request else AccessControlConfigs.CANCEL_PR_CLOSED_KEEP
         pr_line = template.format(pr_url=pr_url)

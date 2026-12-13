@@ -77,6 +77,29 @@ def test_the_client_has_no_way_to_merge_a_pull_request():
     assert not [name for name in dir(github) if "merge" in name.lower() and callable(getattr(github, name))]
 
 
+@pytest.mark.parametrize(("status", "expected"), [(200, True), (404, False)])
+def test_branch_exists_looks_the_branch_up(status, expected):
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=MagicMock(status_code=status)) as lookup,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        assert github.branch_exists(REPO, "govern/CENG-1") is expected
+
+    assert lookup.call_args.args[0].endswith("/git/ref/heads/govern/CENG-1")
+
+
+def test_branch_exists_raises_on_another_error():
+    response = MagicMock(status_code=403)
+    response.raise_for_status.side_effect = httpx.HTTPStatusError("403", request=MagicMock(), response=response)
+
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=response),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        github.branch_exists(REPO, "govern/CENG-1")
+
+
 def test_delete_branch_accepts_a_branch_that_is_already_gone():
     with (
         patch("infra.clients.github.httpx.delete", autospec=True, return_value=MagicMock(status_code=404)) as delete,

@@ -1,6 +1,6 @@
 import pytest
 
-from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, has_unexplained_rule, rule_emails
+from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, has_unexplained_rule, holds_rule, rule_emails
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 
 RULES = """\
@@ -56,6 +56,39 @@ def test_remove_rules_entry_leaves_an_entry_that_has_a_key_added_after_it():
     content = "rules:\n" + ENTRY + "    allowed_value: WIDER\n"
 
     assert remove_rules_entry(content, ENTRY) == content
+
+
+@pytest.mark.parametrize("separator", ["\n", "    # kept by hand\n", "\n    # kept by hand\n\n"], ids=["blank-line", "comment-line", "blank-and-comment"])
+def test_remove_rules_entry_leaves_an_entry_whose_added_key_comes_after_blank_or_comment_lines(separator):
+    content = "rules:\n" + ENTRY + separator + "    allowed_value: WIDER\n"
+
+    assert remove_rules_entry(content, ENTRY) == content
+
+
+def test_remove_rules_entry_removes_an_entry_followed_by_blank_and_comment_lines_and_the_next_entry():
+    following = "\n  # next person\n  - user_email: bob@example.com\n"
+
+    assert remove_rules_entry("rules:\n" + ENTRY + following, ENTRY) == "rules:\n" + following
+
+
+def test_holds_rule_sees_the_exact_text():
+    assert holds_rule("rules:\n" + ENTRY, ENTRY, "jane@example.com") is True
+
+
+def test_holds_rule_sees_the_same_rule_in_another_formatting():
+    other = 'rules:\n  - principal: app-1\n    user_email: "Jane@Example.com"\n    display_name: svc-jane\n'
+
+    assert holds_rule(other, ENTRY, "jane@example.com") is True
+
+
+def test_holds_rule_does_not_see_a_rule_that_differs_in_a_value():
+    other = "rules:\n  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-2\n"
+
+    assert holds_rule(other, ENTRY, "jane@example.com") is False
+
+
+def test_holds_rule_cannot_verify_absence_in_a_file_that_is_not_yaml():
+    assert holds_rule("rules: [unclosed\n", ENTRY, "jane@example.com") is True
 
 
 def test_remove_rules_entry_leaves_text_that_matches_only_from_the_middle_of_a_line():

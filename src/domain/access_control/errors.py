@@ -11,7 +11,11 @@ class RepoSettingsError(Exception):
 
 
 class RuleNotRemovableError(Exception):
-    """A request's rule is still on the ticket's branch but its text no longer matches what was appended, so it can't be removed safely."""
+    """A request's rule can't be taken off the ticket's branch safely: it is there in another form than the one appended, or the rules file is not."""
+
+
+class ServicePrincipalNotFoundError(Exception):
+    """The workspace has no service principal with the recorded id (an administrator deleted it)."""
 
 
 class DecisionBusyError(Exception):

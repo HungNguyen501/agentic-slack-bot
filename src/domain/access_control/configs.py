@@ -68,8 +68,9 @@ class AccessControlConfigs:
         "Restore the skill's `repo` value, or ask the data team to handle it."
     )
     CANCEL_RULE_NOT_REMOVABLE = (
-        "Request `{id}` was not cancelled: its rule is still on the branch of {pr_url} but no longer matches the text the approval added "
-        "(someone edited it). Nothing was changed. Remove the rule from the pull request by hand, then confirm again."
+        "Request `{id}` was not cancelled: its rule can't be taken off the branch of {pr_url} safely. The branch holds a rule for this person "
+        "that the approval did not add (someone edited it), or the rules file the `data-platform-repo` skill names now is not on that branch "
+        "(its `rules_path` changed since the approval). Nothing was changed. Fix the pull request by hand, then confirm again."
     )
     DECISION_BUSY = "Another approval or cancel for ticket `{ticket}` or for `{email}` is running. Nothing was changed; try again in a minute."
     CANCEL_ALREADY_DONE = "Request `{id}` was already cancelled."
@@ -81,6 +82,9 @@ class AccessControlConfigs:
     CANCEL_PR_REFRESH = "refresh the description of pull request {pr_url} (other approved requests stay on it)"
     CANCEL_PR_CLOSED_ALREADY = "leave pull request {pr_url} as it is (already closed, not merged) and delete its leftover branch"
     CANCEL_PR_CLOSED_KEEP = "leave pull request {pr_url} as it is (already closed, not merged)"
+    CANCEL_PR_MERGED_WITHOUT_RULE = (
+        "leave pull request {pr_url} as it is (already merged, and what it merged does not hold this rule, so there is nothing to take back)"
+    )
     CANCEL_PR_UNKNOWN = "change nothing on GitHub (no pull request is recorded for it)"
     CANCEL_PRINCIPAL_DEACTIVATE = (
         "deactivate service principal `{name}` (the bot created or reactivated it for a request for this email, and no other approved request needs it)"

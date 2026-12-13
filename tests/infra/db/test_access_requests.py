@@ -68,27 +68,38 @@ def test_cancel_access_request_is_false_when_another_cancel_got_there_first():
         assert access_requests.cancel_access_request("r1", "UREV") is False
 
 
-def test_set_ticket_pr_url_updates_only_the_approved_requests_of_the_ticket():
+def test_replace_ticket_pr_urls_repoints_only_the_approved_requests_that_name_one_of_the_given_urls():
     with fake_connect() as cur:
-        access_requests.set_ticket_pr_url("CENG-1", "https://github.com/o/r/pull/9")
+        access_requests.replace_ticket_pr_urls("CENG-1", ["https://github.com/o/r/pull/3"], "https://github.com/o/r/pull/9")
 
     sql, params = cur.execute.call_args.args
     assert "SET pr_url = %s" in sql
     assert "ticket_id = %s" in sql
     assert "status = 'approved'" in sql
-    assert params == ("https://github.com/o/r/pull/9", "CENG-1", "https://github.com/o/r/pull/9")
+    assert "pr_url = ANY(%s)" in sql
+    assert params == ("https://github.com/o/r/pull/9", "CENG-1", ["https://github.com/o/r/pull/3"])
 
 
-def test_other_request_provisioned_looks_at_every_other_request_for_the_email_whatever_its_status():
+def test_other_request_provisioned_looks_at_requests_that_made_this_very_principal_whatever_their_status():
     with fake_connect(fetchone={"provisioned": True}) as cur:
-        assert access_requests.other_request_provisioned("Jane@Example.com", "11111111-1111-4111-8111-111111111111") is True
+        assert access_requests.other_request_provisioned("Jane@Example.com", "11111111-1111-4111-8111-111111111111", "sp-1") is True
 
     sql, params = cur.execute.call_args.args
     assert "lower(user_email) = lower(%s)" in sql
     assert "service_principal_provisioned" in sql
+    assert "service_principal_id = %s" in sql
     assert "status" not in sql
     assert "id <> %s" in sql
-    assert params == ("Jane@Example.com", "11111111-1111-4111-8111-111111111111")
+    assert params == ("Jane@Example.com", "11111111-1111-4111-8111-111111111111", "sp-1")
+
+
+def test_record_principal_id_sets_the_id_of_that_request():
+    with fake_connect() as cur:
+        access_requests.record_principal_id("r1", "sp-1")
+
+    sql, params = cur.execute.call_args.args
+    assert "SET service_principal_id = %s WHERE id = %s" in sql
+    assert params == ("sp-1", "r1")
 
 
 def test_decision_lock_takes_a_lock_per_ticket_and_per_email_and_holds_them_for_the_block():

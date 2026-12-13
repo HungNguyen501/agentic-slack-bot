@@ -23,16 +23,37 @@ def remove_rules_entry(content: str, entry_text: str) -> str:
 
     Returns:
         The text with that block removed and nothing else changed, or `content` unchanged when the block is not there (a retry) or is
-        not the whole of an entry: a match that starts mid-line, or is followed by more lines of the same list item (a key added by hand),
-        would leave a fragment behind that breaks the file.
+        not the whole of an entry: a match that starts mid-line, or is followed by more lines of the same list item (a key added by hand,
+        even after blank or comment lines), would leave a fragment behind that breaks the file.
     """
     start = 0
     while (index := content.find(entry_text, start)) != -1:
         end = index + len(entry_text)
-        if (index == 0 or content[index - 1] == "\n") and not content[end:].startswith("    "):
+        if (index == 0 or content[index - 1] == "\n") and not _continues_item(content[end:]):
             return content[:index] + content[end:]
         start = index + 1
     return content
+
+
+def _continues_item(rest: str) -> bool:
+    """Whether the next line with content (blank and comment lines skipped) is indented like a key of the list item just before it."""
+    following = next((line for line in rest.splitlines() if line.strip() and not line.lstrip().startswith("#")), "")
+    return following.startswith("    ")
+
+
+def holds_rule(content: str, entry_text: str, email: str) -> bool:
+    """Whether a rules file holds the rule an entry describes: its exact text, or every one of its rules in another formatting.
+
+    A file that can't be read as YAML counts as holding it: absence can't be verified.
+    """
+    if entry_text in content:
+        return True
+    try:
+        wanted = [_comparable(rule) for rule in _rules_of(yaml.safe_load(entry_text), email)]
+        present = [_comparable(rule) for rule in _rules_of(yaml.safe_load(content), email)]
+    except yaml.YAMLError:
+        return True
+    return bool(wanted) and all(rule in present for rule in wanted)
 
 
 def has_unexplained_rule(content: str, email: str, explained_texts: list[str]) -> bool:

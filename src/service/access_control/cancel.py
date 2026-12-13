@@ -110,7 +110,9 @@ def _check(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: str)
 
     pr_number = pull_request_number(row.pr_url)
     pr_state = data_platform_repo.pull_request_state(repo, pr_number) if pr_number is not None else "closed"
-    if pr_state == "merged":
+    # A merged pull request makes the change live and refuses the cancel, unless what it merged does not hold this rule: a cancel that removed
+    # the rule from the branch and then failed before finishing, whose pull request was merged before the retry, has nothing left to take back.
+    if pr_state == "merged" and data_platform_repo.rule_on_base_branch(repo, _entry(row), row.user_email):
         return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
 
     others_on_ticket = [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
@@ -121,11 +123,18 @@ def _check(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: str)
         pr_state=pr_state,
         other_ids_on_ticket=[r.id for r in others_on_ticket],
         other_ids_same_email=[r.id for r in list_approved_by_email(row.user_email, row.id)],
-        provisioned=row.service_principal_provisioned or other_request_provisioned(row.user_email, row.id),
+        provisioned=_provisioned(row),
         principal_id=row.service_principal_id,
         keep_rule=_rule_still_needed(repo, row, others_on_ticket),
     )
     return row, plan, repo
+
+
+def _provisioned(row: AccessRequest) -> bool:
+    """Whether the bot made the principal this request records: this request's approval did, or another request's did for the same principal."""
+    if row.service_principal_provisioned:
+        return True
+    return bool(row.service_principal_id) and other_request_provisioned(row.user_email, row.id, row.service_principal_id)
 
 
 def _entry(row: AccessRequest) -> str:
@@ -136,7 +145,7 @@ def _rule_still_needed(repo: DataPlatformRepo, row: AccessRequest, others_on_tic
     """Whether the rule must stay on the branch: approvals append an entry only when its exact text is not in the file yet, so two requests can
     share one block, and an entry the base branch already has was never appended at all."""
     entry = _entry(row)
-    return any(_entry(other) == entry for other in others_on_ticket) or data_platform_repo.rule_on_base_branch(repo, entry)
+    return any(_entry(other) == entry for other in others_on_ticket) or data_platform_repo.rule_on_base_branch(repo, entry, row.user_email)
 
 
 def _remove_rule(repo: DataPlatformRepo, row: AccessRequest) -> None:

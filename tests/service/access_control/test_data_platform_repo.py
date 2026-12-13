@@ -134,8 +134,20 @@ def test_remove_rule_is_false_when_an_earlier_attempt_already_removed_it():
 def test_remove_rule_is_false_when_the_branch_is_gone():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = None
+        gh.branch_exists.return_value = False
 
         assert data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", []) is False
+
+    gh.update_file.assert_not_called()
+
+
+def test_remove_rule_refuses_when_the_branch_exists_without_the_rules_file_the_skill_names_now():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = None
+        gh.branch_exists.return_value = True
+
+        with pytest.raises(RuleNotRemovableError, match="rules path in the skill changed"):
+            data_platform_repo.remove_rule(REPO, "CENG-1", ENTRY, "jane@example.com", [])
 
     gh.update_file.assert_not_called()
 
@@ -183,9 +195,32 @@ def test_remove_rule_leaves_a_rule_another_request_on_the_ticket_wrote_in_anothe
     gh.update_file.assert_not_called()
 
 
-@pytest.mark.parametrize(("base", "expected"), [("rules:\n" + ENTRY, True), ("rules:\n  - user_email: bob@example.com\n", False)])
-def test_rule_on_base_branch_looks_for_the_exact_entry_on_the_base_branch(base, expected):
+@pytest.mark.parametrize(
+    ("base", "expected"),
+    [
+        ("rules:\n" + ENTRY, True),
+        ('rules:\n  - principal: app-1\n    user_email: "jane@example.com"\n    display_name: svc-jane\n', True),
+        ("rules:\n  - user_email: bob@example.com\n", False),
+    ],
+    ids=["exact", "another-formatting", "other-person"],
+)
+def test_rule_on_base_branch_looks_for_the_rule_of_the_entry_on_the_base_branch(base, expected):
     with patch("service.access_control.data_platform_repo.github.get_file", autospec=True, return_value=(base, "sha")) as get_file:
-        assert data_platform_repo.rule_on_base_branch(REPO, ENTRY) is expected
+        assert data_platform_repo.rule_on_base_branch(REPO, ENTRY, "jane@example.com") is expected
 
     get_file.assert_called_once_with(REPO, REPO.rules_path, REPO.base_branch)
+
+
+PR_OPEN = "https://github.com/100xteam-ai/data-platform/pull/3"
+PR_MERGED = "https://github.com/100xteam-ai/data-platform/pull/4"
+PR_OTHER_REPO = "https://github.com/100xteam-ai/other-repo/pull/5"
+
+
+def test_closed_pull_request_urls_keeps_only_those_of_this_repository_found_closed_without_merging():
+    states = {3: "closed", 4: "merged", 6: "open"}
+    with patch("service.access_control.data_platform_repo.pull_request_state", autospec=True, side_effect=lambda repo, number: states[number]):
+        closed = data_platform_repo.closed_pull_request_urls(
+            REPO, {PR_OPEN, PR_MERGED, PR_OTHER_REPO, "https://github.com/100xteam-ai/data-platform/pull/6", "no pull request here"}
+        )
+
+    assert closed == [PR_OPEN]

@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
+from domain.access_control.errors import ServicePrincipalNotFoundError
 from infra.clients.databricks.scim import list_scim_resources, set_service_principal_active
 
 
@@ -27,6 +28,15 @@ def test_set_service_principal_active_replaces_the_active_flag_of_that_principal
 
     assert patch_request.call_args.args[0].endswith("/ServicePrincipals/sp-1")
     assert patch_request.call_args.kwargs["json"]["Operations"] == [{"op": "replace", "path": "active", "value": active}]
+
+
+def test_set_service_principal_active_says_so_when_the_principal_no_longer_exists():
+    with (
+        patch("infra.clients.databricks.scim.httpx.patch", autospec=True, return_value=MagicMock(status_code=404)),
+        patch("infra.clients.databricks.scim.auth_headers", autospec=True, return_value={}),
+        pytest.raises(ServicePrincipalNotFoundError),
+    ):
+        set_service_principal_active("sp-gone", False)
 
 
 def test_list_scim_resources_stops_when_the_whole_listing_runs_past_its_time_budget():

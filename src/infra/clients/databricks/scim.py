@@ -8,6 +8,8 @@ import time
 
 import httpx
 
+from domain.access_control.errors import ServicePrincipalNotFoundError
+
 from .client import DatabricksConfigs, auth_headers, raise_for_status_with_body
 
 log = logging.getLogger("infra.clients.databricks.scim")
@@ -100,7 +102,11 @@ def add_group_member(group_id: str, member_id: str) -> None:
 
 
 def set_service_principal_active(service_principal_id: str, active: bool) -> None:
-    """Activate or deactivate a workspace service principal (the principal stays, it just can't be used while inactive)."""
+    """Activate or deactivate a workspace service principal (the principal stays, it just can't be used while inactive).
+
+    Raises:
+        ServicePrincipalNotFoundError: The workspace has no service principal with this id.
+    """
     resp = httpx.patch(
         f"{DatabricksConfigs.HOST}/api/2.0/preview/scim/v2/ServicePrincipals/{service_principal_id}",
         headers={**auth_headers(), "Content-Type": "application/json"},
@@ -110,4 +116,6 @@ def set_service_principal_active(service_principal_id: str, active: bool) -> Non
         },
         timeout=30.0,
     )
+    if resp.status_code == 404:
+        raise ServicePrincipalNotFoundError(service_principal_id)
     raise_for_status_with_body(resp)

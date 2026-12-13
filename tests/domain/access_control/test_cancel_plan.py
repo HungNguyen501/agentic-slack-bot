@@ -120,3 +120,18 @@ def test_a_rule_that_is_still_needed_is_kept_and_the_plan_says_why():
 )
 def test_pull_request_in_repo_compares_the_owner_and_name_in_the_url(url, expected):
     assert pull_request_in_repo(url, "org", "repo") is expected
+
+
+@pytest.mark.parametrize("others", [[], ["r2"]], ids=["last-on-ticket", "shared-ticket"])
+def test_a_request_without_a_recorded_pull_request_has_no_github_work_at_all(others):
+    result = plan(pr_url=None, pr_state="closed", other_ids_on_ticket=others)
+
+    assert (result.close_pull_request, result.rule_action) == (False, "none")
+
+
+@pytest.mark.parametrize("others", [[], ["r2"]], ids=["last-on-ticket", "shared-ticket"])
+def test_a_merged_pull_request_that_does_not_hold_the_rule_has_no_github_work_but_the_principal_is_still_deactivated(others):
+    result = plan(pr_state="merged", other_ids_on_ticket=others)
+
+    assert (result.close_pull_request, result.rule_action, result.deactivate_principal) == (False, "none", True)
+    assert "already merged" in describe_steps(result, PR)[0]

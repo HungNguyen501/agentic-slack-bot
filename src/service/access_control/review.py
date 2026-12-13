@@ -11,6 +11,7 @@ from domain.access_control.access_control_rules import format_rules_entry, forma
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import DecisionBusyError
+from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
 from infra.db.access_requests import (
@@ -19,7 +20,8 @@ from infra.db.access_requests import (
     get_access_request,
     list_approved_access_requests,
     mark_provisioned,
-    set_ticket_pr_url,
+    record_principal_id,
+    replace_ticket_pr_urls,
     update_access_request_status,
 )
 from service.access_control import cancel, data_platform_repo, principals, service_principals
@@ -208,6 +210,7 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
     pr_title, pr_body = _pull_request_text(row, verified, existing_emails)
 
     pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, row.user_email, rules_entry, sp_snapshot, pr_title, pr_body)
+    _follow_replaced_pull_request(repo, row, pr_url)
 
     update_access_request_status(
         row.id,
@@ -217,8 +220,6 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
         principal=principal,
         display_name=display_name,
     )
-    # A pull request closed by hand is replaced by a new one on the same branch: the ticket's earlier requests must name the one that is open.
-    set_ticket_pr_url(row.ticket_id, pr_url)
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
         f"Request `{row.id}` approved by <@{approver_id}>. PR opened: {pr_url}\n"
@@ -228,13 +229,32 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
     )
 
 
+def _follow_replaced_pull_request(repo: DataPlatformRepo, row: AccessRequest, pr_url: str) -> None:
+    """A pull request closed by hand is replaced by a new one on the same branch: the ticket's earlier requests that name a pull request found
+    closed without merging now name the new one. A merged pull request's requests keep theirs, since their access is live."""
+    earlier = {r.pr_url for r in list_approved_access_requests(row.ticket_id) if r.pr_url and r.pr_url != pr_url}
+    closed = data_platform_repo.closed_pull_request_urls(repo, earlier)
+    if closed:
+        replace_ticket_pr_urls(row.ticket_id, closed, pr_url)
+
+
 def _resolve_principal(row: AccessRequest) -> tuple[str, str, str | None] | str:
     """The (display name, principal, service principal id) the rule is written for, creating the service principal when the request asks for one,
     or the reply that refuses the approval."""
     if row.principal_type == "Service principals":
         # The record says this approval made the principal before it does (a failure in between would otherwise leave a retry finding it
         # active, and a later cancel would never deactivate it). A failed approval may leave the flag set; it counts only once approved.
-        sp = service_principals.find_or_create_service_principal(row.user_email, before_change=lambda: mark_provisioned(row.id))
+        changed = []
+
+        def before_change() -> None:
+            changed.append(True)
+            mark_provisioned(row.id)
+
+        sp = service_principals.find_or_create_service_principal(row.user_email, before_change=before_change)
+        if changed:
+            # Ownership is of this very principal: its id is recorded now, not only when the approval ends, so a failure in the group
+            # memberships or the pull request below can't leave a flag that names no principal.
+            record_principal_id(row.id, sp["id"])
         service_principals.add_to_groups(sp, row.groups)
         return sp["displayName"], sp["applicationId"], sp["id"]
 

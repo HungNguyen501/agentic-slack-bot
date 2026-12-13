@@ -2,14 +2,16 @@
 import logging
 import re
 
-from domain.access_control.access_control_rules import has_unexplained_rule, remove_rules_entry, rule_emails
+from domain.access_control.access_control_rules import has_unexplained_rule, holds_rule, remove_rules_entry, rule_emails
 from domain.access_control.access_request_pr import PrEntry, build_pr
 from domain.access_control.access_request_submission import VerifiedAccessRequest
+from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import RepoSettingsError, RuleNotRemovableError
 from domain.access_control.repo_settings import DataPlatformRepo, parse_repo_settings
 from infra.clients import github
 from infra.db import agent_skills
+from shared.configs import GithubConfigs
 
 log = logging.getLogger("service.access_control.data_platform_repo")
 
@@ -139,10 +141,21 @@ def pull_request_state(repo: DataPlatformRepo, pr_number: int) -> str:
     return "merged" if merged else state
 
 
-def rule_on_base_branch(repo: DataPlatformRepo, rules_entry_text: str) -> bool:
-    """Whether the base branch's rules file already holds this exact entry (an approval then appended nothing, so a cancel must not remove it)."""
+def rule_on_base_branch(repo: DataPlatformRepo, rules_entry_text: str, user_email: str) -> bool:
+    """Whether the base branch's rules file holds the rule of this entry, in the same or another formatting (an approval then appended nothing,
+    so a cancel must not remove it, and a merged pull request that has it made it live)."""
     content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
-    return rules_entry_text in content
+    return holds_rule(content, rules_entry_text, user_email)
+
+
+def closed_pull_request_urls(repo: DataPlatformRepo, pr_urls: set[str]) -> list[str]:
+    """The pull requests among these, in this repository, that are closed without merging (not open, not merged, not unreadable)."""
+    closed = []
+    for url in sorted(pr_urls):
+        number = pull_request_number(url)
+        if number is not None and pull_request_in_repo(url, GithubConfigs.OWNER, repo.name) and pull_request_state(repo, number) == "closed":
+            closed.append(url)
+    return closed
 
 
 def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, user_email: str, other_entries: list[str]) -> bool:
@@ -161,11 +174,16 @@ def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, u
 
     Raises:
         RuleNotRemovableError: The entry's text is not in the file but the file holds a rule for this person that neither the base branch
-            nor another request on the ticket accounts for (the branch was edited by hand), so it can't be removed safely.
+            nor another request on the ticket accounts for (the branch was edited by hand), or the branch exists without the rules file;
+            either way it can't be removed safely.
     """
     branch = _branch_name(ticket_id)
     found = github.try_get_file(repo, repo.rules_path, branch)
     if found is None:
+        # A branch that is gone has nothing to remove. A branch that exists without the rules file the skill names now is not the one the
+        # approval wrote to (the skill's path changed), and treating that as "removed" would leave the rule in the open pull request.
+        if github.branch_exists(repo, branch):
+            raise RuleNotRemovableError(f"{repo.rules_path} is not on {branch}: the rules path in the skill changed since the approval")
         return False
     content, _ = found
     updated = remove_rules_entry(content, rules_entry_text)

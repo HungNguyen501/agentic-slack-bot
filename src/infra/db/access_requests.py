@@ -226,29 +226,38 @@ def list_approved_by_email(email: str, exclude_id: str) -> list[AccessRequest]:
         return [_row_to_access_request(row) for row in cur.fetchall()]
 
 
-def set_ticket_pr_url(ticket_id: str, pr_url: str) -> None:
-    """Point every approved request of a ticket at the ticket's current pull request.
+def replace_ticket_pr_urls(ticket_id: str, old_urls: list[str], pr_url: str) -> None:
+    """Point the approved requests of a ticket that name one of these pull requests at the ticket's current one.
 
-    A ticket's pull request can be closed by hand and a later approval opens a new one on the same branch; the earlier requests would still
-    name the closed one, and a cancel of them would read the wrong pull request.
+    The caller passes only pull requests it found closed without merging: a pull request closed by hand is replaced by a new one on the same
+    branch, and a cancel of an earlier request would otherwise read the closed one. A merged pull request's requests are never repointed:
+    their access is live, and a cancel of them must keep seeing the merge.
     """
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("UPDATE access_requests SET pr_url = %s WHERE ticket_id = %s AND status = 'approved' AND pr_url IS DISTINCT FROM %s", (pr_url, ticket_id, pr_url))
+        cur.execute("UPDATE access_requests SET pr_url = %s WHERE ticket_id = %s AND status = 'approved' AND pr_url = ANY(%s)", (pr_url, ticket_id, old_urls))
 
 
-def other_request_provisioned(email: str, exclude_id: str) -> bool:
-    """Whether the bot created or reactivated the service principal of this email for another request, whatever that request's status is now.
+def other_request_provisioned(email: str, exclude_id: str, service_principal_id: str) -> bool:
+    """Whether the bot created or reactivated this very service principal for another request for the email, whatever that request's status is now.
 
-    The flag is written before the Databricks change, so a request whose approval failed afterwards (still pending, or rejected later) can be
-    the only record that the bot made the principal. The price: an approval that set the flag and then failed before the change also counts.
+    Ownership is of the principal, not of the email: a principal the bot made that was deleted and replaced by one an administrator made has
+    another id, so the old request's flag says nothing about the replacement. The flag is written before the Databricks change and the id
+    right after it (`record_principal_id`), so a request whose approval failed in between still counts. The price: an approval that set the flag
+    and then failed before the change has no id and counts for nothing, which leaves a principal active, never deactivates one that is not ours.
     """
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT EXISTS (SELECT 1 FROM access_requests WHERE lower(user_email) = lower(%s) AND id <> %s "
-            "AND service_principal_provisioned) AS provisioned",
-            (email, exclude_id),
+            "AND service_principal_provisioned AND service_principal_id = %s) AS provisioned",
+            (email, exclude_id, service_principal_id),
         )
         return bool(cur.fetchone()["provisioned"])
+
+
+def record_principal_id(id: str, service_principal_id: str) -> None:
+    """Record the service principal this request's approval created or reactivated, before the approval goes on to anything that can fail."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE access_requests SET service_principal_id = %s WHERE id = %s", (service_principal_id, id))
 
 
 def mark_provisioned(id: str) -> None:

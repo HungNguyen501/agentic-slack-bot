@@ -86,6 +86,15 @@ def try_get_file(repo: DataPlatformRepo, path: str, ref: str) -> tuple[str, str]
         return None
 
 
+def branch_exists(repo: DataPlatformRepo, branch: str) -> bool:
+    """Whether the branch exists in the repository."""
+    resp = httpx.get(f"{_api(repo)}/git/ref/heads/{branch}", headers=_headers(repo), timeout=30.0)
+    if resp.status_code == 404:
+        return False
+    resp.raise_for_status()
+    return True
+
+
 def ensure_branch(repo: DataPlatformRepo, branch: str) -> None:
     """Create `branch` off the base branch's current commit if it doesn't already exist."""
     check = httpx.get(f"{_api(repo)}/git/ref/heads/{branch}", headers=_headers(repo), timeout=30.0)

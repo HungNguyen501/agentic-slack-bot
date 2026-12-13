@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from domain.access_control.errors import ServicePrincipalNotFoundError
 from service.access_control import service_principals
 
 SP = {"id": "sp-1", "displayName": "svc-jane@example.com", "applicationId": "app-1", "active": True, "groups": []}
@@ -80,6 +81,13 @@ def test_add_to_groups_adds_only_the_groups_the_principal_is_not_in_and_skips_un
         service_principals.add_to_groups(sp, ["gpt-users", "gpt-schwazze-users", "ghost"])
 
     add.assert_called_once_with("g-sch", "sp-1")
+
+
+def test_deactivating_a_principal_an_administrator_deleted_is_not_an_error():
+    with patch(
+        "service.access_control.service_principals.set_service_principal_active", autospec=True, side_effect=ServicePrincipalNotFoundError("sp-1")
+    ):
+        service_principals.deactivate_service_principal("sp-1")
 
 
 def test_deactivate_service_principal_sets_it_inactive():
