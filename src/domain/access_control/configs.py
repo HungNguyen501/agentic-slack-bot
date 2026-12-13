@@ -72,6 +72,14 @@ class AccessControlConfigs:
         "that the approval did not add (someone edited it), or the rules file the `data-platform-repo` skill names now is not on that branch "
         "(its `rules_path` changed since the approval). Nothing was changed. Fix the pull request by hand, then confirm again."
     )
+    APPROVE_PR_BASE_CHANGED = (
+        "Can't approve `{id}`: the open pull request {pr_url} of ticket `{ticket}` targets `{base}`, but the `data-platform-repo` skill names "
+        "`{expected}` as the base branch now. Nothing was changed. Put the old base branch back, or close that pull request, and approve again."
+    )
+    CANCEL_SETTINGS_UNKNOWN = (
+        "Request `{id}` was not cancelled: the repository settings its approval of {pr_url} used were not recorded, so its rule can't be looked for "
+        "with certainty. Nothing was changed. Take the rule off the pull request by hand."
+    )
     CANCEL_SETTINGS_CHANGED = (
         "Request `{id}` was not cancelled: the `data-platform-repo` skill names another repository, branch or files than the approval of "
         "{pr_url} used, so its rule could be looked for in the wrong place. Nothing was changed. Put the old settings back and confirm again, "
@@ -159,6 +167,7 @@ class AccessControlConfigs:
 
     # Where the data-platform repo, its base branch and the two files the flow edits are named: the `config` block of this agent skill
     # (`src/resources/skills/18_data_platform_repo.md`), read by code on every approval, cancel and note so a change needs a skill sync, not a deploy.
+    RULES_MAX_NESTING = 200  # a rules file is a flat list of rules; far deeper than this is not one
     REPO_SETTINGS_SKILL = "data-platform-repo"
     REPO_SETTINGS_FENCE = re.compile(r"^```config[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL | re.MULTILINE)
     REPO_SETTINGS_KEYS = ("repo", "base_branch", "rules_path", "service_principals_path")

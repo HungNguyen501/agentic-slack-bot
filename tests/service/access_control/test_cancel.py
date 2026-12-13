@@ -156,12 +156,12 @@ def test_a_second_approved_request_on_the_ticket_keeps_the_pull_request_and_refr
     world.mark_cancelled.assert_called_once_with(ID, "UREV")
 
 
-def test_a_pull_request_closed_by_hand_only_gets_its_leftover_branch_deleted(world):
+def test_a_pull_request_closed_by_hand_loses_its_rule_and_gets_its_leftover_branch_deleted(world):
     world.pr_state.return_value = "closed"
 
     cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
-    world.remove_rule.assert_not_called()
+    world.remove_rule.assert_called_once()
     world.discard_branch.assert_called_once_with(REPO, "CENG-1689", 287, close_pull_request=False)
     world.deactivate.assert_called_once_with("sp-1")
     world.mark_cancelled.assert_called_once_with(ID, "UREV")
@@ -334,13 +334,35 @@ def test_settings_that_differ_from_the_ones_the_approval_used_refuse_the_cancel_
     assert not any(m.called for m in writes(world))
 
 
-@pytest.mark.parametrize("stored", [None, asdict(REPO)], ids=["approved-before-settings-were-recorded", "same-settings"])
-def test_a_request_approved_under_the_same_settings_or_before_they_were_recorded_can_be_cancelled(world, stored):
-    world.get_request.return_value = access_request(repo_settings=stored)
+def test_a_request_approved_under_the_same_settings_can_be_cancelled(world):
+    world.get_request.return_value = access_request(repo_settings=asdict(REPO))
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
     assert "cancelled by <@UREV>" in reply
+
+
+@pytest.mark.parametrize("action", [cancel.preview_cancel, cancel.confirm_cancel])
+def test_a_request_whose_approval_settings_were_never_recorded_is_refused_before_anything_is_read_or_changed(world, action):
+    world.get_request.return_value = access_request(repo_settings=None)
+
+    reply = action(BOT, "1.0", "UREV", ID)
+
+    assert "were not recorded" in reply
+    world.pr_state.assert_not_called()
+    assert not any(m.called for m in writes(world))
+
+
+def test_a_closed_pull_request_that_was_reopened_and_merged_during_the_cancel_stops_it_before_the_principal_is_deactivated(world):
+    world.pr_state.side_effect = ["closed", "merged"]
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.remove_rule.assert_called_once()  # its rule was already off the branch, so the merge deployed nothing of it
+    assert "already merged" in reply
+    world.deactivate.assert_not_called()
+    world.discard_branch.assert_not_called()
+    world.mark_cancelled.assert_not_called()
 
 
 def test_a_pull_request_of_another_repository_than_the_settings_names_is_refused_without_reading_it(world):

@@ -1,13 +1,43 @@
 """Renders the two data-platform config files a service-principal request approval touches:
 rules_v2.yaml (an appended row) and service_principals.yaml (a fully regenerated snapshot).
 """
+import re
+
 import yaml
 
 from domain.access_control.access_request_submission import VerifiedAccessRequest
+from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import CheckUnavailableError
 
 # The C parser when libyaml is there: the rules file is large and read on every approval, cancel and submission.
 _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+# A text that is not YAML, or is nested so deeply that parsing it overflows the stack.
+_UNREADABLE = (yaml.YAMLError, RecursionError)
+
+
+def _load(text: str) -> object:
+    """Parse a rules text as YAML, refusing aliases: a generated rules file has no use for them, and one that refers to itself (`rules: &r [*r]`)
+    or fans out would make every walk of the parsed document follow it for ever.
+
+    Raises:
+        yaml.YAMLError: The text is not YAML, uses an alias, or is nested deeper than `RULES_MAX_NESTING` (libyaml's parser can crash the whole
+            process on a document nested tens of thousands of levels deep, so the depth is bounded before it sees the text).
+    """
+    if _nesting(text) > AccessControlConfigs.RULES_MAX_NESTING:
+        raise yaml.YAMLError("the rules file is nested too deeply")
+    if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(text, Loader=_LOADER)):
+        raise yaml.YAMLError("aliases are not supported in a rules file")
+    return yaml.load(text, Loader=_LOADER)
+
+
+def _nesting(text: str) -> int:
+    """An upper bound on how deep a YAML text nests: the deepest run of open brackets or braces, or the deepest indentation in steps of two."""
+    depth = deepest = 0
+    for bracket in re.findall(r"[\[\]{}]", text):
+        depth = depth + 1 if bracket in "[{" else max(depth - 1, 0)
+        deepest = max(deepest, depth)
+    indent = max((len(line) - len(line.lstrip(" ")) for line in text.splitlines()), default=0)
+    return max(deepest, indent // 2)
 
 
 def rule_emails(content: str) -> set[str]:
@@ -19,18 +49,28 @@ def rule_emails(content: str) -> set[str]:
         CheckUnavailableError: The text is not valid YAML, so who has a rule can't be told (an empty answer would read as "nobody").
     """
     try:
-        return _emails(yaml.load(content, Loader=_LOADER))
-    except yaml.YAMLError as exc:
+        mappings = _mappings(_load(content))
+    except _UNREADABLE as exc:
         raise CheckUnavailableError("the rules file is not valid YAML") from exc
+    return {str(m["user_email"]).strip().lower() for m in mappings if m.get("user_email") is not None}
 
 
-def _emails(node: object) -> set[str]:
-    if isinstance(node, dict):
-        own = {str(node["user_email"]).strip().lower()} if node.get("user_email") is not None else set()
-        return own.union(*(_emails(child) for child in node.values()))
-    if isinstance(node, list):
-        return set().union(*(_emails(child) for child in node))
-    return set()
+def _mappings(root: object) -> list[dict]:
+    """Every mapping anywhere in a parsed YAML document, each once, walked without recursion (a deeply nested document can't overflow the stack)."""
+    found = []
+    seen: set[int] = set()
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, dict | list) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, dict):
+            found.append(node)
+            pending.extend(node.values())
+        else:
+            pending.extend(node)
+    return found
 
 
 def remove_rules_entry(content: str, entry_text: str) -> str:
@@ -72,11 +112,29 @@ def holds_rule(content: str, entry_text: str, email: str) -> bool:
     if entry_text in content:
         return True
     try:
-        wanted = [_comparable(rule) for rule in _rules_of(yaml.load(entry_text, Loader=_LOADER), email)]
-        present = [_comparable(rule) for rule in _rules_of(yaml.load(content, Loader=_LOADER), email)]
-    except yaml.YAMLError:
+        wanted = [_comparable(rule) for rule in _rules_of(_load(entry_text), email)]
+        present = [_comparable(rule) for rule in _rules_of(_load(content), email)]
+        return bool(wanted) and all(rule in present for rule in wanted)
+    except _UNREADABLE:
         return True
-    return bool(wanted) and all(rule in present for rule in wanted)
+
+
+def has_rule_for_principal(content: str, entry_text: str, email: str) -> bool:
+    """Whether a rules file holds any rule for the same person and principal as an entry, whatever its other values (access value, display name).
+
+    The conservative test for "was this entry's access merged?": a rule edited before the merge still grants access to that principal, so
+    it counts as present. True also when a text can't be read, or the entry has no rule to look for: absence must be established, not assumed.
+    """
+    try:
+        wanted = {_identity(rule) for rule in _rules_of(_load(entry_text), email)}
+        present = {_identity(rule) for rule in _rules_of(_load(content), email)}
+        return not wanted or bool(wanted & present)
+    except _UNREADABLE:
+        return True
+
+
+def _identity(rule: dict) -> tuple[str, str]:
+    return str(rule.get("user_email", "")).strip().lower(), str(rule.get("principal", "")).strip()
 
 
 def has_unexplained_rule(content: str, email: str, explained_texts: list[str]) -> bool:
@@ -96,11 +154,12 @@ def has_unexplained_rule(content: str, email: str, explained_texts: list[str]) -
         True when a rule for the email is not in any explained text, or when a text can't be read as YAML (absence can't be verified).
     """
     try:
-        found = _rules_of(yaml.load(content, Loader=_LOADER), email)
-        explained = [_comparable(rule) for text in explained_texts for rule in _rules_of(yaml.load(text, Loader=_LOADER), email)]
-    except yaml.YAMLError:
+        found = _rules_of(_load(content), email)
+        explained = [_comparable(rule) for text in explained_texts for rule in _rules_of(_load(text), email)]
+        # Compared inside the try: a value that refers to itself makes the comparison recurse for ever.
+        return any(_comparable(rule) not in explained for rule in found)
+    except _UNREADABLE:
         return True
-    return any(_comparable(rule) not in explained for rule in found)
 
 
 def _comparable(rule: dict) -> dict:
@@ -109,12 +168,7 @@ def _comparable(rule: dict) -> dict:
 
 def _rules_of(node: object, email: str) -> list[dict]:
     """Every mapping with this `user_email` (ignoring case and quotes) anywhere in a parsed rules file."""
-    if isinstance(node, dict):
-        own = [node] if str(node.get("user_email", "")).strip().lower() == email.strip().lower() else []
-        return own + [rule for child in node.values() for rule in _rules_of(child, email)]
-    if isinstance(node, list):
-        return [rule for child in node for rule in _rules_of(child, email)]
-    return []
+    return [m for m in _mappings(node) if str(m.get("user_email", "")).strip().lower() == email.strip().lower()]
 
 
 def format_rules_entry(v: VerifiedAccessRequest) -> str:

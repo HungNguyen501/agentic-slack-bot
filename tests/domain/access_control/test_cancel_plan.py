@@ -78,8 +78,10 @@ def test_steps_for_a_shared_pull_request_say_it_is_refreshed():
     assert f"refresh the description of pull request {PR}" in describe_steps(plan(other_ids_on_ticket=["r2"]), PR)[1]
 
 
-def test_steps_for_a_pull_request_closed_by_hand_say_to_leave_it_and_clean_the_branch():
-    assert describe_steps(plan(pr_state="closed"), PR)[0] == f"leave pull request {PR} as it is (already closed, not merged) and delete its leftover branch"
+def test_steps_for_a_pull_request_closed_by_hand_take_the_rule_off_then_leave_it_and_clean_the_branch():
+    steps = describe_steps(plan(pr_state="closed"), PR)
+
+    assert steps[:2] == ["remove its rule from the ticket's branch", f"leave pull request {PR} as it is (already closed, not merged) and delete its leftover branch"]
 
 
 def test_steps_without_a_recorded_pull_request_change_nothing_on_github():
@@ -97,8 +99,9 @@ def test_the_rule_comes_off_a_retained_branch_even_when_its_pull_request_was_clo
     assert describe_steps(result, PR)[0] == "remove its rule from the ticket's branch"
 
 
-def test_nothing_is_removed_from_a_branch_that_is_deleted_with_its_closed_pull_request():
-    assert plan(pr_state="closed").rule_action == "none"
+def test_the_rule_comes_off_the_branch_of_a_closed_pull_request_before_the_branch_is_deleted():
+    """A closed pull request can be reopened and merged while the cancel runs; its rule must not be on the branch then."""
+    assert plan(pr_state="closed").rule_action == "remove"
 
 
 def test_a_rule_that_is_still_needed_is_kept_and_the_plan_says_why():

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from tests.support.access_requests import REPO, access_request
 
-from domain.access_control.errors import DecisionBusyError, RepoSettingsError
+from domain.access_control.errors import DecisionBusyError, PullRequestBaseError, RepoSettingsError
 from domain.bots.models import BotConfig
 from service.access_control import review
 
@@ -33,6 +33,7 @@ def world_fixture():
         "record_principal": "record_principal_id",
         "clear_flag": "clear_provisioned",
         "closed_urls": "data_platform_repo.closed_pull_request_urls",
+        "check_open_pr": "data_platform_repo.check_open_pull_request",
         "set_status": "update_access_request_status",
         "lock": "decision_lock",
         "get_request": "get_access_request",
@@ -60,6 +61,18 @@ def test_unusable_repository_settings_refuse_the_approval_before_a_service_princ
     world.find_or_create.assert_not_called()
     world.mark_provisioned.assert_not_called()
     world.add_to_groups.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_an_open_pull_request_on_another_base_branch_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.check_open_pr.side_effect = PullRequestBaseError("https://github.com/100xteam-ai/data-platform/pull/3", "main")
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "C1", "UREV")
+
+    assert "targets `main`" in reply
+    assert "names `trunk` as the base branch now" in reply
+    world.find_or_create.assert_not_called()
     world.open_pr.assert_not_called()
     world.set_status.assert_not_called()
 

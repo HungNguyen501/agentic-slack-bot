@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import DecisionBusyError
+from domain.access_control.errors import DecisionBusyError, PullRequestBaseError
 from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
@@ -196,6 +196,12 @@ def _approve(bot: BotConfig, row: AccessRequest, channel: str, approver_id: str)
     # Also before anything is created: the base branch's rules file is read here, so an unreachable repository or a wrong path in the skill
     # fails the approval while there is still nothing to clean up (opening the pull request reads it again later only to classify entries).
     existing_emails = data_platform_repo.base_rule_emails(repo)
+    try:
+        data_platform_repo.check_open_pull_request(repo, row.ticket_id)
+    except PullRequestBaseError as exc:
+        return AccessControlConfigs.APPROVE_PR_BASE_CHANGED.format(
+            id=row.id, pr_url=exc.pr_url, ticket=row.ticket_id, base=exc.base, expected=repo.base_branch
+        )
 
     resolved = _resolve_principal(row)
     if isinstance(resolved, str):

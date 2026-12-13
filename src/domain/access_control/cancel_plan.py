@@ -17,7 +17,7 @@ class CancelPlan:
             one that does is refused before a plan is made).
         pr_number: The pull request's number, None when the request records no pull request.
         rule_action: "remove" (take the rule off the ticket's branch), "keep" (an identical rule is still needed, or was already on the base
-            branch) or "none" (the branch is deleted, or there is no branch work to do).
+            branch) or "none" (there is no GitHub work: no recorded pull request, or a merged one).
         close_pull_request: No other approved request is on the ticket, so the pull request is closed (when open) and its branch deleted. Never
             set when the request records no pull request, or the pull request is merged: there is then no GitHub work.
         deactivate_principal: The service principal is deactivated.
@@ -85,10 +85,10 @@ def plan_cancel(
     # Without a recorded pull request nothing says which branch is this request's, and a merged pull request's branch has nothing left to change.
     no_github_work = pr_number is None or pr_state == "merged"
     close_pull_request = not other_ids_on_ticket and not no_github_work
-    # The branch stays (and can be reopened or reused by a later approval) unless it is deleted, so a rule that isn't kept comes off it
-    # even when its pull request was closed by hand; an open pull request that is being closed loses its rule first, so it never grants it meanwhile.
-    touches_branch = not no_github_work and (pr_state == "open" or not close_pull_request)
-    rule_action = ("keep" if keep_rule else "remove") if touches_branch else "none"
+    # A rule that isn't kept comes off the branch before anything else is done to it, whatever its pull request's state: an open pull request that
+    # is being closed never grants it meanwhile, a branch that stays (and can be reused by a later approval) no longer holds it, and a pull
+    # request closed by hand could be reopened and merged while the cancel runs.
+    rule_action = "none" if no_github_work else ("keep" if keep_rule else "remove")
     return CancelPlan(
         pr_state=pr_state,
         pr_number=pr_number,

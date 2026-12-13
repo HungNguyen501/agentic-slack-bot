@@ -146,6 +146,23 @@ def test_result_commit_sha_reads_the_commit_a_merged_pull_request_produced(body,
     assert get.call_args.args[0].endswith("/pulls/287")
 
 
+def test_find_open_pull_request_returns_the_base_branch_it_targets():
+    prs = [{"html_url": "https://github.com/o/r/pull/3", "number": 3, "base": {"ref": "main"}}]
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=MagicMock(json=MagicMock(return_value=prs))),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        assert github.find_open_pull_request(REPO, "govern/CENG-1") == ("https://github.com/o/r/pull/3", 3, "main")
+
+
+def test_find_open_pull_request_is_none_without_one():
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=MagicMock(json=MagicMock(return_value=[]))),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        assert github.find_open_pull_request(REPO, "govern/CENG-1") is None
+
+
 def test_delete_branch_accepts_a_branch_that_is_already_gone():
     with (
         patch("infra.clients.github.httpx.delete", autospec=True, return_value=MagicMock(status_code=404)) as delete,

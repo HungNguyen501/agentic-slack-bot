@@ -2,12 +2,12 @@
 import logging
 import re
 
-from domain.access_control.access_control_rules import has_unexplained_rule, holds_rule, remove_rules_entry, rule_emails
+from domain.access_control.access_control_rules import has_rule_for_principal, has_unexplained_rule, holds_rule, remove_rules_entry, rule_emails
 from domain.access_control.access_request_pr import PrEntry, build_pr
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import RepoSettingsError, RuleNotRemovableError
+from domain.access_control.errors import PullRequestBaseError, RepoSettingsError, RuleNotRemovableError
 from domain.access_control.repo_settings import DataPlatformRepo, parse_repo_settings
 from infra.clients import github
 from infra.db import agent_skills
@@ -65,6 +65,22 @@ def base_rule_emails(repo: DataPlatformRepo) -> set[str]:
     return rule_emails(content)
 
 
+def check_open_pull_request(repo: DataPlatformRepo, ticket_id: str) -> tuple[str, int] | None:
+    """The (url, number) of the ticket's open pull request, None when there is none.
+
+    Raises:
+        PullRequestBaseError: It targets another base branch than the settings name now (the skill's `base_branch` changed while it was
+            open): adding to it would put the change on a branch the settings no longer say is the base, and record the new settings for it.
+    """
+    existing = github.find_open_pull_request(repo, _branch_name(ticket_id))
+    if existing is None:
+        return None
+    url, number, base = existing
+    if base != repo.base_branch:
+        raise PullRequestBaseError(url, base)
+    return url, number
+
+
 def open_data_access_pr(
     repo: DataPlatformRepo,
     ticket_id: str,
@@ -103,6 +119,7 @@ def open_data_access_pr(
         The opened (or already-open) pull request's html_url.
     """
     branch = _branch_name(ticket_id)
+    existing = check_open_pull_request(repo, ticket_id)
     github.ensure_branch(repo, branch)
 
     current_rules_content, rules_sha = github.get_file(repo, repo.rules_path, branch)
@@ -127,7 +144,6 @@ def open_data_access_pr(
             f"govern: {ticket_id} Update service principals audit snapshot for {user_email}",
         )
 
-    existing = github.find_open_pull_request(repo, branch)
     if existing:
         url, number = existing
         github.update_pull_request(repo, number, pr_title, pr_body)
@@ -150,16 +166,17 @@ def rule_on_base_branch(repo: DataPlatformRepo, rules_entry_text: str, user_emai
 
 
 def rule_in_merged_pull_request(repo: DataPlatformRepo, pr_number: int, rules_entry_text: str, user_email: str) -> bool:
-    """Whether what a merged pull request merged holds the rule of this entry, read at the commit it produced (not on a branch that has
-    moved on since: a rule edited after the merge was still live when it merged, and the skill's base branch may have changed).
+    """Whether what a merged pull request merged holds a rule for this entry's person and principal, read at the commit it produced (not on a
+    branch that has moved on since: a rule edited after the merge was still live when it merged, and the skill's base branch may have changed).
 
-    True also when that can't be told (no merge commit recorded, or no rules file at it): a cancel must not mistake "unknown" for "absent".
+    A rule edited before the merge (another access value or display name) still grants access, so it counts as held. True also when that
+    can't be told (no merge commit recorded, or no rules file at it): a cancel must not mistake "unknown" for "absent".
     """
     sha = github.result_commit_sha(repo, pr_number)
     if sha is None:
         return True
     found = github.try_get_file(repo, repo.rules_path, sha)
-    return True if found is None else holds_rule(found[0], rules_entry_text, user_email)
+    return True if found is None else has_rule_for_principal(found[0], rules_entry_text, user_email)
 
 
 def closed_pull_request_urls(repo: DataPlatformRepo, pr_urls: set[str]) -> list[str]:

@@ -5,7 +5,7 @@ import pytest
 from tests.support.access_requests import REPO, access_request
 
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import RepoSettingsError, RuleNotRemovableError
+from domain.access_control.errors import PullRequestBaseError, RepoSettingsError, RuleNotRemovableError
 from domain.skills.models import AgentSkill
 from service.access_control import data_platform_repo
 from service.access_control.verified import to_verified
@@ -299,5 +299,50 @@ def test_a_merged_result_that_cannot_be_read_counts_as_holding_the_rule(sha, fil
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.result_commit_sha.return_value = sha
         gh.try_get_file.return_value = file
+
+        assert data_platform_repo.rule_in_merged_pull_request(REPO, 287, ENTRY, "jane@example.com") is True
+
+
+def test_an_open_pull_request_on_the_configured_base_branch_is_reused():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/3", 3, "trunk")
+
+        assert data_platform_repo.check_open_pull_request(REPO, "CENG-1") == ("https://github.com/o/r/pull/3", 3)
+
+
+def test_no_open_pull_request_is_none():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.find_open_pull_request.return_value = None
+
+        assert data_platform_repo.check_open_pull_request(REPO, "CENG-1") is None
+
+
+def test_an_open_pull_request_on_another_base_branch_than_the_settings_name_is_refused():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/3", 3, "main")
+
+        with pytest.raises(PullRequestBaseError) as caught:
+            data_platform_repo.check_open_pull_request(REPO, "CENG-1")
+
+    assert (caught.value.pr_url, caught.value.base) == ("https://github.com/o/r/pull/3", "main")
+
+
+def test_opening_the_pull_request_writes_nothing_when_the_open_one_targets_another_base_branch():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/3", 3, "main")
+
+        with pytest.raises(PullRequestBaseError):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", "jane@example.com", ENTRY, "snapshot", "title", "body")
+
+    gh.ensure_branch.assert_not_called()
+    gh.update_file.assert_not_called()
+    gh.update_pull_request.assert_not_called()
+
+
+def test_a_rule_edited_before_the_merge_still_counts_as_merged():
+    edited = "rules:\n  - display_name: svc-jane-edited\n    user_email: jane@example.com\n    principal: app-1\n    allowed_value: WIDER\n"
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.result_commit_sha.return_value = "abc123"
+        gh.try_get_file.return_value = (edited, "blob")
 
         assert data_platform_repo.rule_in_merged_pull_request(REPO, 287, ENTRY, "jane@example.com") is True

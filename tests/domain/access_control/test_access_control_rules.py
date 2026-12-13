@@ -1,7 +1,7 @@
 import pytest
 
 from domain.access_control.errors import CheckUnavailableError
-from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, has_unexplained_rule, holds_rule, rule_emails
+from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, has_rule_for_principal, has_unexplained_rule, holds_rule, rule_emails
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 
 RULES = """\
@@ -61,6 +61,48 @@ def test_rule_emails_reads_the_yaml_not_its_text(content):
 def test_rule_emails_refuses_a_file_that_is_not_yaml_instead_of_answering_nobody():
     with pytest.raises(CheckUnavailableError):
         rule_emails("rules: [unclosed\n")
+
+
+RECURSIVE = "rules: &rules [*rules]\n"
+FANNING_OUT = "a: &a [x, x]\nb: &b [*a, *a]\nrules:\n  - user_email: jane@example.com\n    tags: *b\n"
+
+
+@pytest.mark.parametrize("content", [RECURSIVE, FANNING_OUT], ids=["recursive-alias", "aliases-that-fan-out"])
+def test_rule_emails_refuses_a_file_that_uses_aliases(content):
+    with pytest.raises(CheckUnavailableError):
+        rule_emails(content)
+
+
+@pytest.mark.parametrize("content", [RECURSIVE, FANNING_OUT], ids=["recursive-alias", "aliases-that-fan-out"])
+def test_the_rule_checks_cannot_verify_absence_in_a_file_that_uses_aliases(content):
+    assert holds_rule(content, ENTRY, "jane@example.com") is True
+    assert has_unexplained_rule(content, "jane@example.com", ["rules:\n" + ENTRY]) is True
+    assert has_rule_for_principal(content, ENTRY, "jane@example.com") is True
+
+
+@pytest.mark.parametrize("deep", ["[" * 100000 + "]" * 100000, "\n".join(" " * (2 * i) + f"k{i}:" for i in range(500)) + "\n"], ids=["flow", "block"])
+def test_a_deeply_nested_file_is_unreadable_not_a_crash(deep):
+    with pytest.raises(CheckUnavailableError):
+        rule_emails(deep)
+    assert has_rule_for_principal(deep, ENTRY, "jane@example.com") is True
+
+
+def test_has_rule_for_principal_sees_a_rule_whose_access_was_edited():
+    edited = "rules:\n  - display_name: svc-jane-x\n    user_email: JANE@example.com\n    principal: app-1\n    allowed_value: WIDER\n"
+
+    assert has_rule_for_principal(edited, ENTRY, "jane@example.com") is True
+
+
+def test_has_rule_for_principal_does_not_see_another_principal_or_another_person():
+    other = (
+        "rules:\n  - user_email: jane@example.com\n    principal: app-2\n  - user_email: bob@example.com\n    principal: app-1\n"
+    )
+
+    assert has_rule_for_principal(other, ENTRY, "jane@example.com") is False
+
+
+def test_has_rule_for_principal_cannot_verify_absence_in_a_file_that_is_not_yaml():
+    assert has_rule_for_principal("rules: [unclosed\n", ENTRY, "jane@example.com") is True
 
 
 def test_remove_rules_entry_removes_every_whole_copy_of_the_entry():

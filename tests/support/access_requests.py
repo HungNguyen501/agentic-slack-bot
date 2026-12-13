@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 from domain.access_control.repo_settings import DataPlatformRepo
@@ -39,5 +40,6 @@ def access_request(**overrides) -> AccessRequest:
         "service_principal_id": "sp-1",
         "pr_url": "https://github.com/100xteam-ai/data-platform/pull/287",
         "service_principal_provisioned": True,
+        "repo_settings": asdict(REPO),
     }
     return AccessRequest(**{**fields, **overrides})

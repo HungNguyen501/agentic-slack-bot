@@ -71,10 +71,11 @@ def _confirm(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: st
         except RuleNotRemovableError:
             return AccessControlConfigs.CANCEL_RULE_NOT_REMOVABLE.format(id=row.id, pr_url=row.pr_url)
     # The order is deliberate. The rule is off the branch first, so a merge from here on deploys without it. The state is read again next, before
-    # anything irreversible: a merge between the check and the rule's removal made the rule live, and the principal must stay. Only then is the
-    # principal deactivated and the pull request closed. A merge in the last moments between that read and the close is not prevented (GitHub has no
-    # compare-and-set for it), but it merges a branch the rule is already gone from, so it deploys nothing this cancel was meant to take back.
-    if plan.pr_state == "open" and plan.pr_number is not None and data_platform_repo.pull_request_state(repo, plan.pr_number) == "merged":
+    # anything irreversible, for any pull request that was not merged when read first (a closed one can be reopened and merged): a merge
+    # between the check and the rule's removal made the rule live, and the principal must stay. Only then is the principal deactivated and
+    # the pull request closed. A merge in the last moments between that read and the close is not prevented (GitHub has no compare-and-set
+    # for it), but it merges a branch the rule is already gone from, so it deploys nothing this cancel was meant to take back.
+    if plan.pr_number is not None and plan.pr_state != "merged" and data_platform_repo.pull_request_state(repo, plan.pr_number) == "merged":
         return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
     if plan.deactivate_principal:
         service_principals.deactivate_service_principal(row.service_principal_id)
@@ -128,10 +129,13 @@ def _locate_pull_request(row: AccessRequest) -> tuple[DataPlatformRepo, str] | s
         return repo
 
     # The pull request number means something only in the repository it was opened in, and the branch and files only under the settings the
-    # approval used: with others, a rule could be looked for in the wrong file or branch and be reported as already gone.
+    # approval used: with others, a rule could be looked for in the wrong file or branch and be reported as already gone. A request whose
+    # settings were never recorded can't be told from one that used others, so it is refused too (V24 recorded the earlier ones).
     if not pull_request_in_repo(row.pr_url, GithubConfigs.OWNER, repo.name):
         return AccessControlConfigs.CANCEL_REPO_CHANGED.format(id=row.id, pr_url=row.pr_url, repo=repo.name)
-    if row.repo_settings is not None and row.repo_settings != asdict(repo):
+    if row.repo_settings is None:
+        return AccessControlConfigs.CANCEL_SETTINGS_UNKNOWN.format(id=row.id, pr_url=row.pr_url)
+    if row.repo_settings != asdict(repo):
         return AccessControlConfigs.CANCEL_SETTINGS_CHANGED.format(id=row.id, pr_url=row.pr_url)
 
     pr_number = pull_request_number(row.pr_url)

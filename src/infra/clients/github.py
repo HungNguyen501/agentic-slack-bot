@@ -139,8 +139,8 @@ def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, me
     resp.raise_for_status()
 
 
-def find_open_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, int] | None:
-    """Return the (html_url, number) of an already-open PR for this branch, if one exists."""
+def find_open_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, int, str] | None:
+    """Return the (html_url, number, base branch) of an already-open PR for this branch, if one exists."""
     resp = httpx.get(
         f"{_api(repo)}/pulls",
         headers=_headers(repo),
@@ -149,7 +149,7 @@ def find_open_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, in
     )
     resp.raise_for_status()
     prs = resp.json()
-    return (prs[0]["html_url"], prs[0]["number"]) if prs else None
+    return (prs[0]["html_url"], prs[0]["number"], prs[0]["base"]["ref"]) if prs else None
 
 
 def create_pull_request(repo: DataPlatformRepo, title: str, head: str, body: str) -> str:

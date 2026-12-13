@@ -18,5 +18,14 @@ class ServicePrincipalNotFoundError(Exception):
     """The workspace has no service principal with the recorded id (an administrator deleted it)."""
 
 
+class PullRequestBaseError(Exception):
+    """A ticket's open pull request targets another base branch than the settings name now."""
+
+    def __init__(self, pr_url: str, base: str):
+        super().__init__(f"{pr_url} targets {base}")
+        self.pr_url = pr_url
+        self.base = base
+
+
 class DecisionBusyError(Exception):
     """Another approval or cancel for the same ticket or the same email is running; the caller refuses instead of waiting."""
