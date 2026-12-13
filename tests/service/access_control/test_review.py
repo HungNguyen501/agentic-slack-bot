@@ -36,6 +36,7 @@ def world_fixture():
         "check_open_pr": "data_platform_repo.check_open_pull_request",
         "pr_merged": "data_platform_repo.request_pull_request_merged",
         "branch_exists": "data_platform_repo.ticket_branch_exists",
+        "branch_lacks_rules": "data_platform_repo.ticket_branch_lacks_rules_file",
         "set_status": "update_access_request_status",
         "lock": "decision_lock",
         "get_request": "get_access_request",
@@ -52,6 +53,7 @@ def world_fixture():
         w.closed_urls.return_value = []
         w.pr_merged.return_value = False
         w.branch_exists.return_value = True
+        w.branch_lacks_rules.return_value = False
         w.open_pr.return_value = "https://github.com/100xteam-ai/data-platform/pull/9"
         yield w
 
@@ -293,6 +295,52 @@ def test_the_earlier_requests_are_repointed_before_the_approval_is_recorded(worl
     review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
 
     assert order == ["repoint", "approved"]
+
+
+def _body_of_the_opened_pull_request(world):
+    return world.open_pr.call_args.args[6]
+
+
+def test_the_pull_request_text_covers_the_requests_on_the_open_pull_request_and_not_those_of_an_earlier_merged_one(world):
+    world.approved_on_ticket.return_value = [
+        access_request(id="r-open", user_email="bob@example.com", display_name="svc-bob@example.com", pr_url=NEW_PR),
+        access_request(id="r-merged", user_email="carol@example.com", display_name="svc-carol@example.com", pr_url=MERGED_PR),
+    ]
+    world.check_open_pr.return_value = (NEW_PR, 9)
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    body = _body_of_the_opened_pull_request(world)
+    assert "bob@example.com" in body
+    assert "jane@example.com" in body
+    assert "carol@example.com" not in body
+
+
+def test_the_pull_request_text_covers_the_requests_of_a_closed_pull_request_it_replaces(world):
+    world.approved_on_ticket.return_value = [
+        access_request(id="r-closed", user_email="bob@example.com", display_name="svc-bob@example.com", pr_url=CLOSED_PR),
+        access_request(id="r-merged", user_email="carol@example.com", display_name="svc-carol@example.com", pr_url=MERGED_PR),
+    ]
+    world.check_open_pr.return_value = None
+    world.closed_urls.return_value = [CLOSED_PR]
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    body = _body_of_the_opened_pull_request(world)
+    assert "bob@example.com" in body
+    assert "carol@example.com" not in body
+
+
+def test_a_ticket_branch_without_the_rules_file_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.branch_lacks_rules.return_value = True
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "exists without `configs/rules.yaml`" in reply
+    world.find_or_create.assert_not_called()
+    world.mark_provisioned.assert_not_called()
+    world.add_to_groups.assert_not_called()
+    world.open_pr.assert_not_called()
 
 
 def test_the_pull_requests_are_compared_before_the_request_is_marked_approved(world):

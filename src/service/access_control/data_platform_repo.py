@@ -86,6 +86,12 @@ def ticket_branch_exists(repo: DataPlatformRepo, ticket_id: str) -> bool:
     return github.branch_exists(repo, _branch_name(ticket_id))
 
 
+def ticket_branch_lacks_rules_file(repo: DataPlatformRepo, ticket_id: str) -> bool:
+    """Whether the ticket's branch exists without the rules file the settings name (a missing branch is fine: it is made from the base branch)."""
+    branch = _branch_name(ticket_id)
+    return github.try_get_file(repo, repo.rules_path, branch) is None and github.branch_exists(repo, branch)
+
+
 def open_data_access_pr(
     repo: DataPlatformRepo,
     ticket_id: str,

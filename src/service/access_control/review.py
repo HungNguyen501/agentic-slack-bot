@@ -6,6 +6,7 @@ control flow rather than another agent tool.
 """
 import logging
 from dataclasses import asdict, dataclass
+from typing import NamedTuple
 from datetime import UTC, datetime
 
 from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
@@ -193,59 +194,90 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     preflight = _preflight(bot, row)
     if isinstance(preflight, str):
         return preflight
-    repo, existing_emails, closed_pull_requests = preflight
 
     resolved = _resolve_principal(row)
     if isinstance(resolved, str):
         return resolved
-    pr_url = _publish(repo, row, resolved, existing_emails, closed_pull_requests)
+    pr_url = _publish(preflight, row, resolved)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
         f"Request `{row.id}` approved by <@{approver_id}>. PR opened: {pr_url}\n"
         "Merging this PR on GitHub applies the change — merging to the base branch triggers "
-        f"{repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
+        f"{preflight.repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
         "deploy step is needed; just approve and merge the PR itself once it looks right." + resolved.warning
     )
 
 
-def _ticket_refusal(repo: DataPlatformRepo, row: AccessRequest, earlier: list[AccessRequest]) -> str | None:
-    """The reply that refuses the approval because of what the ticket already has (requests approved under other settings, a pull request or a
-    retained branch built on another base branch), or None."""
+class _TicketCheck(NamedTuple):
+    """What the ticket already has: the reply that refuses the approval (or None) and its open pull request (url, number), None when there is none."""
+
+    refusal: str | None
+    open_pull_request: tuple[str, int] | None
+
+
+def _ticket_check(repo: DataPlatformRepo, row: AccessRequest, earlier: list[AccessRequest]) -> _TicketCheck:
+    """Refuse the approval because of what the ticket already has: requests approved under other settings, an open pull request or a retained
+    branch built on another base branch, or a retained branch without the rules file the settings name."""
     # A ticket is one branch and pull request, edited under one set of settings: another approval under other settings would write to a
     # different file or base than the requests already on it, which a cancel of those would then refuse. Requests whose pull request is
     # merged are done with and don't count.
     conflicting = [r.id for r in earlier if r.repo_settings != asdict(repo) and not data_platform_repo.request_pull_request_merged(r.repo_settings, r.pr_url)]
     if conflicting:
-        return AccessControlConfigs.APPROVE_TICKET_SETTINGS_CHANGED.format(id=row.id, ticket=row.ticket_id, others=", ".join(f"`{i}`" for i in conflicting))
+        others = ", ".join(f"`{i}`" for i in conflicting)
+        return _TicketCheck(AccessControlConfigs.APPROVE_TICKET_SETTINGS_CHANGED.format(id=row.id, ticket=row.ticket_id, others=others), None)
 
     try:
         open_pull_request = data_platform_repo.check_open_pull_request(repo, row.ticket_id)
     except PullRequestBaseError as exc:
-        return AccessControlConfigs.APPROVE_PR_BASE_CHANGED.format(
-            id=row.id, pr_url=exc.pr_url, ticket=row.ticket_id, base=exc.base, expected=repo.base_branch
+        return _TicketCheck(
+            AccessControlConfigs.APPROVE_PR_BASE_CHANGED.format(id=row.id, pr_url=exc.pr_url, ticket=row.ticket_id, base=exc.base, expected=repo.base_branch),
+            None,
         )
     # With no open pull request a branch kept after a merge is reused as it is, not rebased: when it was built on another base branch than the
     # settings name now, the new pull request would carry that base's commits along with the requested rule.
     old_bases = {(r.repo_settings or {}).get("base_branch") for r in earlier} - {None, repo.base_branch}
     if open_pull_request is None and old_bases and data_platform_repo.ticket_branch_exists(repo, row.ticket_id):
-        return AccessControlConfigs.APPROVE_BRANCH_BASE_CHANGED.format(id=row.id, ticket=row.ticket_id, old=", ".join(sorted(old_bases)), expected=repo.base_branch)
-    return None
+        old = ", ".join(sorted(old_bases))
+        return _TicketCheck(AccessControlConfigs.APPROVE_BRANCH_BASE_CHANGED.format(id=row.id, ticket=row.ticket_id, old=old, expected=repo.base_branch), None)
+    # The rules file is appended to on the ticket's branch once the principal exists: a branch that has none (it was edited by hand, or built
+    # under another path) would fail the publication after Databricks was changed.
+    if data_platform_repo.ticket_branch_lacks_rules_file(repo, row.ticket_id):
+        return _TicketCheck(AccessControlConfigs.APPROVE_BRANCH_RULES_MISSING.format(id=row.id, ticket=row.ticket_id, path=repo.rules_path), None)
+    return _TicketCheck(None, open_pull_request)
 
 
-def _preflight(bot: BotConfig, row: AccessRequest) -> tuple[DataPlatformRepo, set[str], list[str]] | str:
-    """The repository settings, the people with a rule on the base branch and the ticket's earlier pull requests found closed without merging,
-    or the reply that refuses the approval. Every read of GitHub the approval needs is made here: nothing is created or written before this
-    returns, so a refusal, or a repository that can't be read, leaves nothing to clean up and no published pull request without its record."""
+@dataclass(frozen=True)
+class _Approval:
+    """What an approval has read before it changes anything: the settings, the people with a rule on the base branch, the ticket's earlier pull
+    requests found closed without merging, and the earlier requests that the pull request carrying this one will hold."""
+
+    repo: DataPlatformRepo
+    existing_emails: set[str]
+    closed_pull_requests: list[str]
+    on_pull_request: list[AccessRequest]
+
+
+def _channel_refusal(bot: BotConfig, row: AccessRequest) -> str | None:
+    """The reply that refuses the approval because the channel is no longer configured for the request's type, or None."""
     # Re-validate against access_request_categories rather than trusting the submission-time
     # snapshot — the category or this channel's entry in it may have been revoked since the
     # request was submitted, and approval is what actually writes to the data-platform repo.
-    category = get_access_request_category(bot.bot_id, row.request_type)
-    if not channel_authorized(category, row.channel):
-        return (
-            f"Sorry, this channel is no longer configured for `{row.request_type}` requests, "
-            f"so I can't approve `{row.id}`. Please reach out to your data team directly."
-        )
+    if channel_authorized(get_access_request_category(bot.bot_id, row.request_type), row.channel):
+        return None
+    return (
+        f"Sorry, this channel is no longer configured for `{row.request_type}` requests, "
+        f"so I can't approve `{row.id}`. Please reach out to your data team directly."
+    )
+
+
+def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
+    """What the approval needs, or the reply that refuses it. Every read of GitHub the approval needs is made here: nothing is created or
+    written before this returns, so a refusal, or a repository that can't be read, leaves nothing to clean up and no published pull request
+    without its record."""
+    refusal = _channel_refusal(bot, row)
+    if refusal:
+        return refusal
 
     # A missing or broken skill must refuse the approval, not leave a service principal behind.
     repo = data_platform_repo.repo_settings_or_refusal()
@@ -253,33 +285,38 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> tuple[DataPlatformRepo, se
         return repo
 
     earlier = [r for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
-    refusal = _ticket_refusal(repo, row, earlier)
-    if refusal:
-        return refusal
+    check = _ticket_check(repo, row, earlier)
+    if check.refusal:
+        return check.refusal
 
     # The base branch's rules file is read here too, so a wrong path in the skill fails the approval while there is nothing to clean up
     # (opening the pull request reads it again later only to classify entries).
     emails = data_platform_repo.base_rule_emails(repo)
     # A pull request closed by hand is replaced by a new one on the same branch, so the earlier requests that name one found closed without
     # merging are repointed at the new one after it is opened (a merged pull request's requests keep theirs, since their access is live).
-    return repo, emails, data_platform_repo.closed_pull_request_urls(repo, {r.pr_url for r in earlier if r.pr_url})
+    closed = data_platform_repo.closed_pull_request_urls(repo, {r.pr_url for r in earlier if r.pr_url})
+    # The new pull request holds the requests on the open one and on the closed ones it replaces; those of a merged one are in the base branch.
+    open_url = check.open_pull_request[0] if check.open_pull_request else None
+    on_pull_request = [r for r in earlier if r.pr_url and (r.pr_url in closed or r.pr_url == open_url)]
+    return _Approval(repo, emails, closed, on_pull_request)
 
 
-def _publish(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved, existing_emails: set[str], closed_pull_requests: list[str]) -> str:
+def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> str:
     """Open (or update) the ticket's pull request with this request's rule, then record the approval; returns the pull request's url."""
+    repo = approval.repo
     verified = to_verified(row, resolved.display_name, resolved.principal)
     sp_snapshot = (
         format_service_principals_snapshot(service_principals.list_service_principals())
         if row.principal_type == "Service principals"
         else None
     )
-    pr_title, pr_body = _pull_request_text(row, verified, existing_emails)
+    pr_title, pr_body = _pull_request_text(row, verified, approval)
 
     pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, row.user_email, format_rules_entry(verified), sp_snapshot, pr_title, pr_body)
     # Repointed before the approval is recorded: the database writes are the only steps left, and a failure of either leaves a request that
     # can be approved again (the repoint is repeated, finding nothing left to do), where the reverse order could leave an approved request
     # naming a closed pull request, whose cancel would then take the ticket's branch away from the new one.
-    stale = [url for url in closed_pull_requests if url != pr_url]
+    stale = [url for url in approval.closed_pull_requests if url != pr_url]
     if stale:
         replace_ticket_pr_urls(row.ticket_id, stale, pr_url)
 
@@ -361,10 +398,11 @@ def _retained_groups_warning(sp: dict, row: AccessRequest) -> str:
     return AccessControlConfigs.APPROVE_REACTIVATED_GROUPS.format(name=sp.get("displayName"), kept=", ".join(f"`{g}`" for g in kept))
 
 
-def _pull_request_text(row: AccessRequest, verified: VerifiedAccessRequest, existing_emails: set[str]) -> tuple[str, str]:
-    """The pull request's title and body: one ticket is one branch and pull request, so the text covers every request already approved on it
-    plus this one (not yet marked approved, hence added explicitly). "Existing" means already in the base branch's rules, so earlier entries
-    on this pull request stay classified the same on each refresh."""
-    members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in list_approved_access_requests(row.ticket_id) if r.id != row.id]
+def _pull_request_text(row: AccessRequest, verified: VerifiedAccessRequest, approval: _Approval) -> tuple[str, str]:
+    """The pull request's title and body: one ticket is one branch and pull request, so the text covers the requests the pull request already
+    holds (not those of an earlier, merged one, whose changes are in the base branch) plus this one (not yet marked approved, hence added
+    explicitly). "Existing" means already in the base branch's rules, so earlier entries on this pull request stay classified the same on each
+    refresh."""
+    members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in approval.on_pull_request]
     members.append((verified, row.requester_id))
-    return data_platform_repo.pull_request_text(row.ticket_id, members, existing_emails)
+    return data_platform_repo.pull_request_text(row.ticket_id, members, approval.existing_emails)

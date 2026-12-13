@@ -1,6 +1,6 @@
 """Persisting a submitted data access request form and posting it back into the thread for review."""
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import NamedTuple
 
 from domain.access_control.access_control_rules import rule_emails
@@ -24,6 +24,43 @@ class _Lookups(NamedTuple):
 
     people_with_rules: set[str] | None
     workspace_groups: set[str] | None
+
+
+@dataclass(frozen=True)
+class _Batch:
+    """What the requests of one submission share: where it was posted, the form's fields and the lookups made once for all its emails."""
+
+    bot: BotConfig
+    request_type: str
+    channel: str
+    thread_ts: str
+    requester_id: str | None
+    reviewers: list[str]
+    fields: dict
+    ticket_id: str
+    principal_type: str
+    groups: list[str]
+    found: dict[str, dict]
+    lookups: _Lookups
+    total: int
+
+
+def _record_request(batch: _Batch, index: int, user_email: str) -> str:
+    """Persist the request for one email, then render its review section (the row exists before anything about it is shown)."""
+    found = batch.found.get(user_email)
+    display_name, principal, principal_missing = _resolve_principal(user_email, batch.principal_type, found)
+    verified = _to_verified(batch.fields, batch.ticket_id, batch.principal_type, user_email, display_name, principal)
+    row = add_access_request(
+        bot_id=batch.bot.bot_id,
+        request_type=batch.request_type,
+        channel=batch.channel,
+        thread_ts=batch.thread_ts,
+        requester_id=batch.requester_id,
+        reviewers=batch.reviewers,
+        **asdict(verified),
+    )
+    notes = _request_notes(user_email, batch.principal_type, found, batch.groups, batch.lookups)
+    return _review_section(batch.bot.bot_id, index, batch.total, row, verified, principal_missing, notes)
 
 
 def submit_data_access_request(
@@ -86,23 +123,22 @@ def submit_data_access_request(
     else:
         lookup = principals.find_users_by_emails(emails)
 
-    lookups = _read_lookups(groups)
-
-    sections = []
-    for index, user_email in enumerate(emails, start=1):
-        display_name, principal, principal_missing = _resolve_principal(user_email, principal_type, lookup.get(user_email))
-        verified = _to_verified(fields, ticket_id, principal_type, user_email, display_name, principal)
-        row = add_access_request(
-            bot_id=bot.bot_id,
-            request_type=request_type,
-            channel=channel,
-            thread_ts=thread_ts,
-            requester_id=requester_id,
-            reviewers=reviewers,
-            **asdict(verified),
-        )
-        notes = _request_notes(user_email, principal_type, lookup.get(user_email), groups, lookups)
-        sections.append(_review_section(bot.bot_id, index, len(emails), row, verified, principal_missing, notes))
+    batch = _Batch(
+        bot=bot,
+        request_type=request_type,
+        channel=channel,
+        thread_ts=thread_ts,
+        requester_id=requester_id,
+        reviewers=reviewers,
+        fields=fields,
+        ticket_id=ticket_id,
+        principal_type=principal_type,
+        groups=groups,
+        found=lookup,
+        lookups=_read_lookups(groups),
+        total=len(emails),
+    )
+    sections = [_record_request(batch, index, user_email) for index, user_email in enumerate(emails, start=1)]
 
     message = _review_message(ticket_id, requester_id, reviewers, sections)
     ts = thread_ts

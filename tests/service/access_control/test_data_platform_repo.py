@@ -320,6 +320,21 @@ def test_ticket_branch_exists_asks_github_for_the_tickets_branch(exists):
     assert gh.branch_exists.call_args.args[1].endswith("CENG-1")
 
 
+@pytest.mark.parametrize(
+    "file, branch_exists, lacks",
+    [(("text", "sha"), True, False), (None, True, True), (None, False, False)],
+    ids=["file-there", "branch-without-the-file", "no-branch"],
+)
+def test_ticket_branch_lacks_rules_file_only_for_a_branch_that_exists_without_it(file, branch_exists, lacks):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = file
+        gh.branch_exists.return_value = branch_exists
+
+        assert data_platform_repo.ticket_branch_lacks_rules_file(REPO, "CENG-1") is lacks
+
+    assert gh.try_get_file.call_args.args[1] == REPO.rules_path
+
+
 def test_no_open_pull_request_is_none():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.find_open_pull_request.return_value = None

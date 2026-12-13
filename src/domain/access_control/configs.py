@@ -81,6 +81,11 @@ class AccessControlConfigs:
         "settings now name `{expected}`. A new pull request from that branch would carry the old base's commits along. Delete the ticket's branch on "
         "GitHub (its earlier pull request is merged) or use another ticket id, then approve again. Nothing was changed."
     )
+    APPROVE_BRANCH_RULES_MISSING = (
+        "Cannot approve `{id}`: the branch of ticket `{ticket}` exists without `{path}`, the rules file the settings name (it was edited by hand, "
+        "or the rules path changed since the branch was made). Delete the ticket's branch on GitHub or put the old path back, then approve "
+        "again. Nothing was changed."
+    )
     APPROVE_TICKET_SETTINGS_CHANGED = (
         "Can't approve `{id}`: request(s) {others} already on ticket `{ticket}` were approved under other `data-platform-repo` settings than the "
         "skill names now, and one ticket is one pull request edited under one set of settings. Nothing was changed. Put the old settings back, "
