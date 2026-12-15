@@ -12,8 +12,8 @@ from shared.configs import Configs
 log = logging.getLogger("infra.clients.openai_access_review")
 
 
-def review_answer(instructions: str, request_json: str) -> dict:
-    """Ask the review model about one submission and return its JSON answer.
+def review_answer(instructions: str, request_json: str, timeout: float) -> dict:
+    """Ask the review model about one submission and return its JSON answer, waiting at most `timeout` seconds (the call is not retried).
 
     Raises:
         CheckUnavailableError: The call failed or timed out, or the answer was not a JSON object. The note then says it could not check.
@@ -25,7 +25,7 @@ def review_answer(instructions: str, request_json: str) -> dict:
             reasoning_effort="low",
             max_completion_tokens=AccessControlConfigs.REVIEW_MAX_OUTPUT_TOKENS,
             json_object=True,
-            timeout=AccessControlConfigs.REVIEW_TIMEOUT_SECONDS,
+            timeout=timeout,
             # With the SDK's own retries the timeout would apply to each attempt, and the submission job has a fixed time limit.
             max_retries=0,
         )

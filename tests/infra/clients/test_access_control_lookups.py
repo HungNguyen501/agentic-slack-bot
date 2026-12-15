@@ -142,25 +142,25 @@ def test_form_reference_rows_turns_a_missing_snapshot_or_a_database_failure_into
             access_control_lookups.form_reference_rows(5.0)
 
 
-def test_review_skill_body_reads_the_skill_by_name():
+def test_skill_body_reads_the_skill_by_name():
     skill = AgentSkill(name="access-request-review", filename="19_x.md", body="text")
     with patch("infra.clients.access_control_lookups.agent_skills.get_by_name", autospec=True, return_value=skill) as get:
-        assert access_control_lookups.review_skill_body(5.0) == "text"
+        assert access_control_lookups.skill_body("access-request-review", 5.0) == "text"
 
     get.assert_called_once_with("access-request-review")
 
 
-def test_review_skill_body_is_unavailable_when_the_skill_is_not_in_the_table():
+def test_skill_body_is_unavailable_when_the_skill_is_not_in_the_table():
     with (
         patch("infra.clients.access_control_lookups.agent_skills.get_by_name", autospec=True, return_value=None),
         pytest.raises(CheckUnavailableError, match="not in the agent_skills table"),
     ):
-        access_control_lookups.review_skill_body(5.0)
+        access_control_lookups.skill_body("access-request-review", 5.0)
 
 
-def test_review_skill_body_is_unavailable_when_the_database_fails():
+def test_skill_body_is_unavailable_when_the_database_fails():
     with (
         patch("infra.clients.access_control_lookups.agent_skills.get_by_name", autospec=True, side_effect=psycopg.OperationalError("down")),
         pytest.raises(CheckUnavailableError, match="Supabase"),
     ):
-        access_control_lookups.review_skill_body(5.0)
+        access_control_lookups.skill_body("access-request-review", 5.0)

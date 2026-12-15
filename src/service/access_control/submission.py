@@ -9,13 +9,15 @@ from domain.access_control.access_request_submission import VerifiedAccessReques
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.emails import parse_emails
 from domain.access_control.errors import CheckUnavailableError, RepoSettingsError
+from domain.access_control.repo_settings import parse_repo_settings
+from domain.access_control.request_review import remaining_budget
 from domain.access_control.ticket_ids import normalise_ticket_id
 from domain.bots.models import BotConfig
 from infra.cache.chat_history import record_thread_messages
 from infra.clients import access_control_lookups, slack
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
 from infra.db.access_requests import AccessRequest, add_access_request
-from service.access_control import data_platform_repo, principals
+from service.access_control import principals
 from service.access_control.request_review import review_requests
 
 log = logging.getLogger("service.access_control.submission")
@@ -180,33 +182,49 @@ def _to_verified(
 
 
 def _read_lookups(fields: dict, emails: list[str], started: float) -> _Lookups:
-    """Read what the notes need, once per submission. A lookup that fails or times out is logged (no values) and left as None.
+    """Read what the notes need, once per submission. A lookup that fails, times out or finds the time used up is logged (no values) and left
+    as None.
 
     Args:
-        started: `time.monotonic()` when the submission began its lookups, so the model is skipped when everything before it was slow.
+        started: `time.monotonic()` when the submission began its lookups; they share `NOTE_LOOKUPS_DEADLINE_SECONDS` from then.
     """
-    timeout = AccessControlConfigs.NOTE_CHECK_TIMEOUT_SECONDS
-    rules = None
-    workspace_groups = None
-    reviews = None
+    deadline = started + AccessControlConfigs.NOTE_LOOKUPS_DEADLINE_SECONDS
+    rules = _read_rules(deadline)
+    workspace_groups = _read_groups(deadline) if fields.get("groups") else None
+    reviews = _read_reviews(fields, emails, rules, deadline) if rules is not None else None
+    return _Lookups(rules, workspace_groups, reviews)
+
+
+def _lookup_timeout(deadline: float) -> float:
+    return remaining_budget(deadline, time.monotonic(), AccessControlConfigs.NOTE_CHECK_TIMEOUT_SECONDS)
+
+
+def _read_rules(deadline: float) -> list[dict] | None:
+    """The rules of the base branch, or None. The repository settings are read through the bounded lookups too: a database error there must
+    not fail the submission."""
     try:
-        rules = rule_entries(access_control_lookups.base_rules_text(data_platform_repo.repo_settings(), timeout))
+        repo = parse_repo_settings(access_control_lookups.skill_body(AccessControlConfigs.REPO_SETTINGS_SKILL, _lookup_timeout(deadline)))
+        return rule_entries(access_control_lookups.base_rules_text(repo, _lookup_timeout(deadline)))
     except (CheckUnavailableError, RepoSettingsError) as exc:
         log.warning("Could not read the existing access rules for the reviewer notes: %s", exc)
-    if fields.get("groups"):
-        try:
-            workspace_groups = access_control_lookups.workspace_group_names(timeout)
-        except CheckUnavailableError as exc:
-            log.warning("Could not read the workspace groups for the reviewer notes: %s", exc)
-    if rules is not None:
-        try:
-            location_rows, tag_rows = access_control_lookups.form_reference_rows(timeout)
-            if time.monotonic() - started > AccessControlConfigs.REVIEW_SKIP_AFTER_SECONDS:
-                raise CheckUnavailableError("the lookups before it took too long")
-            reviews = review_requests(fields, emails, rules, location_rows, tag_rows)
-        except CheckUnavailableError as exc:
-            log.warning("Could not review the requests for the reviewer notes: %s", exc)
-    return _Lookups(rules, workspace_groups, reviews)
+        return None
+
+
+def _read_groups(deadline: float) -> set[str] | None:
+    try:
+        return access_control_lookups.workspace_group_names(_lookup_timeout(deadline))
+    except CheckUnavailableError as exc:
+        log.warning("Could not read the workspace groups for the reviewer notes: %s", exc)
+        return None
+
+
+def _read_reviews(fields: dict, emails: list[str], rules: list[dict], deadline: float) -> dict[str, list[str]] | None:
+    try:
+        location_rows, tag_rows = access_control_lookups.form_reference_rows(_lookup_timeout(deadline))
+        return review_requests(fields, emails, rules, location_rows, tag_rows, deadline)
+    except CheckUnavailableError as exc:
+        log.warning("Could not review the requests for the reviewer notes: %s", exc)
+        return None
 
 
 def _principal_note(user_email: str, principal: dict | None) -> str:

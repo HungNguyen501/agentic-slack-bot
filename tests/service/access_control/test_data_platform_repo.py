@@ -444,3 +444,22 @@ def test_a_pull_request_that_cannot_be_located_is_not_taken_for_merged(settings,
         assert data_platform_repo.request_pull_request_merged(settings, url) is False
 
     state.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "open_pull_request, expected",
+    [
+        (None, None),
+        (("https://github.com/o/r/pull/3", 3, "trunk"), None),
+        (("https://github.com/o/r/pull/9", 9, "trunk"), "https://github.com/o/r/pull/9"),
+        (("https://github.com/o/r/pull/9", 9, "main"), "https://github.com/o/r/pull/9"),
+    ],
+    ids=["none-open", "the-recorded-one", "another-one", "another-on-another-base"],
+)
+def test_another_open_pull_request_on_the_ticket_branch_is_found_by_number(open_pull_request, expected):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.find_open_pull_request.return_value = open_pull_request
+
+        assert data_platform_repo.other_open_pull_request(REPO, "CENG-1", 3) == expected
+
+    gh.find_open_pull_request.assert_called_once_with(REPO, "govern/CENG-1")

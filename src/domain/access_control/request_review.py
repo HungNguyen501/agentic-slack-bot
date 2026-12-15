@@ -18,6 +18,18 @@ _USUAL_MAX = 15
 _RULE_FIELDS = ("filter_column", "allowed_value", "scope_column", "scope_value", "principal_type")
 
 
+def remaining_budget(deadline: float, now: float, limit: float) -> float:
+    """The time a lookup may take: its own `limit`, or what is left until the shared `deadline` if that is less.
+
+    Raises:
+        CheckUnavailableError: Less than `NOTE_LOOKUP_MIN_SECONDS` is left, so the lookup is not started.
+    """
+    remaining = deadline - now
+    if remaining < AccessControlConfigs.NOTE_LOOKUP_MIN_SECONDS:
+        raise CheckUnavailableError("the time for the reviewer notes is used up")
+    return min(limit, remaining)
+
+
 def review_instructions(skill_body: str) -> str:
     """The part of the skill the model is given: what follows its first `---` line (the text above it is for the people who edit the skill).
 
@@ -74,34 +86,37 @@ def _company(scope_value: str, location_rows: list[dict], tag_rows: list[dict]) 
     }
 
 
+def _other_people_rules(views: list[dict], emails: list[str], scope_value: str) -> list[dict]:
+    """The company's rules of people not in this submission, without their email: the review needs the convention, not who has it."""
+    return [
+        {key: value for key, value in view.items() if key != "user_email"}
+        for view in views
+        if view["scope_value"] == scope_value and view["user_email"] not in emails
+    ]
+
+
+def _person_request(views: list[dict], email: str) -> dict:
+    own = [view for view in views if view["user_email"] == email]
+    return {"user_email": email, "existing_rules": own[: AccessControlConfigs.REVIEW_PERSON_RULES_MAX], "existing_rules_total": len(own)}
+
+
 def build_review_input(fields: dict, emails: list[str], rules: list[dict], location_rows: list[dict], tag_rows: list[dict]) -> str:
     """The JSON the model reviews: the shared fields of the submission, each person's own rules, the company's reference data and a sample of
     the company's other rules with how often each filter column, tag and group appears across all of them. Values are data in a JSON document,
     each cut to a bounded length; nothing is concatenated into the instructions."""
-    configs = AccessControlConfigs
     scope_value = _text(fields.get("scope_value"))
     views = [_rule_view(rule) for rule in rules]
-    # Other people's rules are sent without their email: the review needs the convention, not who has it.
-    company_rules = [
-        {key: value for key, value in view.items() if key != "user_email"}
-        for view, rule in zip(views, rules, strict=True)
-        if _text(rule.get("scope_value")) == scope_value and view["user_email"] not in emails
-    ]
-    shared = {
-        **{key: _text(fields.get(key)) for key in _RULE_FIELDS},
-        "groups": _items(fields.get("groups")),
-        "tags": _items(fields.get("tags")),
-    }
-    requests = []
-    for email in emails:
-        own = [view for view in views if view["user_email"] == email]
-        requests.append({"user_email": email, "existing_rules": own[: configs.REVIEW_PERSON_RULES_MAX], "existing_rules_total": len(own)})
+    company_rules = _other_people_rules(views, emails, scope_value)
     return json.dumps(
         {
-            "requests": requests,
-            "shared": shared,
+            "requests": [_person_request(views, email) for email in emails],
+            "shared": {
+                **{key: _text(fields.get(key)) for key in _RULE_FIELDS},
+                "groups": _items(fields.get("groups")),
+                "tags": _items(fields.get("tags")),
+            },
             "company": _company(scope_value, location_rows, tag_rows),
-            "company_rules": company_rules[: configs.REVIEW_COMPANY_RULES_MAX],
+            "company_rules": company_rules[: AccessControlConfigs.REVIEW_COMPANY_RULES_MAX],
             "company_rules_total": len(company_rules),
             "usual": _usual([rule for rule in rules if _text(rule.get("scope_value")) == scope_value]),
         }
@@ -117,7 +132,8 @@ def _clean_note(note: object) -> str:
 
 def parse_review(answer: object, emails: list[str]) -> dict[str, list[str]]:
     """Each requested email's notes from the model's answer, cleaned and bounded. An email the model did not review is left out (it was not
-    checked, which is not the same as having nothing to report), and an email it invented is ignored.
+    checked, which is not the same as having nothing to report), and so is one whose notes are not all text (a malformed review must not read
+    as an empty one); an email it invented is ignored.
 
     Raises:
         CheckUnavailableError: The answer is not the `{"reviews": [{"user_email", "notes"}]}` shape.
@@ -127,10 +143,10 @@ def parse_review(answer: object, emails: list[str]) -> dict[str, list[str]]:
         raise CheckUnavailableError("the review answer has no `reviews` list")
     notes: dict[str, list[str]] = {}
     for review in reviews:
-        if not isinstance(review, dict) or not isinstance(review.get("notes"), list):
+        if not isinstance(review, dict) or not isinstance(review.get("notes"), list) or not all(isinstance(note, str) for note in review["notes"]):
             continue
         email = _text(review.get("user_email")).lower()
         if email in emails:
-            cleaned = [note for note in (_clean_note(note) for note in review["notes"] if isinstance(note, str)) if note]
+            cleaned = [note for note in (_clean_note(note) for note in review["notes"]) if note]
             notes[email] = [*notes.get(email, []), *cleaned][: AccessControlConfigs.REVIEW_MAX_NOTES]
     return notes

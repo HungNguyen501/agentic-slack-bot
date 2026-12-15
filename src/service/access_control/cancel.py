@@ -163,6 +163,12 @@ def _locate_pull_request(row: AccessRequest) -> tuple[DataPlatformRepo, str] | s
     # What it merged is read at its own merge commit: the base branch may have changed since, or the rule been edited after the merge.
     if pr_state == "merged" and data_platform_repo.rule_in_merged_pull_request(repo, pr_number, _entry(row), row.user_email):
         return AccessControlConfigs.CANCEL_MERGED.format(id=row.id, pr_url=row.pr_url)
+    # Every cleanup below works on the ticket's branch, not on the recorded pull request: another open pull request on that branch (a later
+    # approval opened it after this one's was closed, and its record was not repointed) would lose its rule, or its branch.
+    if pr_number is not None:
+        open_url = data_platform_repo.other_open_pull_request(repo, row.ticket_id, pr_number)
+        if open_url:
+            return AccessControlConfigs.CANCEL_OTHER_PULL_REQUEST.format(id=row.id, pr_url=row.pr_url, open_url=open_url)
     return repo, pr_state
 
 

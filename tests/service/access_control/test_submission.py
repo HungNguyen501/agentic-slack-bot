@@ -1,7 +1,7 @@
 import inspect
 import time
 from dataclasses import asdict
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from tests.support.access_requests import REPO
@@ -125,6 +125,20 @@ def test_notes_carry_the_review_models_findings_for_that_person_only():
 
 
 @pytest.fixture(autouse=True)
+def repo_skill():
+    """The `data-platform-repo` skill read through the bounded lookups; a test changes what the mock returns or raises."""
+    with patch("service.access_control.submission.access_control_lookups.skill_body", autospec=True, return_value="config") as skill:
+        yield skill
+
+
+@pytest.fixture(autouse=True)
+def repo_settings():
+    """What parsing the skill gives; a test changes what the mock returns or raises."""
+    with patch("service.access_control.submission.parse_repo_settings", autospec=True, return_value=REPO) as parse:
+        yield parse
+
+
+@pytest.fixture(autouse=True)
 def reference_rows():
     """The synced locations and tags rows every lookup reads; a test changes what the mock returns or raises."""
     with patch("service.access_control.submission.access_control_lookups.form_reference_rows", autospec=True, return_value=([], [])) as rows:
@@ -140,7 +154,6 @@ def review():
 
 def test_read_lookups_reads_the_rules_and_the_groups_with_the_note_timeout(reference_rows, review):
     with (
-        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value="  - user_email: Bob@Example.com\n") as rules,
         patch("service.access_control.submission.access_control_lookups.workspace_group_names", autospec=True, return_value={"gpt-users"}) as groups,
     ):
@@ -151,13 +164,12 @@ def test_read_lookups_reads_the_rules_and_the_groups_with_the_note_timeout(refer
     reference_rows.assert_called_once_with(AccessControlConfigs.NOTE_CHECK_TIMEOUT_SECONDS)
     assert lookups.rules == [{"user_email": "Bob@Example.com"}]
     assert lookups.workspace_groups == {"gpt-users"}
-    review.assert_called_once_with({"groups": ["gpt-users"]}, ["jane@example.com"], [{"user_email": "Bob@Example.com"}], [], [])
+    review.assert_called_once_with({"groups": ["gpt-users"]}, ["jane@example.com"], [{"user_email": "Bob@Example.com"}], [], [], ANY)
     assert lookups.reviews == {"jane@example.com": []}
 
 
 def test_read_lookups_does_not_review_without_the_existing_rules(review):
     with (
-        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, side_effect=CheckUnavailableError("GitHub: down")),
     ):
         lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
@@ -166,22 +178,44 @@ def test_read_lookups_does_not_review_without_the_existing_rules(review):
     assert lookups.reviews is None
 
 
-def test_read_lookups_does_not_ask_the_model_when_the_lookups_before_it_took_too_long(review):
+def test_read_lookups_calls_nothing_once_the_shared_deadline_has_passed(review, repo_skill, reference_rows):
     with (
-        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
-        patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value=""),
-        patch("service.access_control.submission.time.monotonic", autospec=True, return_value=AccessControlConfigs.REVIEW_SKIP_AFTER_SECONDS + 1),
+        patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True) as rules,
+        patch("service.access_control.submission.access_control_lookups.workspace_group_names", autospec=True) as groups,
     ):
-        lookups = _read_lookups({}, ["jane@example.com"], 0.0)
+        lookups = _read_lookups({"groups": ["gpt-users"]}, ["jane@example.com"], time.monotonic() - AccessControlConfigs.NOTE_LOOKUPS_DEADLINE_SECONDS)
 
-    review.assert_not_called()
-    assert (lookups.rules, lookups.reviews) == ([], None)
+    for call in (repo_skill, rules, groups, reference_rows, review):
+        call.assert_not_called()
+    assert lookups == _Lookups(None, None, None)
+
+
+def test_read_lookups_gives_each_lookup_only_the_time_left_of_the_shared_deadline(review, repo_skill):
+    started = time.monotonic() - (AccessControlConfigs.NOTE_LOOKUPS_DEADLINE_SECONDS - 6)
+    with (
+        patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value="") as rules,
+        patch("service.access_control.submission.access_control_lookups.workspace_group_names", autospec=True, return_value={"gpt-users"}) as groups,
+    ):
+        _read_lookups({"groups": ["gpt-users"]}, ["jane@example.com"], started)
+
+    assert repo_skill.call_args.args[1] <= 6.0
+    assert rules.call_args.args[1] <= 6.0
+    assert groups.call_args.args[0] <= 6.0
+    assert review.call_args.args[-1] == pytest.approx(started + AccessControlConfigs.NOTE_LOOKUPS_DEADLINE_SECONDS, abs=1)
+
+
+def test_read_lookups_reads_the_repository_settings_through_the_bounded_lookup(repo_skill):
+    repo_skill.side_effect = CheckUnavailableError("Supabase: OperationalError")
+    with patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True) as rules:
+        lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
+
+    rules.assert_not_called()
+    assert lookups.rules is None
 
 
 def test_read_lookups_leaves_the_review_unknown_when_the_model_fails(review):
     review.side_effect = CheckUnavailableError("review model: APITimeoutError")
     with (
-        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value=""),
     ):
         lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
@@ -191,7 +225,6 @@ def test_read_lookups_leaves_the_review_unknown_when_the_model_fails(review):
 
 def test_read_lookups_leaves_the_rules_unknown_when_the_file_is_not_valid_yaml():
     with (
-        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value="rules: [unclosed\n"),
     ):
         lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
@@ -201,7 +234,6 @@ def test_read_lookups_leaves_the_rules_unknown_when_the_file_is_not_valid_yaml()
 
 def test_read_lookups_does_not_list_groups_when_none_are_requested():
     with (
-        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value=""),
         patch("service.access_control.submission.access_control_lookups.workspace_group_names", autospec=True) as groups,
     ):
@@ -214,7 +246,6 @@ def test_read_lookups_does_not_list_groups_when_none_are_requested():
 def test_read_lookups_leaves_a_failed_lookup_empty_without_raising(reference_rows):
     reference_rows.side_effect = CheckUnavailableError("Supabase: down")
     with (
-        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, side_effect=CheckUnavailableError("GitHub: down")),
         patch("service.access_control.submission.access_control_lookups.workspace_group_names", autospec=True, side_effect=CheckUnavailableError("Databricks: slow")),
     ):
@@ -223,11 +254,9 @@ def test_read_lookups_leaves_a_failed_lookup_empty_without_raising(reference_row
     assert lookups == _Lookups(None, None, None)
 
 
-def test_read_lookups_leaves_the_rules_empty_when_the_repository_settings_are_unusable():
-    with (
-        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, side_effect=RepoSettingsError("no block")),
-        patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True) as rules,
-    ):
+def test_read_lookups_leaves_the_rules_empty_when_the_repository_settings_are_unusable(repo_settings):
+    repo_settings.side_effect = RepoSettingsError("no block")
+    with patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True) as rules:
         lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
 
     rules.assert_not_called()
@@ -247,7 +276,6 @@ def posted_fixture():
     posts = []
     with (
         patch("service.access_control.submission.get_access_request_category", autospec=True),
-        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.channel_authorized", autospec=True, return_value=True),
         patch("service.access_control.submission.principals.find_service_principals_by_emails", autospec=True, side_effect=lambda emails: dict.fromkeys(emails)),
         patch("service.access_control.submission.add_access_request", autospec=True, side_effect=add),

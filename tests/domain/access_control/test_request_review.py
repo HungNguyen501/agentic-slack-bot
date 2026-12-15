@@ -5,7 +5,7 @@ import pytest
 
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import CheckUnavailableError
-from domain.access_control.request_review import build_review_input, parse_review, review_instructions
+from domain.access_control.request_review import build_review_input, parse_review, remaining_budget, review_instructions
 
 LOCATIONS = [
     {"company_key": "acme_com", "location_market": "CO", "location": "Denver"},
@@ -102,7 +102,7 @@ def test_parse_review_maps_notes_to_the_requested_emails_and_ignores_others():
 
 def test_parse_review_makes_every_note_one_bounded_line_of_plain_text():
     long = "word " * 200
-    answer = {"reviews": [{"user_email": "jane@example.com", "notes": ["<!channel> hello\n<https://evil|click>  now", "", 7, long]}]}
+    answer = {"reviews": [{"user_email": "jane@example.com", "notes": ["<!channel> hello\n<https://evil|click>  now", "", long]}]}
 
     notes = parse_review(answer, ["jane@example.com"])["jane@example.com"]
 
@@ -148,3 +148,25 @@ def test_groups_or_tags_that_are_neither_a_list_nor_text_read_as_none():
     data = json.loads(build_review_input(FIELDS, ["jane@example.com"], [rule("p@example.com", tags={"a": 1}, groups=7)], LOCATIONS, TAGS))
 
     assert data["company_rules"][0]["tags"] == [] and data["company_rules"][0]["groups"] == []
+
+
+@pytest.mark.parametrize("notes", [[{"text": "unexpected access"}], ["fine", 7], [None]], ids=["object", "mixed", "null"])
+def test_parse_review_leaves_out_an_email_whose_notes_are_not_all_text(notes):
+    answer = {"reviews": [{"user_email": "jane@example.com", "notes": notes}]}
+
+    assert parse_review(answer, ["jane@example.com"]) == {}
+
+
+def test_parse_review_keeps_a_genuinely_empty_review_apart_from_a_malformed_one():
+    assert parse_review({"reviews": [{"user_email": "jane@example.com", "notes": []}]}, ["jane@example.com"]) == {"jane@example.com": []}
+
+
+@pytest.mark.parametrize("now, expected", [(0.0, 20.0), (90.0, 10.0), (97.5, 2.5)], ids=["limit", "what-is-left", "just-enough"])
+def test_remaining_budget_is_the_limit_or_what_is_left_of_the_deadline(now, expected):
+    assert remaining_budget(100.0, now, 20.0) == expected
+
+
+@pytest.mark.parametrize("now", [99.0, 100.0, 120.0])
+def test_remaining_budget_refuses_to_start_a_lookup_with_less_than_the_minimum_left(now):
+    with pytest.raises(CheckUnavailableError, match="used up"):
+        remaining_budget(100.0, now, 20.0)

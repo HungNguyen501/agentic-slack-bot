@@ -1,3 +1,5 @@
+import threading
+import time
 from unittest.mock import MagicMock
 
 from domain.bots.models import BotConfig, BotSettings
@@ -95,3 +97,33 @@ def test_a_bot_read_a_moment_ago_is_not_read_again_by_reload_so_forged_requests_
 
     assert again is not None and later is not None
     assert repository.get_by_app_id.call_count == 2
+
+
+def test_concurrent_callers_share_one_read_and_the_later_never_overwrites_the_earlier():
+    reading = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow_read(app_id):
+        calls.append(app_id)
+        reading.set()
+        release.wait(5)
+        return bot(b"fresh")
+
+    repository = MagicMock(spec_set=BotRepository)
+    repository.get_by_app_id.side_effect = slow_read
+    lookup = CachedBotLookup(repository, ttl_seconds=60.0, clock=time.monotonic, min_reload_seconds=0.0)
+    results = []
+
+    first = threading.Thread(target=lambda: results.append(lookup.get_by_app_id("A_BOT")))
+    first.start()
+    assert reading.wait(5)
+    second = threading.Thread(target=lambda: results.append(lookup.get_by_app_id("A_BOT")))
+    second.start()
+    time.sleep(0.05)
+    release.set()
+    first.join(5)
+    second.join(5)
+
+    assert calls == ["A_BOT"]
+    assert [r.signing_secret for r in results] == [b"fresh", b"fresh"]

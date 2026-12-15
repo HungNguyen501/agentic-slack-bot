@@ -81,6 +81,16 @@ def check_open_pull_request(repo: DataPlatformRepo, ticket_id: str) -> tuple[str
     return url, number
 
 
+def other_open_pull_request(repo: DataPlatformRepo, ticket_id: str, pr_number: int) -> str | None:
+    """The URL of an open pull request on the ticket's branch that is not number `pr_number`, None when there is none (or it is that one).
+
+    The branch is shared by every pull request of the ticket: a request whose pull request was closed by hand and a later approval that opened
+    another on the same branch (whose URL the earlier request may not have been repointed at) must not edit or delete the other's branch.
+    """
+    existing = github.find_open_pull_request(repo, _branch_name(ticket_id))
+    return None if existing is None or existing[1] == pr_number else existing[0]
+
+
 def ticket_branch_exists(repo: DataPlatformRepo, ticket_id: str) -> bool:
     """Whether the ticket's branch is in the repository (kept after a merge, or left by a pull request closed by hand)."""
     return github.branch_exists(repo, _branch_name(ticket_id))

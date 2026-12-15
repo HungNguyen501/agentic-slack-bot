@@ -53,15 +53,15 @@ def base_rules_text(repo: DataPlatformRepo, timeout: float) -> str:
     return content
 
 
-def review_skill_body(timeout: float) -> str:
-    """The text of the `access-request-review` skill.
+def skill_body(name: str, timeout: float) -> str:
+    """The text of an agent skill that code reads (`data-platform-repo`, `access-request-review`).
 
     Raises:
         CheckUnavailableError: The skill is not in the table, or the database could not be read within `timeout` seconds.
     """
-    skill = _within(timeout, "Supabase", lambda: agent_skills.get_by_name(AccessControlConfigs.REVIEW_SKILL))
+    skill = _within(timeout, "Supabase", lambda: agent_skills.get_by_name(name))
     if skill is None:
-        raise CheckUnavailableError("the review skill is not in the agent_skills table")
+        raise CheckUnavailableError(f"the {name} skill is not in the agent_skills table")
     return skill.body
 
 

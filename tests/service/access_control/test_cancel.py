@@ -27,6 +27,7 @@ def world_fixture():
         "mark_cancelled": "cancel_access_request",
         "settings": "data_platform_repo.repo_settings",
         "pr_state": "data_platform_repo.pull_request_state",
+        "other_open_pr": "data_platform_repo.other_open_pull_request",
         "remove_rule": "data_platform_repo.remove_rule",
         "discard_branch": "data_platform_repo.discard_branch",
         "refresh": "data_platform_repo.refresh_pull_request",
@@ -47,6 +48,7 @@ def world_fixture():
         w.mark_cancelled.return_value = True
         w.settings.return_value = REPO
         w.pr_state.return_value = "open"
+        w.other_open_pr.return_value = None
         w.remove_rule.return_value = True
         w.base_emails.return_value = set()
         w.rule_on_base.return_value = False
@@ -98,6 +100,18 @@ def test_a_merged_pull_request_is_refused_because_the_change_is_live(world, acti
 
     assert "already merged" in reply
     assert "pull/287" in reply
+    assert not any(m.called for m in writes(world))
+
+
+@pytest.mark.parametrize("action", [cancel.preview_cancel, cancel.confirm_cancel])
+def test_a_cancel_is_refused_when_another_pull_request_is_open_on_the_ticket_branch(world, action):
+    world.pr_state.return_value = "closed"
+    world.other_open_pr.return_value = "https://github.com/100xteam-ai/data-platform/pull/290"
+
+    reply = action(BOT, "1.0", "UREV", ID)
+
+    assert "pull/290" in reply and "pull/287" in reply
+    world.other_open_pr.assert_called_once_with(REPO, "CENG-1689", 287)
     assert not any(m.called for m in writes(world))
 
 

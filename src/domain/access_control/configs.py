@@ -42,6 +42,11 @@ class AccessControlConfigs:
 
     # The advisory notes under each request of the review summary (see service/access_control/submission.py). A note never blocks a decision.
     NOTE_CHECK_TIMEOUT_SECONDS = 20.0
+    # The submission job has a 120 s limit and records nothing until the lookups are done. All the advisory lookups (the rules, the groups, the
+    # synced rows, the review) share this much time from the start of the submission's lookups, principal lookup included; each gets what is left
+    # up to its own limit, and one that would get less than the minimum is skipped ("could not check"). The rest is for recording and Slack.
+    NOTE_LOOKUPS_DEADLINE_SECONDS = 70.0
+    NOTE_LOOKUP_MIN_SECONDS = 2.0
     NOTE_SERVICE_PRINCIPAL_EXISTS = "service principal `svc-{email}` already exists"
     NOTE_SERVICE_PRINCIPAL_INACTIVE = ":warning: service principal `svc-{email}` exists but is inactive (for example after a cancel); approving will reactivate it"
     NOTE_SERVICE_PRINCIPAL_NEW = "service principal `svc-{email}` will be created on approval"
@@ -55,8 +60,6 @@ class AccessControlConfigs:
     # and write; the note lines carry the notes' wording.
     REVIEW_SKILL = "access-request-review"
     REVIEW_TIMEOUT_SECONDS = 30.0
-    # The submission job has a fixed time limit and records nothing before the lookups are done: the model is not asked when they already took this long.
-    REVIEW_SKIP_AFTER_SECONDS = 30.0
     REVIEW_MAX_OUTPUT_TOKENS = 2000
     REVIEW_MAX_NOTES = 6
     REVIEW_NOTE_MAX_CHARS = 300
@@ -77,6 +80,11 @@ class AccessControlConfigs:
     CANCEL_MERGED = (
         "Request `{id}` can't be cancelled: its pull request {pr_url} is already merged, so the change is live. "
         "Ask the data team to revoke it."
+    )
+    CANCEL_OTHER_PULL_REQUEST = (
+        "Request `{id}` can't be cancelled yet: its pull request {pr_url} is not the open one on this ticket's branch, {open_url} is. "
+        "Cancelling would edit or delete that pull request's branch. Approve or cancel through the pull request that is open, or ask the data team "
+        "to repoint this request at it."
     )
     CANCEL_REPO_CHANGED = (
         "Request `{id}` can't be cancelled here: its pull request {pr_url} is not in `{repo}`, the repository the `data-platform-repo` skill names now. "
