@@ -46,6 +46,11 @@ def _text(value: object) -> str:
     return str(value).strip()[:_TEXT_MAX] if value is not None else ""
 
 
+def _email(value: object) -> str:
+    """An email as an identity: whole (never cut, or a long address would stop matching its rules and the model's answer), trimmed, lower case."""
+    return str(value).strip().lower() if value is not None else ""
+
+
 def _items(value: object) -> list[str]:
     """The entries of a rule's `groups` / `tags`: a YAML list, or text written as `[a, b]`."""
     if isinstance(value, list):
@@ -57,7 +62,7 @@ def _items(value: object) -> list[str]:
 
 def _rule_view(rule: dict) -> dict:
     return {
-        "user_email": _text(rule.get("user_email")).lower(),
+        "user_email": _email(rule.get("user_email")),
         **{key: _text(rule.get(key)) for key in _RULE_FIELDS},
         "groups": _items(rule.get("groups")),
         "tags": _items(rule.get("tags")),
@@ -145,7 +150,7 @@ def parse_review(answer: object, emails: list[str]) -> dict[str, list[str]]:
     for review in reviews:
         if not isinstance(review, dict) or not isinstance(review.get("notes"), list) or not all(isinstance(note, str) for note in review["notes"]):
             continue
-        email = _text(review.get("user_email")).lower()
+        email = _email(review.get("user_email"))
         if email in emails:
             cleaned = [note for note in (_clean_note(note) for note in review["notes"]) if note]
             notes[email] = [*notes.get(email, []), *cleaned][: AccessControlConfigs.REVIEW_MAX_NOTES]

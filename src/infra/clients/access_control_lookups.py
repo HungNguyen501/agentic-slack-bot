@@ -18,8 +18,8 @@ from infra.db import agent_skills
 from infra.db.datasets import SupabaseDatasetRepository
 
 
-def _within[T](seconds: float, source: str, call: Callable[[], T]) -> T:
-    """Run a lookup with a hard overall deadline.
+def within[T](seconds: float, source: str, call: Callable[[], T]) -> T:
+    """Run a lookup with a hard overall deadline (also used for the review model's call).
 
     An httpx timeout bounds one wait (one connect, one read), not the whole call: a GitHub App token request, its installation lookup and the
     file read each have their own, and a slow server can use all of them. The call runs on a thread so the caller stops waiting when the
@@ -49,7 +49,7 @@ def base_rules_text(repo: DataPlatformRepo, timeout: float) -> str:
     Raises:
         CheckUnavailableError: GitHub could not be read (error status, network failure, or no answer within `timeout` seconds in all).
     """
-    content, _ = _within(timeout, "GitHub", lambda: github.get_file(repo, repo.rules_path, repo.base_branch, timeout=timeout))
+    content, _ = within(timeout, "GitHub", lambda: github.get_file(repo, repo.rules_path, repo.base_branch, timeout=timeout))
     return content
 
 
@@ -59,7 +59,7 @@ def skill_body(name: str, timeout: float) -> str:
     Raises:
         CheckUnavailableError: The skill is not in the table, or the database could not be read within `timeout` seconds.
     """
-    skill = _within(timeout, "Supabase", lambda: agent_skills.get_by_name(name))
+    skill = within(timeout, "Supabase", lambda: agent_skills.get_by_name(name))
     if skill is None:
         raise CheckUnavailableError(f"the {name} skill is not in the agent_skills table")
     return skill.body
@@ -72,7 +72,7 @@ def form_reference_rows(timeout: float) -> tuple[list[dict], list[dict]]:
         CheckUnavailableError: A dataset was never synced, the database could not be read, or there was no answer within `timeout` seconds.
     """
     datasets = SupabaseDatasetRepository()
-    return _within(
+    return within(
         timeout, "Supabase", lambda: (datasets.get_rows(AccessControlConfigs.LOCATIONS_DATASET), datasets.get_rows(AccessControlConfigs.TAGS_DATASET))
     )
 
@@ -83,6 +83,6 @@ def workspace_group_names(timeout: float) -> set[str]:
     Raises:
         CheckUnavailableError: Databricks could not be read (error status, network failure, or no answer within `timeout` seconds in all).
     """
-    return _within(
+    return within(
         timeout, "Databricks", lambda: {group.get("displayName") for group in list_scim_resources("Groups", timeout=timeout, total_timeout=timeout)}
     )

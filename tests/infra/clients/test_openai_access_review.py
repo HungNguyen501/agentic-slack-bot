@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -35,3 +36,20 @@ def test_review_answer_reports_an_answer_that_is_not_a_json_object_as_unavailabl
         pytest.raises(CheckUnavailableError),
     ):
         openai_access_review.review_answer("x", "{}", 7.0)
+
+
+def test_review_answer_stops_waiting_when_the_whole_call_passes_the_deadline():
+    release = threading.Event()
+
+    def trickle(*args, **kwargs):
+        release.wait(5)
+        return ChatResult('{"reviews": []}', 1, 1)
+
+    try:
+        with (
+            patch("infra.clients.openai_access_review.openai_client.chat_completion_with_usage", autospec=True, side_effect=trickle),
+            pytest.raises(CheckUnavailableError, match="no answer within"),
+        ):
+            openai_access_review.review_answer("x", "{}", 0.1)
+    finally:
+        release.set()

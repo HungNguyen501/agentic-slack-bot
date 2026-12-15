@@ -170,3 +170,13 @@ def test_remaining_budget_is_the_limit_or_what_is_left_of_the_deadline(now, expe
 def test_remaining_budget_refuses_to_start_a_lookup_with_less_than_the_minimum_left(now):
     with pytest.raises(CheckUnavailableError, match="used up"):
         remaining_budget(100.0, now, 20.0)
+
+
+def test_a_valid_email_longer_than_the_text_limit_still_matches_its_rules_and_the_models_answer():
+    email = "a" * 160 + "@example.com"
+
+    data = json.loads(build_review_input(FIELDS, [email], [rule(email.upper()), rule("bob@example.com")], LOCATIONS, TAGS))
+
+    assert data["requests"][0]["user_email"] == email
+    assert data["requests"][0]["existing_rules_total"] == 1
+    assert parse_review({"reviews": [{"user_email": email, "notes": ["note"]}]}, [email]) == {email: ["note"]}
