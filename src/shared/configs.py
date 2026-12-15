@@ -21,6 +21,8 @@ class Configs:
     ROUTER_MODEL: str = os.getenv("ROUTER_MODEL", "gpt-6.1-sol")
     # The model that turns chunks of Slack messages into records for analyze_channel; the cheap router model unless set.
     EXTRACTION_MODEL: str = os.getenv("EXTRACTION_MODEL", ROUTER_MODEL)
+    # The model that reviews each submitted data access request against the existing rules; the router model unless set.
+    REVIEW_MODEL: str = os.getenv("REVIEW_MODEL", ROUTER_MODEL)
 
     DATABRICKS_HOST: str | None = os.getenv("DATABRICKS_HOST", None)
     DATABRICKS_WAREHOUSE_ID: str | None = os.getenv("DATABRICKS_WAREHOUSE_ID", None)

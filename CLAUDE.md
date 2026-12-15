@@ -47,6 +47,8 @@ user asks agent for access → request_data_access tool checks eligibility
   → receiver view_submission validates fields, enqueues process_data_access_submission
   → worker inserts a pending access_requests row (24h expiry) and posts the summary with advisory notes per request
     (principal exists or will be created, person already has a rule, requested groups missing; "could not check" when a lookup fails)
+    and the findings of one model call (service/access_control/request_review.py) that reads the requests next to the existing rules (base branch)
+    and the synced locations / tags, following the `access-request-review` agent skill (edit + skills sync, no deploy), to spot what is abnormal or incorrect
 reviewer replies "approve <id>" / "reject <id>" in the thread
   → service/access_control/review.py (bypasses the agent loop) resolves the principal via Databricks,
     opens a PR on the data-platform repo via service/access_control/data_platform_repo.py (repo, base branch and file paths come from the
@@ -156,7 +158,7 @@ See `.env.example`. Required:
 - `SECRET_LINK_BASE_URL` — public base URL of the receiver, used to build one-time secret-view links
 - `NGROK_AUTHTOKEN` — local dev only
 
-Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXTRACTION_MODEL` (the model `analyze_channel` extracts records with; default `ROUTER_MODEL`), `SCHEDULER_INTERVAL` (default 180 s)
+Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXTRACTION_MODEL` (the model `analyze_channel` extracts records with; default `ROUTER_MODEL`), `REVIEW_MODEL` (the model that reviews each data access request against the existing rules; default `ROUTER_MODEL`), `SCHEDULER_INTERVAL` (default 180 s)
 
 ## Data Models
 
@@ -220,7 +222,8 @@ Layer-first (see [layered-architecture.md](.claude/rules/layered-architecture.md
 src/
   receiver/
     app.py                   # Webhook + interactivity handler (block_actions, view_submission)
-    wiring.py                # Composition root: the bot repository
+    wiring.py                # Composition root: the bot repository and the cached lookup over it
+    bot_cache.py             # CachedBotLookup: remembers a found bot for a few minutes (the click-to-views.open budget is about 3 s)
   worker/
     tasks.py                 # RQ task definitions (mentions, schedules, access request submission) — thin shell over service/
     wiring.py                # Composition root: builds the adapters + use cases, the `ToolServices` and the `ToolDispatcher` the agent loop runs its tools through
@@ -245,7 +248,7 @@ src/
     agent/agent.py           # Agent loop (OpenAI Responses API) + summarize_answer; returns an AgentReply (text + the character it spoke as)
     databricks_tools.py      # execute_query / get_job_run_details
     skills/                  # loader.py (Supabase) / router.py / sync.py (`make skills-sync`)
-    access_control/          # request_form.py (eligibility, form options snapshot, the button), submission.py (persist a submitted form + post it for review with advisory notes), review.py (deterministic approve/reject/cancel routing, no LLM), cancel.py (preview and confirm a cancel), verified.py, principals.py + service_principals.py (Databricks lookups, find-or-create), data_platform_repo.py (branch/commit/PR workflow on top of infra/clients/github.py; `repo_settings()` reads the repo, base branch and paths from the `data-platform-repo` skill)
+    access_control/          # request_form.py (eligibility, form options snapshot, the button), submission.py (persist a submitted form + post it for review with advisory notes), request_review.py (the model's review of a submission's requests, guided by the `access-request-review` skill), review.py (deterministic approve/reject/cancel routing, no LLM), cancel.py (preview and confirm a cancel), verified.py, principals.py + service_principals.py (Databricks lookups, find-or-create), data_platform_repo.py (branch/commit/PR workflow on top of infra/clients/github.py; `repo_settings()` reads the repo, base branch and paths from the `data-platform-repo` skill)
     service_principal_secrets.py  # Eligibility, cached (encrypted) secret or a new one, one-time Redis link
     pr_reminders.py          # Collect links, check GitHub, post reminders, schedule a reminder, run one reminder tick
     dataset_sync.py          # DatasetSyncService: sync with empty/shrink guards, scheduled run, scheduling, listing
@@ -256,7 +259,7 @@ src/
   domain/                    # Pure: models, errors, ports (Protocols), rules, each feature's configs class. No I/O, no SDK
     agent/                   # tools.py (the tool schemas offered, `ToolPolicy`, `UnattendedRun`), ports.py (`ToolRunner`)
     skills/                  # models.py (AgentSkill), source.py (skill file parsing; the files are in resources/skills/)
-    access_control/          # configs.py (AccessControlConfigs: form limits, repo paths, PR template, patterns, wording), access_request_options.py (FormOptions from the synced datasets; Redis key of the snapshot), access_request_button.py (the button's `value` and blocks), access_request_submission.py (VerifiedAccessRequest), access_control_rules.py (renders rules_v2.yaml / service_principals.yaml entries, reads and removes one), repo_settings.py (`DataPlatformRepo`: parses the skill's `config` block), access_request_pr.py (fills the data-platform PR template), cancel_plan.py (what a cancel does, pure), emails.py, ticket_ids.py, errors.py
+    access_control/          # configs.py (AccessControlConfigs: form limits, repo paths, PR template, patterns, wording), access_request_options.py (FormOptions from the synced datasets; Redis key of the snapshot), access_request_button.py (the button's `value` and blocks), access_request_submission.py (VerifiedAccessRequest), access_control_rules.py (renders rules_v2.yaml / service_principals.yaml entries, reads and removes one), repo_settings.py (`DataPlatformRepo`: parses the skill's `config` block), access_request_pr.py (fills the data-platform PR template), cancel_plan.py (what a cancel does, pure), request_review.py (the review model's input from the facts and the bounds on its answer, pure; what to look for is the skill), emails.py, ticket_ids.py, errors.py
     pr_reminders/            # configs.py (PrRemindersConfigs: patterns, GraphQL fields, pacing, wording), pr_links.py, queries.py (GitHub GraphQL query + parser), status.py (reviewDecision -> bucket), message.py (picks and fills in the reminder templates; the only live mentions are the validated user IDs it is given), limits.py (cron interval, expiry, timezone, mention parsing, ReminderRequestError), models.py (ScheduleRequest)
     bots/                    # BotConfig (with its `BotSettings`), BotSettingsChange / ThinkingChange, BotRepository port, errors, configs.py (BotsConfigs), thinking.py (emoji shortcode rule)
     schedules/               # Schedule / AddedReminder / AddedDatasetSync models, ScheduleRepository port, rules
@@ -267,7 +270,7 @@ src/
   infra/                     # Everything that leaves the process, by technology
     db/                      # Supabase (Postgres, psycopg): migrations/ (Flyway SQL, applied via `make db-migrate`), connection.py, bots.py (registry; token + signing secret from Vault), schedules.py (CRUD, atomic reminder / dataset-sync inserts), datasets.py (registry + snapshots; get_rows is what other features read), characters.py, known_skills.py, agent_skills.py, access_requests.py, access_request_categories.py, service_principal_secrets.py
     clients/                 # Generic clients: slack.py (Web API: messages, history / replies / channel info / members / files reads, size-capped file download, modal views, mrkdwn chunking), github.py (REST primitives for 100xteam-ai/vireox-data-platform + a GraphQL call), openai_client.py (shared client + Chat Completions / Responses wrappers), databricks/ (client, sql: SELECT-only Statement API with run_query capped and Slack-formatted and fetch_rows for dataset sync, jobs, scim, service_principal_secrets)
-                             # ... and the adapters built on them: access_control_lookups.py (read-only lookups behind the advisory notes), slack_thinking.py, slack_notifier.py, slack_history.py (Slack errors -> ChannelAccessError), slack_files.py, message_text.py (blocks / attachments / rich text -> text), openai_extraction.py, databricks_fetcher.py
+                             # ... and the adapters built on them: access_control_lookups.py (read-only lookups behind the advisory notes, incl. the synced rows), openai_access_review.py (the review model call), slack_thinking.py, slack_notifier.py, slack_history.py (Slack errors -> ChannelAccessError), slack_files.py, message_text.py (blocks / attachments / rich text -> text), openai_extraction.py, databricks_fetcher.py
     cache/                   # redis_client.py (shared Redis client), chat_history.py (per-thread conversation history), redis_thread_characters.py
     files/                   # file_kinds.py, file_parser.py + file_text.py + html_text.py (CSV / text / HTML / PDF / Excel; PDF, Excel and HTML are parsed in a limited child process), character_file_format.py + character_files_source.py (the seed files)
 

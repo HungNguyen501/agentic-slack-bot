@@ -40,19 +40,28 @@ def _load(text: str) -> object:
         raise yaml.YAMLError(f"a value of the rules file can't be read: {exc}") from exc
 
 
-def rule_emails(content: str) -> set[str]:
-    """Every user_email in a rules_v2.yaml text, lower-cased (the people who already have a rule).
+def rule_entries(content: str) -> list[dict]:
+    """Every rule (a mapping with a `user_email`) in a rules_v2.yaml text, as parsed.
 
     Read from the parsed YAML, so quoted keys and values and flow-style entries count as much as plain ones.
 
     Raises:
-        CheckUnavailableError: The text is not valid YAML, so who has a rule can't be told (an empty answer would read as "nobody").
+        CheckUnavailableError: The text is not valid YAML, so what the rules say can't be told (an empty answer would read as "no rules").
     """
     try:
         mappings = _mappings(_load(content))
     except _UNREADABLE as exc:
         raise CheckUnavailableError("the rules file is not valid YAML") from exc
-    return {str(m["user_email"]).strip().lower() for m in mappings if m.get("user_email") is not None}
+    return [m for m in mappings if m.get("user_email") is not None]
+
+
+def rule_emails(content: str) -> set[str]:
+    """Every user_email in a rules_v2.yaml text, lower-cased (the people who already have a rule).
+
+    Raises:
+        CheckUnavailableError: The text is not valid YAML, so who has a rule can't be told (an empty answer would read as "nobody").
+    """
+    return {str(m["user_email"]).strip().lower() for m in rule_entries(content)}
 
 
 def _mappings(root: object) -> list[dict]:

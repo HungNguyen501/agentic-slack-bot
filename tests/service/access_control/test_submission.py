@@ -1,4 +1,5 @@
 import inspect
+import time
 from dataclasses import asdict
 from unittest.mock import MagicMock, patch
 
@@ -47,61 +48,145 @@ def test_review_message_falls_back_to_data_team_without_reviewers():
     assert _review_message("T-1", "U1", [], ["one"]).endswith("Please help review: the data team")
 
 
-KNOWN = _Lookups(people_with_rules={"bob@example.com"}, workspace_groups={"gpt-users"})
+NOTHING_FOUND = {"jane@example.com": [], "bob@example.com": []}
+KNOWN = _Lookups(rules=[{"user_email": "Bob@Example.com"}], workspace_groups={"gpt-users"}, reviews=NOTHING_FOUND)
+
+
+def notes_for(email="jane@example.com", principal_type="Service principals", principal=None, groups=(), lookups=KNOWN, **fields):
+    values = {"filter_column": "location", "allowed_value": "Clinton", "scope_column": "company_key", "scope_value": "acme_com", **fields}
+    verified = _to_verified({**values, "groups": list(groups)}, "T-1", principal_type, email, f"svc-{email}", email)
+    return _request_notes(verified, principal, lookups)
 
 
 def test_notes_say_a_service_principal_will_be_created_and_the_person_is_new():
-    notes = _request_notes("jane@example.com", "Service principals", None, ["gpt-users"], KNOWN)
+    notes = notes_for(groups=["gpt-users"], lookups=_Lookups([], {"gpt-users"}, NOTHING_FOUND))
 
     assert notes == [
         "service principal `svc-jane@example.com` will be created on approval",
         "no access rule yet (the pull request will say New)",
+        ":mag: the automated review found nothing unusual",
     ]
 
 
 def test_notes_say_an_existing_principal_and_an_existing_rule():
-    notes = _request_notes("bob@example.com", "Service principals", {"id": "1"}, [], KNOWN)
+    notes = notes_for("bob@example.com", principal={"id": "1"}, lookups=_Lookups(KNOWN.rules, None, NOTHING_FOUND))
 
-    assert notes == [
+    assert notes[:2] == [
         "service principal `svc-bob@example.com` already exists",
         "already has an access rule on the base branch (the pull request will say Existing)",
     ]
+    assert notes[2:] == [":mag: the automated review found nothing unusual"]
 
 
 def test_notes_flag_a_requested_group_the_workspace_lacks():
-    notes = _request_notes("jane@example.com", "Service principals", None, ["gpt-users", "gpt-ghost"], KNOWN)
+    notes = notes_for(groups=["gpt-users", "gpt-ghost"], lookups=_Lookups([], {"gpt-users"}, NOTHING_FOUND))
 
     assert notes[-1] == ":warning: group `gpt-ghost` does not exist in the workspace and will be skipped on approval"
-    assert len(notes) == 3
+    assert len(notes) == 4
 
 
 def test_notes_for_a_user_request_have_no_service_principal_line():
-    assert _request_notes("jane@example.com", "Users", None, [], KNOWN) == ["no access rule yet (the pull request will say New)"]
+    assert notes_for(principal_type="Users", lookups=_Lookups([], None, NOTHING_FOUND)) == [
+        "no access rule yet (the pull request will say New)",
+        ":mag: the automated review found nothing unusual",
+    ]
 
 
 def test_notes_say_could_not_check_when_a_lookup_failed():
-    notes = _request_notes("jane@example.com", "Users", None, ["gpt-users"], _Lookups(None, None))
+    notes = notes_for(principal_type="Users", groups=["gpt-users"], lookups=_Lookups(None, None, None))
 
-    assert notes == ["could not check whether the person already has an access rule", "could not check the requested groups"]
+    assert notes == [
+        "could not check whether the person already has an access rule",
+        "could not check the request against the existing rules and the synced locations and tags",
+        "could not check the requested groups",
+    ]
 
 
 def test_notes_warn_that_approving_will_reactivate_an_inactive_service_principal():
-    notes = _request_notes("bob@example.com", "Service principals", {"id": "1", "active": False}, [], KNOWN)
+    notes = notes_for("bob@example.com", principal={"id": "1", "active": False})
 
     assert notes[0] == ":warning: service principal `svc-bob@example.com` exists but is inactive (for example after a cancel); approving will reactivate it"
 
 
-def test_read_lookups_reads_the_rules_and_the_groups_with_the_note_timeout():
+def test_notes_say_could_not_check_for_a_person_the_model_did_not_review():
+    notes = notes_for(lookups=_Lookups([], None, {"bob@example.com": []}))
+
+    assert notes[-1] == "could not check the request against the existing rules and the synced locations and tags"
+    assert ":mag: the automated review found nothing unusual" not in notes
+
+
+def test_notes_carry_the_review_models_findings_for_that_person_only():
+    reviews = {"jane@example.com": ["`Nowhere` is not a location of `acme_com`"], "bob@example.com": ["other"]}
+
+    notes = notes_for(lookups=_Lookups([], None, reviews))
+
+    assert notes[-1] == ":mag: `Nowhere` is not a location of `acme_com`"
+    assert ":mag: other" not in notes
+
+
+@pytest.fixture(autouse=True)
+def reference_rows():
+    """The synced locations and tags rows every lookup reads; a test changes what the mock returns or raises."""
+    with patch("service.access_control.submission.access_control_lookups.form_reference_rows", autospec=True, return_value=([], [])) as rows:
+        yield rows
+
+
+@pytest.fixture(autouse=True)
+def review():
+    """The model's review of the requests; a test changes what the mock returns or raises."""
+    with patch("service.access_control.submission.review_requests", autospec=True, side_effect=lambda fields, emails, *a: {e: [] for e in emails}) as mock:
+        yield mock
+
+
+def test_read_lookups_reads_the_rules_and_the_groups_with_the_note_timeout(reference_rows, review):
     with (
         patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value="  - user_email: Bob@Example.com\n") as rules,
         patch("service.access_control.submission.access_control_lookups.workspace_group_names", autospec=True, return_value={"gpt-users"}) as groups,
     ):
-        lookups = _read_lookups(["gpt-users"])
+        lookups = _read_lookups({"groups": ["gpt-users"]}, ["jane@example.com"], time.monotonic())
 
     rules.assert_called_once_with(REPO, AccessControlConfigs.NOTE_CHECK_TIMEOUT_SECONDS)
     groups.assert_called_once_with(AccessControlConfigs.NOTE_CHECK_TIMEOUT_SECONDS)
-    assert lookups == _Lookups({"bob@example.com"}, {"gpt-users"})
+    reference_rows.assert_called_once_with(AccessControlConfigs.NOTE_CHECK_TIMEOUT_SECONDS)
+    assert lookups.rules == [{"user_email": "Bob@Example.com"}]
+    assert lookups.workspace_groups == {"gpt-users"}
+    review.assert_called_once_with({"groups": ["gpt-users"]}, ["jane@example.com"], [{"user_email": "Bob@Example.com"}], [], [])
+    assert lookups.reviews == {"jane@example.com": []}
+
+
+def test_read_lookups_does_not_review_without_the_existing_rules(review):
+    with (
+        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
+        patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, side_effect=CheckUnavailableError("GitHub: down")),
+    ):
+        lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
+
+    review.assert_not_called()
+    assert lookups.reviews is None
+
+
+def test_read_lookups_does_not_ask_the_model_when_the_lookups_before_it_took_too_long(review):
+    with (
+        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
+        patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value=""),
+        patch("service.access_control.submission.time.monotonic", autospec=True, return_value=AccessControlConfigs.REVIEW_SKIP_AFTER_SECONDS + 1),
+    ):
+        lookups = _read_lookups({}, ["jane@example.com"], 0.0)
+
+    review.assert_not_called()
+    assert (lookups.rules, lookups.reviews) == ([], None)
+
+
+def test_read_lookups_leaves_the_review_unknown_when_the_model_fails(review):
+    review.side_effect = CheckUnavailableError("review model: APITimeoutError")
+    with (
+        patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
+        patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value=""),
+    ):
+        lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
+
+    assert (lookups.rules, lookups.reviews) == ([], None)
 
 
 def test_read_lookups_leaves_the_rules_unknown_when_the_file_is_not_valid_yaml():
@@ -109,9 +194,9 @@ def test_read_lookups_leaves_the_rules_unknown_when_the_file_is_not_valid_yaml()
         patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value="rules: [unclosed\n"),
     ):
-        lookups = _read_lookups([])
+        lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
 
-    assert lookups == _Lookups(None, None)
+    assert lookups.rules is None
 
 
 def test_read_lookups_does_not_list_groups_when_none_are_requested():
@@ -120,21 +205,22 @@ def test_read_lookups_does_not_list_groups_when_none_are_requested():
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, return_value=""),
         patch("service.access_control.submission.access_control_lookups.workspace_group_names", autospec=True) as groups,
     ):
-        lookups = _read_lookups([])
+        lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
 
     groups.assert_not_called()
-    assert lookups == _Lookups(set(), None)
+    assert (lookups.rules, lookups.workspace_groups) == ([], None)
 
 
-def test_read_lookups_leaves_a_failed_lookup_empty_without_raising():
+def test_read_lookups_leaves_a_failed_lookup_empty_without_raising(reference_rows):
+    reference_rows.side_effect = CheckUnavailableError("Supabase: down")
     with (
         patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, return_value=REPO),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True, side_effect=CheckUnavailableError("GitHub: down")),
         patch("service.access_control.submission.access_control_lookups.workspace_group_names", autospec=True, side_effect=CheckUnavailableError("Databricks: slow")),
     ):
-        lookups = _read_lookups(["gpt-users"])
+        lookups = _read_lookups({"groups": ["gpt-users"]}, ["jane@example.com"], time.monotonic())
 
-    assert lookups == _Lookups(None, None)
+    assert lookups == _Lookups(None, None, None)
 
 
 def test_read_lookups_leaves_the_rules_empty_when_the_repository_settings_are_unusable():
@@ -142,10 +228,10 @@ def test_read_lookups_leaves_the_rules_empty_when_the_repository_settings_are_un
         patch("service.access_control.submission.data_platform_repo.repo_settings", autospec=True, side_effect=RepoSettingsError("no block")),
         patch("service.access_control.submission.access_control_lookups.base_rules_text", autospec=True) as rules,
     ):
-        lookups = _read_lookups([])
+        lookups = _read_lookups({}, ["jane@example.com"], time.monotonic())
 
     rules.assert_not_called()
-    assert lookups == _Lookups(None, None)
+    assert lookups.rules is None
 
 
 @pytest.fixture(name="posted")
@@ -184,3 +270,16 @@ def test_a_submission_uses_one_normalised_ticket_and_lower_case_emails_and_still
     assert "for ticket `CENG-1689`" in message
     assert "could not check whether the person already has an access rule" in message
     assert "service principal `svc-jane.doe@example.com` will be created on approval" in message
+    assert "could not check the request against the existing rules and the synced locations and tags" in message
+
+
+def test_a_submission_posts_the_review_findings_under_the_request(posted, review):
+    bot, added, posts = posted
+    review.side_effect = lambda fields, emails, *a: {e: ["`Clinton` is not a location of `acme_com`"] for e in emails}
+    fields = {"ticket_id": "CENG-1689", "user_emails": "jane@example.com", "principal_type": "Service principals", "groups": []}
+
+    submission.access_control_lookups.base_rules_text.side_effect = None
+    submission.access_control_lookups.base_rules_text.return_value = ""
+    submission.submit_data_access_request(bot, "C1", "1.0", "U1", "table_row_filter_access", ["U2"], fields)
+
+    assert ":mag: `Clinton` is not a location of `acme_com`" in "\n".join(posts)

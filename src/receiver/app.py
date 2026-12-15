@@ -77,18 +77,39 @@ def already_seen(event_id: str) -> bool:
     return not was_new
 
 
-def _resolve_bot(payload: dict) -> BotConfig:
+def _resolve_bot(payload: dict, *, reload: bool = False) -> BotConfig:
     """Return the bot config for this Slack app; raises HTTPException if not found.
 
     Args:
         payload: parsed Slack event payload containing api_app_id.
+        reload: read the bot from the database even if it is remembered (see `receiver.bot_cache`).
     """
     app_id = payload.get("api_app_id")
     if app_id:
-        bot = wiring.bot_repository().get_by_app_id(app_id)
+        lookup = wiring.bot_lookup()
+        bot = lookup.reload(app_id) if reload else lookup.get_by_app_id(app_id)
         if bot:
             return bot
     raise HTTPException(status_code=500, detail=f"No active bot configured for app {app_id!r}")
+
+
+async def _verified_bot(payload: dict, body: bytes, timestamp: str, signature: str) -> BotConfig:
+    """The bot a Slack request is for, once its signature checks out.
+
+    The lookup is a database query, so it runs off the event loop (a slow one would hold up every other request, health checks included).
+    A remembered bot whose signing secret no longer matches is read again before the request is refused: the secret may have been rotated.
+
+    Raises:
+        HTTPException: no active bot for the app (500), or the signature is wrong (401).
+    """
+    bot = await asyncio.to_thread(_resolve_bot, payload)
+    if verify_slack_signature(bot.signing_secret, timestamp, signature, body):
+        return bot
+    bot = await asyncio.to_thread(_resolve_bot, payload, reload=True)
+    if verify_slack_signature(bot.signing_secret, timestamp, signature, body):
+        return bot
+    log.warning("Invalid Slack signature for bot_id=%s", bot.bot_id)
+    raise HTTPException(status_code=401, detail="Invalid signature")
 
 
 @app.post("/slack/events")
@@ -108,11 +129,7 @@ async def slack_events(request: Request) -> dict:
     if payload.get("type") == "url_verification":
         return {"challenge": payload["challenge"]}
 
-    bot = _resolve_bot(payload)
-
-    if not verify_slack_signature(bot.signing_secret, timestamp, signature, body):
-        log.warning("Invalid Slack signature for bot_id=%s", bot.bot_id)
-        raise HTTPException(status_code=401, detail="Invalid signature")
+    bot = await _verified_bot(payload, body, timestamp, signature)
 
     if payload.get("type") == "event_callback":
         event_id = payload.get("event_id")
@@ -207,17 +224,14 @@ async def slack_interactivity(request: Request) -> dict:
     Args:
         request: incoming FastAPI request with a form-urlencoded `payload` field.
     """
+    started = time.monotonic()
     body = await request.body()
     timestamp = request.headers.get("X-Slack-Request-Timestamp", "")
     signature = request.headers.get("X-Slack-Signature", "")
 
     form = parse_qs(body.decode())
     payload = json.loads(form["payload"][0])
-    bot = _resolve_bot(payload)
-
-    if not verify_slack_signature(bot.signing_secret, timestamp, signature, body):
-        log.warning("Invalid Slack signature for bot_id=%s", bot.bot_id)
-        raise HTTPException(status_code=401, detail="Invalid signature")
+    bot = await _verified_bot(payload, body, timestamp, signature)
 
     payload_type = payload.get("type")
 
@@ -251,7 +265,10 @@ async def slack_interactivity(request: Request) -> dict:
             # queue can't guarantee that latency under load, so this is called directly here
             # rather than enqueued (see architecture.md's documented exception for this route).
             view = build_access_request_view(value["request_type"], private_metadata=json.dumps(value), options=options)
-            slack.open_view(payload["trigger_id"], view, token=bot.bot_token)
+            # Off the event loop too: the call is a blocking HTTPS request. The time used so far is logged because the trigger_id lives about 3 s
+            # from the click, and an `expired_trigger_id` from Slack is otherwise a mystery.
+            log.info("Opening the access request form %.2f s after the click reached the receiver", time.monotonic() - started)
+            await asyncio.to_thread(slack.open_view, payload["trigger_id"], view, token=bot.bot_token)
         return {}
 
     if payload_type == "view_submission":

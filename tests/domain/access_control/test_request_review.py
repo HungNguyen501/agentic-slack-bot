@@ -1,0 +1,150 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.errors import CheckUnavailableError
+from domain.access_control.request_review import build_review_input, parse_review, review_instructions
+
+LOCATIONS = [
+    {"company_key": "acme_com", "location_market": "CO", "location": "Denver"},
+    {"company_key": "acme_com", "location_market": "CO", "location": "Clinton"},
+    {"company_key": "beta_com", "location_market": "MI", "location": "Detroit"},
+]
+TAGS = [{"tag_name": "sales"}, {"tag_name": " "}, {"tag_name": None}]
+FIELDS = {
+    "filter_column": "location",
+    "allowed_value": "Clinton",
+    "scope_column": "company_key",
+    "scope_value": "acme_com",
+    "principal_type": "Service principals",
+    "groups": ["gpt-users"],
+    "tags": ["sales"],
+}
+
+
+def rule(email, **overrides):
+    return {
+        "user_email": email,
+        "filter_column": "location",
+        "allowed_value": "Denver",
+        "scope_column": "company_key",
+        "scope_value": "acme_com",
+        "principal_type": "Service principals",
+        "groups": ["gpt-users"],
+        "tags": "[sales, arches]",
+        **overrides,
+    }
+
+
+def test_review_instructions_are_what_follows_the_first_separator_line():
+    body = "# Title\n\nfor editors\n\n---\n\nYou review requests.\n\n---\n\nmore\n"
+
+    assert review_instructions(body) == "You review requests.\n\n---\n\nmore"
+
+
+@pytest.mark.parametrize("body", ["no separator at all", "intro\n---\n   \n"])
+def test_review_instructions_refuse_a_skill_without_instructions(body):
+    with pytest.raises(CheckUnavailableError):
+        review_instructions(body)
+
+
+def test_the_shipped_skill_has_instructions_for_the_model():
+    body = (Path(__file__).parents[3] / "src" / "resources" / "skills" / "19_access_request_review.md").read_text()
+
+    assert "You review data access requests" in review_instructions(body)
+    assert f"name: {AccessControlConfigs.REVIEW_SKILL}\n" in body
+
+
+def test_review_input_holds_the_shared_fields_each_persons_rules_the_company_and_its_convention():
+    rules = [rule("Jane@Example.com"), rule("bob@example.com", filter_column="location_market"), rule("carol@example.com", scope_value="beta_com")]
+
+    data = json.loads(build_review_input(FIELDS, ["jane@example.com"], rules, LOCATIONS, TAGS))
+
+    assert data["shared"] == {**FIELDS}
+    assert [r["user_email"] for r in data["requests"][0]["existing_rules"]] == ["jane@example.com"]
+    assert data["requests"][0]["existing_rules_total"] == 1
+    assert data["company"] == {"known": True, "locations": ["Clinton", "Denver"], "market_codes": ["CO"], "all_tags": ["sales"]}
+    assert len(data["company_rules"]) == 1
+    assert "user_email" not in data["company_rules"][0]
+    assert "bob@example.com" not in json.dumps(data)
+    assert data["company_rules"][0]["tags"] == ["sales", "arches"]
+    assert data["company_rules_total"] == 1
+    assert data["usual"]["filter_column"] == {"location": 1, "location_market": 1}
+    assert data["usual"]["tags"] == {"sales": 2, "arches": 2}
+
+
+def test_review_input_says_when_the_company_key_is_not_in_the_synced_locations():
+    data = json.loads(build_review_input({**FIELDS, "scope_value": "ghost_com"}, ["jane@example.com"], [], LOCATIONS, TAGS))
+
+    assert data["company"] == {"known": False, "locations": [], "market_codes": [], "all_tags": ["sales"]}
+
+
+def test_review_input_bounds_the_rules_and_the_length_of_every_value(monkeypatch):
+    monkeypatch.setattr(AccessControlConfigs, "REVIEW_PERSON_RULES_MAX", 2)
+    monkeypatch.setattr(AccessControlConfigs, "REVIEW_COMPANY_RULES_MAX", 3)
+    rules = [rule("jane@example.com", allowed_value="x" * 1000) for _ in range(5)] + [rule(f"p{n}@example.com") for n in range(10)]
+
+    data = json.loads(build_review_input(FIELDS, ["jane@example.com"], rules, LOCATIONS, TAGS))
+
+    assert len(data["requests"][0]["existing_rules"]) == 2
+    assert data["requests"][0]["existing_rules_total"] == 5
+    assert len(data["requests"][0]["existing_rules"][0]["allowed_value"]) == 150
+    assert (len(data["company_rules"]), data["company_rules_total"]) == (3, 10)
+
+
+def test_parse_review_maps_notes_to_the_requested_emails_and_ignores_others():
+    answer = {"reviews": [{"user_email": "Jane@Example.com", "notes": ["one", "two"]}, {"user_email": "stranger@example.com", "notes": ["x"]}]}
+
+    assert parse_review(answer, ["jane@example.com", "bob@example.com"]) == {"jane@example.com": ["one", "two"]}
+
+
+def test_parse_review_makes_every_note_one_bounded_line_of_plain_text():
+    long = "word " * 200
+    answer = {"reviews": [{"user_email": "jane@example.com", "notes": ["<!channel> hello\n<https://evil|click>  now", "", 7, long]}]}
+
+    notes = parse_review(answer, ["jane@example.com"])["jane@example.com"]
+
+    assert notes[0] == "!channel hello https://evil|click now"
+    assert len(notes) == 2 and len(notes[1]) == AccessControlConfigs.REVIEW_NOTE_MAX_CHARS and notes[1].endswith("…")
+
+
+def test_parse_review_keeps_at_most_the_note_limit(monkeypatch):
+    monkeypatch.setattr(AccessControlConfigs, "REVIEW_MAX_NOTES", 2)
+    answer = {"reviews": [{"user_email": "jane@example.com", "notes": ["a", "b", "c"]}]}
+
+    assert parse_review(answer, ["jane@example.com"]) == {"jane@example.com": ["a", "b"]}
+
+
+@pytest.mark.parametrize("answer", [[], {"reviews": "x"}, {"other": 1}, None])
+def test_parse_review_refuses_an_answer_of_the_wrong_shape(answer):
+    with pytest.raises(CheckUnavailableError):
+        parse_review(answer, ["jane@example.com"])
+
+
+def test_parse_review_skips_an_entry_of_the_wrong_shape():
+    answer = {"reviews": ["text", {"user_email": "jane@example.com", "notes": "not a list"}, {"user_email": "jane@example.com", "notes": ["ok"]}]}
+
+    assert parse_review(answer, ["jane@example.com"]) == {"jane@example.com": ["ok"]}
+
+
+def test_parse_review_merges_two_entries_for_one_email_up_to_the_note_limit(monkeypatch):
+    monkeypatch.setattr(AccessControlConfigs, "REVIEW_MAX_NOTES", 3)
+    answer = {"reviews": [{"user_email": "jane@example.com", "notes": ["a", "b"]}, {"user_email": "Jane@Example.com", "notes": ["c", "d"]}]}
+
+    assert parse_review(answer, ["jane@example.com"]) == {"jane@example.com": ["a", "b", "c"]}
+
+
+def test_the_usual_filter_columns_leave_out_rules_without_one():
+    peers = [rule(f"p{n}@example.com", filter_column=None) for n in range(2)] + [rule("q@example.com")]
+
+    data = json.loads(build_review_input(FIELDS, ["jane@example.com"], peers, LOCATIONS, TAGS))
+
+    assert data["usual"]["filter_column"] == {"location": 1}
+
+
+def test_groups_or_tags_that_are_neither_a_list_nor_text_read_as_none():
+    data = json.loads(build_review_input(FIELDS, ["jane@example.com"], [rule("p@example.com", tags={"a": 1}, groups=7)], LOCATIONS, TAGS))
+
+    assert data["company_rules"][0]["tags"] == [] and data["company_rules"][0]["groups"] == []

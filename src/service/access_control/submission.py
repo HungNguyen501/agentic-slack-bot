@@ -1,9 +1,10 @@
 """Persisting a submitted data access request form and posting it back into the thread for review."""
 import logging
+import time
 from dataclasses import asdict, dataclass
 from typing import NamedTuple
 
-from domain.access_control.access_control_rules import rule_emails
+from domain.access_control.access_control_rules import rule_entries
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.emails import parse_emails
@@ -15,6 +16,7 @@ from infra.clients import access_control_lookups, slack
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
 from infra.db.access_requests import AccessRequest, add_access_request
 from service.access_control import data_platform_repo, principals
+from service.access_control.request_review import review_requests
 
 log = logging.getLogger("service.access_control.submission")
 
@@ -22,8 +24,9 @@ log = logging.getLogger("service.access_control.submission")
 class _Lookups(NamedTuple):
     """What the advisory notes of one submission read from outside; None for a lookup that could not be made."""
 
-    people_with_rules: set[str] | None
+    rules: list[dict] | None
     workspace_groups: set[str] | None
+    reviews: dict[str, list[str]] | None
 
 
 @dataclass(frozen=True)
@@ -39,7 +42,6 @@ class _Batch:
     fields: dict
     ticket_id: str
     principal_type: str
-    groups: list[str]
     found: dict[str, dict]
     lookups: _Lookups
     total: int
@@ -59,7 +61,7 @@ def _record_request(batch: _Batch, index: int, user_email: str) -> str:
         reviewers=batch.reviewers,
         **asdict(verified),
     )
-    notes = _request_notes(user_email, batch.principal_type, found, batch.groups, batch.lookups)
+    notes = _request_notes(verified, found, batch.lookups)
     return _review_section(batch.bot.bot_id, index, batch.total, row, verified, principal_missing, notes)
 
 
@@ -120,7 +122,6 @@ def submit_data_access_request(
         fields=fields,
         ticket_id=ticket_id,
         principal_type=fields.get("principal_type", ""),
-        groups=fields.get("groups") or [],
         found=found,
         lookups=lookups,
         total=len(emails),
@@ -132,6 +133,7 @@ def submit_data_access_request(
 def _shared_lookups(fields: dict, emails: list[str]) -> tuple[str, dict[str, dict], _Lookups]:
     """The ticket id as stored, the principals found for the emails and what the advisory notes read: everything the submission looks up, once."""
     # The form already refused a ticket id that isn't a Linear id; an old receiver (mid-rollout) may still send it as typed.
+    started = time.monotonic()
     raw_ticket_id = (fields.get("ticket_id") or "").strip()
 
     # One batch lookup for the whole submission rather than one full SCIM listing per email —
@@ -141,7 +143,7 @@ def _shared_lookups(fields: dict, emails: list[str]) -> tuple[str, dict[str, dic
         found = principals.find_service_principals_by_emails(emails)
     else:
         found = principals.find_users_by_emails(emails)
-    return normalise_ticket_id(raw_ticket_id) or raw_ticket_id, found, _read_lookups(fields.get("groups") or [])
+    return normalise_ticket_id(raw_ticket_id) or raw_ticket_id, found, _read_lookups(fields, emails, started)
 
 
 def _deliver_review_message(batch: _Batch, message: str) -> str:
@@ -177,45 +179,74 @@ def _to_verified(
     )
 
 
-def _read_lookups(groups: list[str]) -> _Lookups:
-    """Read what the notes need, once per submission. A lookup that fails or times out is logged (no values) and left as None."""
+def _read_lookups(fields: dict, emails: list[str], started: float) -> _Lookups:
+    """Read what the notes need, once per submission. A lookup that fails or times out is logged (no values) and left as None.
+
+    Args:
+        started: `time.monotonic()` when the submission began its lookups, so the model is skipped when everything before it was slow.
+    """
     timeout = AccessControlConfigs.NOTE_CHECK_TIMEOUT_SECONDS
-    people_with_rules = None
+    rules = None
     workspace_groups = None
+    reviews = None
     try:
-        people_with_rules = rule_emails(access_control_lookups.base_rules_text(data_platform_repo.repo_settings(), timeout))
+        rules = rule_entries(access_control_lookups.base_rules_text(data_platform_repo.repo_settings(), timeout))
     except (CheckUnavailableError, RepoSettingsError) as exc:
         log.warning("Could not read the existing access rules for the reviewer notes: %s", exc)
-    if groups:
+    if fields.get("groups"):
         try:
             workspace_groups = access_control_lookups.workspace_group_names(timeout)
         except CheckUnavailableError as exc:
             log.warning("Could not read the workspace groups for the reviewer notes: %s", exc)
-    return _Lookups(people_with_rules, workspace_groups)
+    if rules is not None:
+        try:
+            location_rows, tag_rows = access_control_lookups.form_reference_rows(timeout)
+            if time.monotonic() - started > AccessControlConfigs.REVIEW_SKIP_AFTER_SECONDS:
+                raise CheckUnavailableError("the lookups before it took too long")
+            reviews = review_requests(fields, emails, rules, location_rows, tag_rows)
+        except CheckUnavailableError as exc:
+            log.warning("Could not review the requests for the reviewer notes: %s", exc)
+    return _Lookups(rules, workspace_groups, reviews)
 
 
-def _request_notes(user_email: str, principal_type: str, principal: dict | None, groups: list[str], lookups: _Lookups) -> list[str]:
-    """The advisory notes for one request: whether its service principal exists, whether the person already has a rule, and
-    which requested groups the workspace lacks. Text only: nothing in the approval reads them."""
+def _principal_note(user_email: str, principal: dict | None) -> str:
+    if principal is None:
+        template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_NEW
+    elif principal.get("active") is False:
+        template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_INACTIVE
+    else:
+        template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_EXISTS
+    return template.format(email=user_email)
+
+
+def _review_lines(findings: list[str] | None) -> list[str]:
+    """The lines for one person's review: its findings, "nothing unusual" when the model reviewed them and found none, or "could not check" when
+    the review did not cover them (None)."""
+    if findings is None:
+        return [AccessControlConfigs.NOTE_COULD_NOT_CHECK.format(what="the request against the existing rules and the synced locations and tags")]
+    return [AccessControlConfigs.NOTE_REVIEW.format(note=note) for note in findings] or [AccessControlConfigs.NOTE_REVIEW_NONE]
+
+
+def _request_notes(verified: VerifiedAccessRequest, principal: dict | None, lookups: _Lookups) -> list[str]:
+    """The advisory notes for one request: whether its service principal exists, whether the person already has a rule, which requested groups
+    the workspace lacks, and what the review model found abnormal about it next to the existing rules and the synced locations and tags (the
+    `access-request-review` skill says what to look for). Text only: nothing in the approval reads them."""
     notes = []
-    if principal_type == "Service principals":
-        if principal is None:
-            template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_NEW
-        elif principal.get("active") is False:
-            template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_INACTIVE
-        else:
-            template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_EXISTS
-        notes.append(template.format(email=user_email))
+    if verified.principal_type == "Service principals":
+        notes.append(_principal_note(verified.user_email, principal))
 
-    if lookups.people_with_rules is None:
+    if lookups.rules is None:
         notes.append(AccessControlConfigs.NOTE_COULD_NOT_CHECK.format(what="whether the person already has an access rule"))
     else:
-        notes.append(AccessControlConfigs.NOTE_RULE_EXISTING if user_email in lookups.people_with_rules else AccessControlConfigs.NOTE_RULE_NEW)
+        people = {str(rule["user_email"]).strip().lower() for rule in lookups.rules}
+        notes.append(AccessControlConfigs.NOTE_RULE_EXISTING if verified.user_email in people else AccessControlConfigs.NOTE_RULE_NEW)
 
-    if groups and lookups.workspace_groups is None:
+    notes.extend(_review_lines(None if lookups.reviews is None else lookups.reviews.get(verified.user_email)))
+
+    if verified.groups and lookups.workspace_groups is None:
         notes.append(AccessControlConfigs.NOTE_COULD_NOT_CHECK.format(what="the requested groups"))
     else:
-        notes.extend(AccessControlConfigs.NOTE_GROUP_MISSING.format(group=g) for g in groups if g not in lookups.workspace_groups)
+        notes.extend(AccessControlConfigs.NOTE_GROUP_MISSING.format(group=g) for g in verified.groups if g not in lookups.workspace_groups)
     return notes
 
 

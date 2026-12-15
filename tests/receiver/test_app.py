@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 import time
 from unittest.mock import MagicMock, patch
 
@@ -8,8 +9,10 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from domain.access_control.access_request_options import FormOptions
 from domain.bots.models import BotConfig, BotSettings
+from domain.bots.ports import BotRepository
 from receiver import app
 from receiver.app import ReceiverConfigs
+from receiver.bot_cache import CachedBotLookup
 
 OPTIONS = FormOptions(locations_by_company={"Eaze": ["Eaze"]}, market_codes=["CA"], company_keys=["eaze_com"], tags=["transaction"])
 
@@ -76,6 +79,108 @@ def test_a_redis_error_becomes_a_lookup_failure_rather_than_a_server_error():
         pytest.raises(app.FormOptionsUnavailableError, match="down"),
     ):
         asyncio.run(app._form_options_within_deadline({"options_token": "tok"}))
+
+
+class FakeLookup:
+    """Stands in for the receiver's bot lookup: what it remembers, and what the database now holds."""
+
+    def __init__(self, remembered: BotConfig, stored: BotConfig) -> None:
+        self.remembered, self.stored = remembered, stored
+        self.reads = 0
+
+    def get_by_app_id(self, app_id: str) -> BotConfig:
+        return self.remembered
+
+    def reload(self, app_id: str) -> BotConfig:
+        self.reads += 1
+        self.remembered = self.stored
+        return self.stored
+
+
+def signed_with(secret: bytes):
+    return lambda candidate, *rest: candidate == secret
+
+
+def test_a_request_signed_with_a_rotated_secret_is_accepted_after_one_fresh_read():
+    old = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"old", settings=BotSettings(app_id="A_BOT"))
+    rotated = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"rotated", settings=BotSettings(app_id="A_BOT"))
+    lookup = FakeLookup(remembered=old, stored=rotated)
+    with (
+        patch("receiver.app.wiring.bot_lookup", autospec=True, return_value=lookup),
+        patch("receiver.app.verify_slack_signature", side_effect=signed_with(b"rotated")),
+    ):
+        bot = asyncio.run(app._verified_bot({"api_app_id": "A_BOT"}, b"{}", "1", "v0=x"))
+
+    assert bot is rotated
+    assert lookup.reads == 1
+
+
+def test_a_request_with_a_wrong_signature_is_refused_after_the_fresh_read_too():
+    same = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(app_id="A_BOT"))
+    lookup = FakeLookup(remembered=same, stored=same)
+    with (
+        patch("receiver.app.wiring.bot_lookup", autospec=True, return_value=lookup),
+        patch("receiver.app.verify_slack_signature", side_effect=signed_with(b"another")),
+        pytest.raises(app.HTTPException) as refused,
+    ):
+        asyncio.run(app._verified_bot({"api_app_id": "A_BOT"}, b"{}", "1", "v0=x"))
+
+    assert refused.value.status_code == 401
+    assert lookup.reads == 1
+
+
+def test_a_request_that_checks_out_against_the_remembered_bot_reads_nothing_more():
+    same = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(app_id="A_BOT"))
+    lookup = FakeLookup(remembered=same, stored=same)
+    with (
+        patch("receiver.app.wiring.bot_lookup", autospec=True, return_value=lookup),
+        patch("receiver.app.verify_slack_signature", side_effect=signed_with(b"secret")),
+    ):
+        assert asyncio.run(app._verified_bot({"api_app_id": "A_BOT"}, b"{}", "1", "v0=x")) is same
+
+    assert lookup.reads == 0
+
+
+def test_a_forged_request_against_a_cold_cache_costs_one_database_read_not_two():
+    stored = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret", settings=BotSettings(app_id="A_BOT"))
+    repository = MagicMock(spec_set=BotRepository)
+    repository.get_by_app_id.return_value = stored
+    with (
+        patch("receiver.app.wiring.bot_lookup", autospec=True, return_value=CachedBotLookup(repository)),
+        patch("receiver.app.verify_slack_signature", autospec=True, return_value=False),
+        pytest.raises(app.HTTPException),
+    ):
+        asyncio.run(app._verified_bot({"api_app_id": "A_BOT"}, b"{}", "1", "v0=forged"))
+
+    repository.get_by_app_id.assert_called_once_with("A_BOT")
+
+
+def test_a_request_for_an_app_with_no_active_bot_is_refused_with_a_server_error():
+    lookup = MagicMock(spec_set=["get_by_app_id", "reload"])
+    lookup.get_by_app_id.return_value = None
+    with (
+        patch("receiver.app.wiring.bot_lookup", autospec=True, return_value=lookup),
+        pytest.raises(app.HTTPException) as refused,
+    ):
+        asyncio.run(app._verified_bot({"api_app_id": "A_NONE"}, b"{}", "1", "v0=x"))
+
+    assert refused.value.status_code == 500
+
+
+def test_the_bot_lookup_runs_off_the_event_loop():
+    async def run():
+        loop_thread = threading.get_ident()
+        seen = []
+        with (
+            patch("receiver.app._resolve_bot", autospec=True, side_effect=lambda *a: seen.append(threading.get_ident()) or MagicMock(signing_secret=b"s")),
+            patch("receiver.app.verify_slack_signature", autospec=True, return_value=True),
+        ):
+            await app._verified_bot({"api_app_id": "A_BOT"}, b"{}", "1", "v0=x")
+        return loop_thread, seen
+
+    loop_thread, seen = asyncio.run(run())
+
+    assert seen and loop_thread not in seen
 
 
 class FakeRequest:

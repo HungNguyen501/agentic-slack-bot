@@ -6,11 +6,16 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
+import psycopg
 
+from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import CheckUnavailableError
 from domain.access_control.repo_settings import DataPlatformRepo
+from domain.dataset_sync.errors import DatasetNotSyncedError
 from infra.clients import github
 from infra.clients.databricks import list_scim_resources
+from infra.db import agent_skills
+from infra.db.datasets import SupabaseDatasetRepository
 
 
 def _within[T](seconds: float, source: str, call: Callable[[], T]) -> T:
@@ -29,7 +34,7 @@ def _within[T](seconds: float, source: str, call: Callable[[], T]) -> T:
         return pool.submit(call).result(timeout=seconds)
     except TimeoutError as exc:
         raise CheckUnavailableError(f"{source}: no answer within {seconds:g} s") from exc
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (httpx.HTTPError, psycopg.Error, DatasetNotSyncedError, ValueError, KeyError, TypeError, AttributeError) as exc:
         # ValueError covers a body that is not JSON, a content field that is not base64 and bytes that are not UTF-8; KeyError a reply
         # without the field the client reads; TypeError and AttributeError a field or entry of the wrong type (`Resources: null`, a null
         # in the list). The lookups only feed advisory notes, so none of them may fail the submission.
@@ -46,6 +51,30 @@ def base_rules_text(repo: DataPlatformRepo, timeout: float) -> str:
     """
     content, _ = _within(timeout, "GitHub", lambda: github.get_file(repo, repo.rules_path, repo.base_branch, timeout=timeout))
     return content
+
+
+def review_skill_body(timeout: float) -> str:
+    """The text of the `access-request-review` skill.
+
+    Raises:
+        CheckUnavailableError: The skill is not in the table, or the database could not be read within `timeout` seconds.
+    """
+    skill = _within(timeout, "Supabase", lambda: agent_skills.get_by_name(AccessControlConfigs.REVIEW_SKILL))
+    if skill is None:
+        raise CheckUnavailableError("the review skill is not in the agent_skills table")
+    return skill.body
+
+
+def form_reference_rows(timeout: float) -> tuple[list[dict], list[dict]]:
+    """The rows of the synced locations dataset and tags dataset the data access form is built from.
+
+    Raises:
+        CheckUnavailableError: A dataset was never synced, the database could not be read, or there was no answer within `timeout` seconds.
+    """
+    datasets = SupabaseDatasetRepository()
+    return _within(
+        timeout, "Supabase", lambda: (datasets.get_rows(AccessControlConfigs.LOCATIONS_DATASET), datasets.get_rows(AccessControlConfigs.TAGS_DATASET))
+    )
 
 
 def workspace_group_names(timeout: float) -> set[str]:

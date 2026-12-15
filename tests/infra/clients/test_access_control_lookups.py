@@ -3,10 +3,13 @@ import time
 from unittest.mock import MagicMock, patch
 
 import httpx
+import psycopg
 import pytest
 from tests.support.access_requests import REPO
 
 from domain.access_control.errors import CheckUnavailableError
+from domain.skills.models import AgentSkill
+from domain.dataset_sync.errors import DatasetNotSyncedError
 from infra.clients import access_control_lookups
 
 
@@ -119,3 +122,45 @@ def test_workspace_group_names_turns_a_null_entry_of_the_listing_into_check_unav
         pytest.raises(CheckUnavailableError, match="Databricks"),
     ):
         access_control_lookups.workspace_group_names(7.0)
+
+
+def test_form_reference_rows_reads_the_locations_and_the_tags_datasets():
+    with patch("infra.clients.access_control_lookups.SupabaseDatasetRepository", autospec=True) as repo:
+        repo.return_value.get_rows.side_effect = lambda dataset: [{"dataset": dataset}]
+
+        locations, tags = access_control_lookups.form_reference_rows(5.0)
+
+    assert (locations, tags) == ([{"dataset": "store_locations"}], [{"dataset": "row_filter_tags"}])
+
+
+@pytest.mark.parametrize("error", [DatasetNotSyncedError("never synced"), psycopg.OperationalError("down")])
+def test_form_reference_rows_turns_a_missing_snapshot_or_a_database_failure_into_check_unavailable(error):
+    with patch("infra.clients.access_control_lookups.SupabaseDatasetRepository", autospec=True) as repo:
+        repo.return_value.get_rows.side_effect = error
+
+        with pytest.raises(CheckUnavailableError, match="Supabase"):
+            access_control_lookups.form_reference_rows(5.0)
+
+
+def test_review_skill_body_reads_the_skill_by_name():
+    skill = AgentSkill(name="access-request-review", filename="19_x.md", body="text")
+    with patch("infra.clients.access_control_lookups.agent_skills.get_by_name", autospec=True, return_value=skill) as get:
+        assert access_control_lookups.review_skill_body(5.0) == "text"
+
+    get.assert_called_once_with("access-request-review")
+
+
+def test_review_skill_body_is_unavailable_when_the_skill_is_not_in_the_table():
+    with (
+        patch("infra.clients.access_control_lookups.agent_skills.get_by_name", autospec=True, return_value=None),
+        pytest.raises(CheckUnavailableError, match="not in the agent_skills table"),
+    ):
+        access_control_lookups.review_skill_body(5.0)
+
+
+def test_review_skill_body_is_unavailable_when_the_database_fails():
+    with (
+        patch("infra.clients.access_control_lookups.agent_skills.get_by_name", autospec=True, side_effect=psycopg.OperationalError("down")),
+        pytest.raises(CheckUnavailableError, match="Supabase"),
+    ):
+        access_control_lookups.review_skill_body(5.0)

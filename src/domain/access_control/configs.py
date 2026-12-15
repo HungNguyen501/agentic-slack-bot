@@ -50,6 +50,21 @@ class AccessControlConfigs:
     NOTE_GROUP_MISSING = ":warning: group `{group}` does not exist in the workspace and will be skipped on approval"
     NOTE_COULD_NOT_CHECK = "could not check {what}"
 
+    # The AI review of a submission's requests (see service/access_control/request_review.py): what to look for is the text of the agent skill
+    # named here, which an operator edits and syncs, so the checks change without a deploy. Everything else is a bound on what the model may read
+    # and write; the note lines carry the notes' wording.
+    REVIEW_SKILL = "access-request-review"
+    REVIEW_TIMEOUT_SECONDS = 30.0
+    # The submission job has a fixed time limit and records nothing before the lookups are done: the model is not asked when they already took this long.
+    REVIEW_SKIP_AFTER_SECONDS = 30.0
+    REVIEW_MAX_OUTPUT_TOKENS = 2000
+    REVIEW_MAX_NOTES = 6
+    REVIEW_NOTE_MAX_CHARS = 300
+    REVIEW_PERSON_RULES_MAX = 20
+    REVIEW_COMPANY_RULES_MAX = 40
+    NOTE_REVIEW = ":mag: {note}"
+    NOTE_REVIEW_NONE = ":mag: the automated review found nothing unusual"
+
     # Cancelling an approved request (RFC-010): the two keywords, and what the preview and the replies say.
     CANCEL_WORD = "cancel"
     CONFIRM_WORD = "confirm"

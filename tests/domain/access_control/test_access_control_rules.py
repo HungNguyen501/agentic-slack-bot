@@ -1,7 +1,15 @@
 import pytest
 
 from domain.access_control.errors import CheckUnavailableError
-from domain.access_control.access_control_rules import format_rules_entry, remove_rules_entry, has_rule_for_principal, has_unexplained_rule, holds_rule, rule_emails
+from domain.access_control.access_control_rules import (
+    format_rules_entry,
+    has_rule_for_principal,
+    has_unexplained_rule,
+    holds_rule,
+    remove_rules_entry,
+    rule_emails,
+    rule_entries,
+)
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 
 RULES = """\
@@ -18,6 +26,17 @@ other:
 
 def test_rule_emails_collects_every_user_email_lower_cased():
     assert rule_emails(RULES) == {"jane@example.com", "bob@example.com", "carol@example.com"}
+
+
+def test_rule_entries_returns_the_parsed_rules_and_only_mappings_with_a_user_email():
+    entries = rule_entries("rules:\n  - user_email: Jane@Example.com\n    allowed_value: Denver\n    groups: [a, b]\nother:\n  name: x\n")
+
+    assert entries == [{"user_email": "Jane@Example.com", "allowed_value": "Denver", "groups": ["a", "b"]}]
+
+
+def test_rule_entries_refuses_a_file_that_is_not_yaml():
+    with pytest.raises(CheckUnavailableError):
+        rule_entries("rules: [unclosed\n")
 
 
 def test_rule_emails_of_a_file_without_rules_is_empty():
