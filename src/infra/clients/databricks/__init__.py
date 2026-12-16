@@ -2,7 +2,7 @@
 from .jobs import get_job_run
 from .scim import add_group_member, create_service_principal, get_service_principal, list_scim_resources, set_service_principal_active
 from .secrets import put_secret
-from .service_principal_secrets import create_secret
+from .service_principal_secrets import create_secret, delete_secret
 from .sql import DatabricksQueryError, RowSet, fetch_rows, run_query
 
 __all__ = [
@@ -17,5 +17,6 @@ __all__ = [
     "add_group_member",
     "set_service_principal_active",
     "create_secret",
+    "delete_secret",
     "put_secret",
 ]

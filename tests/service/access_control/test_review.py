@@ -27,6 +27,7 @@ def world_fixture():
         "store_credentials": "service_principal_credentials.store_credentials",
         "deactivate": "service_principals.deactivate_service_principal",
         "remember_inactive": "service_principals.remember_inactive",
+        "approved_by_email": "list_approved_by_email",
         "list_principals": "service_principals.list_service_principals",
         "base_emails": "data_platform_repo.base_rule_emails",
         "open_pr": "data_platform_repo.open_data_access_pr",
@@ -53,6 +54,7 @@ def world_fixture():
         w.list_principals.return_value = []
         w.base_emails.return_value = set()
         w.approved_on_ticket.return_value = []
+        w.approved_by_email.return_value = []
         w.closed_urls.return_value = []
         w.pr_merged.return_value = False
         w.branch_exists.return_value = True
@@ -632,7 +634,80 @@ def test_credentials_that_could_not_be_stored_deactivate_again_a_principal_the_a
 def test_credentials_that_could_not_be_stored_leave_alone_a_principal_the_attempt_did_not_change(world):
     world.store_credentials.side_effect = CredentialStoreError("HTTP 403, PERMISSION_DENIED")
 
-    review._approve(BOT, access_request(status="pending"), "UREV")
+    review._approve(BOT, access_request(status="pending", service_principal_provisioned=False, service_principal_id=None), "UREV")
 
     world.deactivate.assert_not_called()
     world.add_to_groups.assert_not_called()
+
+
+def test_a_retry_of_a_request_that_made_the_principal_deactivates_it_again_when_the_storage_fails_again(world):
+    # The first attempt reactivated sp-1 (flag and id recorded) and its cleanup failed, so the retry finds the principal active.
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id="sp-1")
+    world.store_credentials.side_effect = CredentialStoreError("HTTP 403, PERMISSION_DENIED")
+
+    review._approve(BOT, row, "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")
+
+
+def test_any_other_failure_of_the_storage_deactivates_the_principal_the_attempt_changed_and_is_not_swallowed(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.store_credentials.side_effect = RuntimeError("unexpected")
+
+    with pytest.raises(RuntimeError):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")
+    world.add_to_groups.assert_not_called()
+
+
+def reactivating(world, **extra):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": [], **extra}
+
+    world.find_or_create.side_effect = reactivate
+    world.store_credentials.side_effect = CredentialStoreError("HTTP 403, PERMISSION_DENIED")
+
+
+def test_a_failed_deactivation_after_a_refused_write_is_told_to_the_reviewer_and_not_raised(world):
+    reactivating(world)
+    world.deactivate.side_effect = RuntimeError("databricks down")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "service-principal-credentials" in reply
+    assert "`svc-jane@example.com` may still be active" in reply
+    world.remember_inactive.assert_not_called()
+
+
+def test_a_failed_deactivation_after_another_failure_does_not_hide_that_failure(world):
+    reactivating(world)
+    world.store_credentials.side_effect = ValueError("the original failure")
+    world.deactivate.side_effect = RuntimeError("databricks down")
+
+    with pytest.raises(ValueError, match="the original failure"):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+
+def test_a_principal_another_approved_request_uses_is_not_deactivated_after_a_failed_write(world):
+    reactivating(world)
+    world.approved_by_email.return_value = [access_request(id="other", status="approved", service_principal_id="sp-1")]
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
+    assert "may still be active" not in reply
+
+
+def test_a_request_for_a_user_among_the_approved_ones_does_not_stop_the_deactivation(world):
+    reactivating(world)
+    world.approved_by_email.return_value = [access_request(id="other", status="approved", principal_type="Users", service_principal_id=None)]
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")

@@ -31,10 +31,11 @@ def world_fixture():
     with (
         patch(f"{base}.create_secret", autospec=True, return_value=RAW) as create,
         patch(f"{base}.put_secret", autospec=True) as put,
+        patch(f"{base}.delete_secret", autospec=True) as delete,
         patch(f"{base}.principal_cache.get", autospec=True, return_value=cached(None)) as get,
         patch(f"{base}.principal_cache.set_credentials_expire_time", autospec=True) as record,
     ):
-        yield type("World", (), {"create": create, "put": put, "get": get, "record": record})
+        yield type("World", (), {"create": create, "put": put, "delete": delete, "get": get, "record": record})
 
 
 def store(changed_now=False, sp_id="sp-1"):
@@ -113,3 +114,39 @@ def test_the_secret_value_is_never_logged(world, caplog):
         store()
 
     assert "dose-abc" not in caplog.text
+
+
+def test_a_secret_that_was_created_but_not_written_is_revoked(world):
+    world.put.side_effect = CredentialStoreError("HTTP 403, PERMISSION_DENIED")
+
+    with pytest.raises(CredentialStoreError, match="PERMISSION_DENIED"):
+        store()
+
+    world.delete.assert_called_once_with("sp-1", "sec-1")
+
+
+def test_a_failed_revoke_does_not_hide_the_write_error(world):
+    world.put.side_effect = CredentialStoreError("HTTP 403, PERMISSION_DENIED")
+    world.delete.side_effect = CredentialStoreError("revoking the secret: HTTP 500")
+
+    with pytest.raises(CredentialStoreError, match="PERMISSION_DENIED"):
+        store()
+
+
+def test_nothing_is_revoked_when_the_secret_could_not_be_created_or_was_stored(world):
+    world.create.side_effect = CredentialStoreError("creating the secret: HTTP 429")
+    with pytest.raises(CredentialStoreError):
+        store()
+    world.create.side_effect = None
+    store()
+
+    world.delete.assert_not_called()
+
+
+def test_repeated_failures_leave_no_active_secret_behind(world):
+    world.put.side_effect = CredentialStoreError("HTTP 403, PERMISSION_DENIED")
+    for _ in range(3):
+        with pytest.raises(CredentialStoreError):
+            store()
+
+    assert world.create.call_count == world.delete.call_count == 3

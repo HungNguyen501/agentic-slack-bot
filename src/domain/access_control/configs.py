@@ -132,6 +132,10 @@ class AccessControlConfigs:
         "Cannot approve `{id}`: the credentials of the service principal could not be stored in the Databricks secret scope `{scope}` ({detail}). "
         "The request is still pending and no pull request was opened. Check that the scope exists and the bot may write to it, then approve again."
     )
+    APPROVE_STILL_ACTIVE = (
+        "\n:warning: `{name}` may still be active: the bot could not deactivate it after this failure. Deactivate it in Databricks if it should "
+        "not be used yet."
+    )
     APPROVE_REACTIVATED_GROUPS = (
         "\n:warning: `{name}` was inactive and is active again; it is still a member of {kept} from earlier requests (cancelling a request leaves "
         "a principal's groups). Remove it from those in Databricks if they should not apply to this request."
