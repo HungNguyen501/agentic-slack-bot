@@ -3,7 +3,7 @@ import re
 
 import httpx
 
-from domain.access_control.errors import CredentialStoreError
+from domain.access_control.errors import CredentialStoreError, CredentialStoreUncertainError
 
 from .client import DatabricksConfigs, auth_headers
 
@@ -20,7 +20,8 @@ def put_secret(scope: str, key: str, value: str) -> None:
     """Create or overwrite the secret `key` in `scope`.
 
     Raises:
-        CredentialStoreError: The write failed. The message holds only the HTTP status and Databricks's `error_code`: the request body is the
+        CredentialStoreUncertainError: The write may have happened anyway: no reply (a timeout, a connection lost) or a server error (5xx).
+        CredentialStoreError: The write was refused (4xx). The message holds only the HTTP status and Databricks's `error_code`: the request body is the
             secret, and a response body is never copied into an error, so neither can reach a log.
     """
     try:
@@ -31,11 +32,12 @@ def put_secret(scope: str, key: str, value: str) -> None:
             timeout=SecretsConfigs.TIMEOUT_SECONDS,
         )
     except httpx.HTTPError as exc:
-        raise CredentialStoreError(f"{type(exc).__name__} while writing to Databricks") from None
+        raise CredentialStoreUncertainError(f"{type(exc).__name__} while writing to Databricks") from None
     if resp.is_success:
         return
     code = _error_code(resp)
-    raise CredentialStoreError(f"HTTP {resp.status_code}" + (f", {code}" if code else ""))
+    error = CredentialStoreUncertainError if resp.status_code >= 500 else CredentialStoreError
+    raise error(f"HTTP {resp.status_code}" + (f", {code}" if code else ""))
 
 
 def _error_code(resp: httpx.Response) -> str | None:

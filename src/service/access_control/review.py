@@ -366,13 +366,14 @@ def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str
 
     Before the pull request: a failure leaves the request pending and nothing opened, and the retry finds no expiry recorded and stores
     again. A principal this request owns (this attempt created or reactivated it, or an earlier attempt of it did) is deactivated again, on
-    any failure, so a failed approval does not leave it usable (a reactivated one may still hold secrets that have not expired), and the
-    groups are added only once the credentials are stored.
+    any failure of either step (the groups too, which are added only once the credentials are stored), so a failed approval does not leave it
+    usable (a reactivated one may still hold secrets that have not expired).
     """
     try:
         service_principal_credentials.store_credentials(
             row.user_email, resolved.service_principal_id, resolved.display_name, resolved.principal, resolved.changed_now
         )
+        service_principals.add_to_groups(resolved.service_principal, row.groups)
     except CredentialStoreError as exc:
         log.warning("Credentials of %s not stored for request %s: %s", resolved.display_name, row.id, exc)
         reply = AccessControlConfigs.APPROVE_CREDENTIALS_NOT_STORED.format(id=row.id, scope=AccessControlConfigs.CREDENTIAL_SCOPE, detail=exc)
@@ -382,7 +383,6 @@ def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str
     except Exception:
         _deactivate_again(row, resolved)
         raise
-    service_principals.add_to_groups(resolved.service_principal, row.groups)
     return None
 
 

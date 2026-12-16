@@ -711,3 +711,20 @@ def test_a_request_for_a_user_among_the_approved_ones_does_not_stop_the_deactiva
     review._approve(BOT, access_request(status="pending"), "UREV")
 
     world.deactivate.assert_called_once_with("sp-1")
+
+
+def test_a_group_update_that_fails_after_the_credentials_are_stored_deactivates_the_owned_principal_and_opens_no_pull_request(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.add_to_groups.side_effect = httpx.ReadTimeout("databricks slow")
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.store_credentials.assert_called_once()
+    world.deactivate.assert_called_once_with("sp-1")
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()

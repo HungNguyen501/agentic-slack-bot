@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from domain.access_control.errors import CredentialStoreError
+from domain.access_control.errors import CredentialStoreError, CredentialStoreUncertainError
 from infra.clients.databricks.secrets import put_secret
 
 SECRET = "dose-very-secret"
@@ -60,3 +60,24 @@ def test_a_transport_failure_is_a_store_error_that_does_not_carry_the_request():
     assert str(caught.value) == "ReadTimeout while writing to Databricks"
     assert SECRET not in str(caught.value)
     assert caught.value.__cause__ is None
+
+
+@pytest.mark.parametrize(("status", "uncertain"), [(400, False), (403, False), (404, False), (500, True), (503, True)])
+def test_only_a_refusal_is_a_definite_failure_and_a_server_error_may_have_stored_the_secret(status, uncertain):
+    with (
+        put(response(status)),
+        patch("infra.clients.databricks.secrets.auth_headers", autospec=True, return_value={}),
+        pytest.raises(CredentialStoreError) as caught,
+    ):
+        put_secret("scope", "key", SECRET)
+
+    assert isinstance(caught.value, CredentialStoreUncertainError) is uncertain
+
+
+def test_a_transport_failure_may_have_stored_the_secret():
+    with (
+        put(error=httpx.ReadTimeout("timed out")),
+        patch("infra.clients.databricks.secrets.auth_headers", autospec=True, return_value={}),
+        pytest.raises(CredentialStoreUncertainError),
+    ):
+        put_secret("scope", "key", SECRET)

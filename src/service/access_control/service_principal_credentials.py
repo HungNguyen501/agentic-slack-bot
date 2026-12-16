@@ -7,7 +7,7 @@ import logging
 from datetime import UTC, datetime
 
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import CredentialStoreError, PrincipalCacheError
+from domain.access_control.errors import CredentialStoreError, CredentialStoreUncertainError, PrincipalCacheError
 from domain.access_control.service_principal_credentials import credentials_needed, credentials_record, parse_expire_time
 from infra.clients.databricks import create_secret, delete_secret, put_secret
 from infra.db import service_principals as principal_cache
@@ -24,7 +24,8 @@ def store_credentials(email: str, service_principal_id: str, display_name: str, 
 
     Raises:
         CredentialStoreError: The secret could not be created or written; nothing is recorded, so a retry stores one. A secret that was
-            created but not written is revoked (best effort), so repeated failures do not pile up active secrets on the principal.
+            created and refused by the scope is revoked (best effort), so repeated failures do not pile up active secrets on the principal; one whose
+            write may have happened (`CredentialStoreUncertainError`) is left valid.
     """
     try:
         cached = principal_cache.get(email)
@@ -39,6 +40,10 @@ def store_credentials(email: str, service_principal_id: str, display_name: str, 
     try:
         record = credentials_record(raw, display_name, client_id, email)
         put_secret(AccessControlConfigs.CREDENTIAL_SCOPE, display_name, json.dumps(record))
+    except CredentialStoreUncertainError:
+        # The key may already hold this secret: revoking it could leave the scope pointing at a dead credential. It is left valid; the retry
+        # stores another and overwrites the key.
+        raise
     except CredentialStoreError:
         _revoke_unstored(service_principal_id, raw.get("id"), display_name)
         raise

@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from domain.access_control.errors import CredentialStoreError, PrincipalCacheError
+from domain.access_control.errors import CredentialStoreError, CredentialStoreUncertainError, PrincipalCacheError
 from infra.db.service_principals import CachedServicePrincipal
 from service.access_control import service_principal_credentials as credentials
 
@@ -150,3 +150,13 @@ def test_repeated_failures_leave_no_active_secret_behind(world):
             store()
 
     assert world.create.call_count == world.delete.call_count == 3
+
+
+def test_a_secret_whose_write_may_have_happened_is_not_revoked(world):
+    world.put.side_effect = CredentialStoreUncertainError("ReadTimeout while writing to Databricks")
+
+    with pytest.raises(CredentialStoreUncertainError):
+        store()
+
+    world.delete.assert_not_called()
+    world.record.assert_not_called()
