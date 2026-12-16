@@ -240,7 +240,7 @@ Release checklist (needs a person or another machine):
 
 ## 11. Implementation notes
 
-- The code is written and tested; V26 (dropping `service_principal_secrets`) is not in this change, as section 7 says. The RFC stays `Accepted` until the release checklist is done.
+- The code was merged (#44) without V26, as section 7 says. V26 (`V26__drop_service_principal_secrets.sql`) is its own change, merged after the image runs everywhere. The RFC stays `Accepted` until the release checklist is done.
 - The Supabase pointer's failures are one domain error, `PrincipalCacheError` (raised by `infra/db/service_principals.py`, caught by the services), so no service imports the database driver. Every pointer read or write that fails is logged and the approval or cancel goes on.
 - A pointer whose principal answers with another display name than `svc-<email>` is treated like a 404: the row is dropped and the listing decides. Not in the first draft; it costs nothing and stops a reused id from pointing at a stranger's principal.
 - The expiry the store step reads is used only when the row's `databricks_id` is the principal's current id; a row of another id counts as "none stored".
@@ -269,3 +269,4 @@ Release checklist (needs a person or another machine):
 | 2026-12-16 | Implementation notes: every store failure deactivates an owned principal; an unstored secret is revoked | Code review findings |
 | 2026-12-16 | Implementation notes: the undo is guarded and skipped for a principal another approved request uses | Code review findings |
 | 2026-12-16 | Implementation notes: the group step is guarded; an unstored secret is revoked only when the write was refused | Code review findings |
+| 2026-12-16 | V26 written as its own change (drops `service_principal_secrets`) | Rollout step 5 |
