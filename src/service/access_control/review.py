@@ -13,7 +13,7 @@ from domain.access_control.access_control_rules import format_rules_entry, forma
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import DecisionBusyError, PullRequestBaseError
+from domain.access_control.errors import CredentialStoreError, DecisionBusyError, PullRequestBaseError
 from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
@@ -28,7 +28,7 @@ from infra.db.access_requests import (
     replace_ticket_pr_urls,
     update_access_request_status,
 )
-from service.access_control import cancel, data_platform_repo, principals, service_principals
+from service.access_control import cancel, data_platform_repo, principals, service_principal_credentials, service_principals
 from service.access_control.verified import to_verified
 from shared.configs import GithubConfigs
 
@@ -188,6 +188,7 @@ class _Resolved:
     principal: str
     service_principal_id: str | None
     warning: str = ""
+    changed_now: bool = False
 
 
 def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
@@ -200,6 +201,15 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     resolved = _resolve_principal(row)
     if isinstance(resolved, str):
         return resolved
+    if resolved.service_principal_id is not None:
+        # Before the pull request: a failure leaves the request pending and nothing opened, so the retry finds no expiry recorded and stores again.
+        try:
+            service_principal_credentials.store_credentials(
+                row.user_email, resolved.service_principal_id, resolved.display_name, resolved.principal, resolved.changed_now
+            )
+        except CredentialStoreError as exc:
+            log.warning("Credentials of %s not stored for request %s: %s", resolved.display_name, row.id, exc)
+            return AccessControlConfigs.APPROVE_CREDENTIALS_NOT_STORED.format(id=row.id, scope=AccessControlConfigs.CREDENTIAL_SCOPE, detail=exc)
     pr_url = _publish(preflight, row, resolved)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
@@ -379,7 +389,7 @@ def _resolve_service_principal(row: AccessRequest) -> _Resolved:
     sp = service_principals.find_or_create_service_principal(row.user_email, before_change=before_change)
     warning = _record_ownership(row, sp, bool(changed))
     service_principals.add_to_groups(sp, row.groups)
-    return _Resolved(sp["displayName"], sp["applicationId"], sp["id"], warning)
+    return _Resolved(sp["displayName"], sp["applicationId"], sp["id"], warning, bool(changed))
 
 
 def _record_ownership(row: AccessRequest, sp: dict, changed: bool) -> str:

@@ -70,7 +70,7 @@ def test_the_child_gets_the_file_on_stdin_a_timeout_and_the_parents_import_path(
 def test_the_child_gets_none_of_the_workers_secrets(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
     monkeypatch.setenv("SUPABASE_DB_URL", "postgresql://user:password@db/x")
-    monkeypatch.setenv("SECRET_ENCRYPTION_KEY", "fernet-key")
+    monkeypatch.setenv("GIT_REPO_PAT_DATA_PLATFORM", "ghp-secret")
     with patch("infra.files.file_parser.subprocess.run", autospec=True, return_value=completed(json.dumps({"text": "x"}).encode())) as run:
         extract_text_isolated("a.pdf", "pdf", b"%PDF", 100)
 

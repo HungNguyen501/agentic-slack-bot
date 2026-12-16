@@ -8,7 +8,7 @@ import httpx
 import pytest
 from tests.support.access_requests import REPO, access_request
 
-from domain.access_control.errors import DecisionBusyError, PullRequestBaseError, RepoSettingsError
+from domain.access_control.errors import CredentialStoreError, DecisionBusyError, PullRequestBaseError, RepoSettingsError
 from domain.bots.models import BotConfig
 from service.access_control import review
 
@@ -24,6 +24,7 @@ def world_fixture():
         "settings": "data_platform_repo.repo_settings",
         "find_or_create": "service_principals.find_or_create_service_principal",
         "add_to_groups": "service_principals.add_to_groups",
+        "store_credentials": "service_principal_credentials.store_credentials",
         "list_principals": "service_principals.list_service_principals",
         "base_emails": "data_platform_repo.base_rule_emails",
         "open_pr": "data_platform_repo.open_data_access_pr",
@@ -552,3 +553,47 @@ def test_a_user_who_is_no_reviewer_does_not_take_the_lock(world):
 
     assert reply == "You are not listed as a reviewer for this request."
     world.lock.assert_not_called()
+
+
+def test_the_credentials_are_stored_after_the_principal_is_resolved_and_before_the_pull_request_is_opened(world):
+    order = []
+    sp = {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1"}
+    world.find_or_create.side_effect = lambda email, before_change: order.append("resolve") or sp
+    world.store_credentials.side_effect = lambda *a: order.append("credentials")
+    world.open_pr.side_effect = lambda *a, **k: order.append("pull-request") or "https://github.com/100xteam-ai/data-platform/pull/9"
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert order == ["resolve", "credentials", "pull-request"]
+    world.store_credentials.assert_called_once_with("jane@example.com", "sp-1", "svc-jane@example.com", "app-1", False)
+
+
+def test_a_principal_the_approval_created_is_told_to_the_credentials_step_as_changed_now(world):
+    def change(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-new"}
+
+    world.find_or_create.side_effect = change
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert world.store_credentials.call_args.args[4] is True
+
+
+def test_credentials_that_could_not_be_stored_leave_the_request_pending_and_open_no_pull_request(world):
+    world.store_credentials.side_effect = CredentialStoreError("HTTP 403, PERMISSION_DENIED")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "service-principal-credentials" in reply
+    assert "HTTP 403, PERMISSION_DENIED" in reply
+    assert "still pending" in reply
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_an_approval_for_a_user_stores_no_credentials(world):
+    with patch("service.access_control.review.principals.find_user_by_email", autospec=True, return_value={"userName": "jane@example.com"}):
+        review._approve(BOT, access_request(status="pending", principal_type="Users"), "UREV")
+
+    world.store_credentials.assert_not_called()

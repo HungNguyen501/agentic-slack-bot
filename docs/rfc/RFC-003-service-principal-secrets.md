@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Status | Implemented |
+| Status | Superseded by RFC-011 |
 | Authors | hung@100xteam.ai |
 | Reviewers | n/a, implemented before the review process; reviewers are not recorded |
 | Created | 2026-09-13 |
@@ -321,3 +321,4 @@ This document was retrofitted on 2026-12-07 from the old design document and che
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-07 | Reorganised into the RFC template; added alternatives, cross-cutting concerns, failure behaviour, rollback, acceptance criteria and implementation notes; corrected the text where it differed from the code | Retrofit to the PRD-first workflow (PRD-003) |
+| 2026-12-16 | Status set to `Superseded by RFC-011`; the text above is not changed and describes the feature as it was built. It stays in force until RFC-011 is implemented and released | RFC-011 accepted (PRD-003 reworked) |

@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from domain.access_control.errors import ServicePrincipalNotFoundError
-from infra.clients.databricks.scim import list_scim_resources, set_service_principal_active
+from infra.clients.databricks.scim import get_service_principal, list_scim_resources, set_service_principal_active
 
 
 def test_list_scim_resources_passes_the_timeout_to_every_page_request():
@@ -52,3 +52,26 @@ def test_list_scim_resources_stops_when_the_whole_listing_runs_past_its_time_bud
 
     assert get.call_count == 1
     assert get.call_args.kwargs["timeout"] == 4.0
+
+
+def test_get_service_principal_reads_that_principal_by_id():
+    resp = MagicMock(status_code=200)
+    resp.json.return_value = {"id": "sp-1", "active": False}
+
+    with (
+        patch("infra.clients.databricks.scim.httpx.get", autospec=True, return_value=resp) as get,
+        patch("infra.clients.databricks.scim.auth_headers", autospec=True, return_value={}),
+    ):
+        sp = get_service_principal("sp-1")
+
+    assert sp == {"id": "sp-1", "active": False}
+    assert get.call_args.args[0].endswith("/ServicePrincipals/sp-1")
+
+
+def test_get_service_principal_says_so_when_the_principal_no_longer_exists():
+    with (
+        patch("infra.clients.databricks.scim.httpx.get", autospec=True, return_value=MagicMock(status_code=404)),
+        patch("infra.clients.databricks.scim.auth_headers", autospec=True, return_value={}),
+        pytest.raises(ServicePrincipalNotFoundError),
+    ):
+        get_service_principal("sp-gone")

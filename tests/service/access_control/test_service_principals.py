@@ -2,9 +2,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from domain.access_control.errors import ServicePrincipalNotFoundError
+from domain.access_control.errors import PrincipalCacheError, ServicePrincipalNotFoundError
+from infra.db.service_principals import CachedServicePrincipal
 from service.access_control import service_principals
 
+BASE = "service.access_control.service_principals"
 SP = {"id": "sp-1", "displayName": "svc-jane@example.com", "applicationId": "app-1", "active": True, "groups": []}
 
 
@@ -95,3 +97,88 @@ def test_deactivate_service_principal_sets_it_inactive():
         service_principals.deactivate_service_principal("sp-1")
 
     set_active.assert_called_once_with("sp-1", False)
+
+
+@pytest.fixture(name="pointer", autouse=True)
+def pointer_fixture():
+    """The Supabase pointer, stubbed (no pointer recorded unless a test says so)."""
+    with (
+        patch(f"{BASE}.principal_cache.get", autospec=True, return_value=None) as get,
+        patch(f"{BASE}.principal_cache.upsert", autospec=True) as upsert,
+        patch(f"{BASE}.principal_cache.delete", autospec=True) as delete,
+        patch(f"{BASE}.principal_cache.set_active", autospec=True) as set_active,
+        patch(f"{BASE}.get_service_principal", autospec=True, return_value=SP) as by_id,
+    ):
+        yield type("Pointer", (), {"get": get, "upsert": upsert, "delete": delete, "set_active": set_active, "by_id": by_id})
+
+
+def pointing_at(databricks_id="sp-1"):
+    return CachedServicePrincipal("jane@example.com", "svc-jane@example.com", "app-1", databricks_id, True, None)
+
+
+def test_a_recorded_pointer_reads_the_principal_by_id_and_skips_the_listing(pointer):
+    pointer.get.return_value = pointing_at()
+
+    with find(None) as listing:
+        sp = service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
+
+    assert sp == SP
+    pointer.by_id.assert_called_once_with("sp-1")
+    listing.assert_not_called()
+
+
+def test_a_deleted_principal_drops_the_pointer_and_falls_back_to_the_listing(pointer):
+    pointer.get.return_value = pointing_at("sp-gone")
+    pointer.by_id.side_effect = ServicePrincipalNotFoundError("sp-gone")
+
+    with find(SP) as listing:
+        sp = service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
+
+    assert sp == SP
+    pointer.delete.assert_called_once_with("jane@example.com")
+    listing.assert_called_once()
+
+
+def test_a_pointer_to_a_principal_with_another_name_is_dropped(pointer):
+    pointer.get.return_value = pointing_at()
+    pointer.by_id.return_value = {**SP, "displayName": "svc-someone-else@example.com"}
+
+    with find(SP):
+        service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
+
+    pointer.delete.assert_called_once_with("jane@example.com")
+
+
+def test_an_unreadable_pointer_falls_back_to_the_listing(pointer):
+    pointer.get.side_effect = PrincipalCacheError("OperationalError")
+
+    with find(SP):
+        sp = service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
+
+    assert sp == SP
+    pointer.by_id.assert_not_called()
+
+
+def test_the_principal_found_created_or_reactivated_is_recorded_in_the_pointer(pointer):
+    inactive = {**SP, "active": False}
+    with find(inactive), patch(f"{BASE}.set_service_principal_active", autospec=True):
+        service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
+
+    pointer.upsert.assert_called_once_with("jane@example.com", "svc-jane@example.com", "app-1", "sp-1", True)
+
+
+def test_a_failed_pointer_write_does_not_fail_the_approval(pointer):
+    pointer.upsert.side_effect = PrincipalCacheError("OperationalError")
+
+    with find(SP):
+        sp = service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
+
+    assert sp == SP
+
+
+def test_remember_inactive_marks_the_pointer_and_survives_a_database_failure(pointer):
+    service_principals.remember_inactive("jane@example.com")
+    pointer.set_active.assert_called_once_with("jane@example.com", False)
+
+    pointer.set_active.side_effect = PrincipalCacheError("OperationalError")
+    service_principals.remember_inactive("jane@example.com")

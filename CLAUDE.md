@@ -50,7 +50,7 @@ user asks agent for access → request_data_access tool checks eligibility
     and the findings of one model call (service/access_control/request_review.py) that reads the requests next to the existing rules (base branch)
     and the synced locations / tags, following the `access-request-review` agent skill (edit + skills sync, no deploy), to spot what is abnormal or incorrect
 reviewer replies "approve <id>" / "reject <id>" in the thread
-  → service/access_control/review.py (bypasses the agent loop) resolves the principal via Databricks,
+  → service/access_control/review.py (bypasses the agent loop) resolves the principal via Databricks, stores a service principal's credentials in the secret scope when needed (see "Service principal credentials"),
     opens a PR on the data-platform repo via service/access_control/data_platform_repo.py (repo, base branch and file paths come from the
     `data-platform-repo` skill's config block, read on every use), updates status
 reviewer replies "cancel <id>" (preview) then "confirm cancel <id>" in the thread (only while the PR is not merged)
@@ -59,16 +59,15 @@ reviewer replies "cancel <id>" (preview) then "confirm cancel <id>" in the threa
     marks the request cancelled (approve, reject and confirm cancel run under a per-ticket and per-email advisory lock)
 ```
 
-**Service principal secret generation** (synchronous, no separate approval step):
+**Service principal credentials** (part of the approval of a service-principal request; no tool or link shows them, [RFC-011](docs/rfc/RFC-011-service-principal-credentials-scope.md)):
 ```
-reviewer asks agent for a secret → generate_service_principal_secret tool validates
-  the service_account is a well-formed email → checks channel + reviewer eligibility
-  (access_request_categories) → verifies the service principal exists in Databricks
-  → reuses a still-valid cached secret from Supabase
-  (service_principal_secrets, encrypted) or mints a new one via Databricks
-  → drops the plaintext into Redis (secret_link:{token}, short TTL) → posts a link
-reviewer clicks the link → receiver GET /secrets/{token} → atomic Redis GETDEL
-  → secret renders once, then is gone
+reviewer approves a service-principal request → find or create the principal (the `service_principals` Supabase row is a pointer:
+  read the principal by its Databricks id; no row or a 404 falls back to the listing; Databricks decides existence and `active`)
+  → when the approval created or reactivated it, or no secret is recorded, or the recorded one expired:
+    create a secret in Databricks, write the 10-field JSON under key `svc-<email>` of the Databricks secret scope
+    `service-principal-credentials` (overwrites), record the secret's expiry on the row
+  → a failed write leaves the request pending, no PR; then the PR is opened as before
+cancel → principal deactivated, row marked inactive, the scope key is left as it is
 ```
 
 **Dataset sync** (reference data Databricks → Supabase, e.g. the data access form's locations and tags):
@@ -107,7 +106,7 @@ scheduled: an admin schedules a self-contained question (add_schedule records th
 **Agent loop** (`src/service/agent/agent.py`):
 1. Router model (gpt-6.1-sol) picks skills from `src/resources/skills/*.md`
 2. System prompt = always-loaded skills + routed skills + today's date, then the persona of the thread's character (picked from the characters bound to the routed skills, else to `skill:core`)
-3. OpenAI Responses API tool calls (reasoning on, `AgentConfigs.REASONING_EFFORT`) → execute_query / get_job_run_details / schedule CRUD / check_pr_approvals / schedule_pr_reminder / request_data_access / generate_service_principal_secret / list_synced_datasets / sync_dataset / schedule_dataset_sync / list_characters / add_character / update_character / remove_character / get_thinking_animation / update_thinking_animation / check_channel_access / read_channel_messages / read_channel_file / analyze_channel (tool schemas defined in `AgentConfigs.TOOLS`, `src/shared/configs.py`)
+3. OpenAI Responses API tool calls (reasoning on, `AgentConfigs.REASONING_EFFORT`) → execute_query / get_job_run_details / schedule CRUD / check_pr_approvals / schedule_pr_reminder / request_data_access / list_synced_datasets / sync_dataset / schedule_dataset_sync / list_characters / add_character / update_character / remove_character / get_thinking_animation / update_thinking_animation / check_channel_access / read_channel_messages / read_channel_file / analyze_channel (tool schemas defined in `AgentConfigs.TOOLS`, `src/shared/configs.py`)
 4. Up to 10 iterations; history trimmed to last 20 pairs in Redis. After a channel or file was read in a run, only the read-only tools (`domain.agent.tools.ToolPolicy.READ_ONLY_TOOLS`) are offered or run in the rest of it
 
 ## Quick Commands
@@ -148,14 +147,12 @@ The same workflow syncs agent skills: a second path filter watches `src/resource
 ## Environment Variables
 
 See `.env.example`. Required:
-- `SUPABASE_DB_URL` — PostgreSQL connection (bots, schedules, access_request_categories, access_requests, service_principal_secrets, synced_datasets tables)
+- `SUPABASE_DB_URL` — PostgreSQL connection (bots, schedules, access_request_categories, access_requests, service_principals, synced_datasets tables)
 - `OPENAI_API_KEY`
 - `DATABRICKS_HOST` — workspace URL
 - `DATABRICKS_WAREHOUSE_ID`
 - `DATABRICKS_ACCESS_TOKEN`
 - `GIT_REPO_PAT_DATA_PLATFORM` — GitHub PAT for opening access-control PRs on the data-platform repo (named in the `data-platform-repo` skill, owner `100xteam-ai`) (or `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` [+ `GITHUB_APP_INSTALLATION_ID`] for GitHub App auth, which takes precedence)
-- `SECRET_ENCRYPTION_KEY` — Fernet key encrypting cached service-principal secrets at rest
-- `SECRET_LINK_BASE_URL` — public base URL of the receiver, used to build one-time secret-view links
 - `NGROK_AUTHTOKEN` — local dev only
 
 Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXTRACTION_MODEL` (the model `analyze_channel` extracts records with; default `ROUTER_MODEL`), `REVIEW_MODEL` (the model that reviews each data access request against the existing rules; default `ROUTER_MODEL`), `SCHEDULER_INTERVAL` (default 180 s)
@@ -174,14 +171,14 @@ Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXT
 - `id uuid`, `bot_id`, `cron`, `channel`, `question`
 - `timezone` (IANA name the `cron` is read in; default `UTC`, a PR reminder is created in `Asia/Ho_Chi_Minh` unless the request names another), `kind` (`question` runs the agent; `pr_reminder` runs the PR reminder job; `dataset_sync` runs a dataset sync, `config.dataset` names it and `channel` is where failures are reported — `question` then holds a generated label), `status` (`active` / `completed` / `expired`; the scheduler only loads `active`, a finished reminder keeps its row), `config jsonb` (a reminder's scope, mentions, lookback, origin thread and saved progress — see `shared/configs.py`), `run_as` (the Slack user whose access a `question` schedule's channel analysis runs with: the admin who created or last edited it; null for schedules that predate V16, which may not read channels)
 
-**Supabase `access_request_categories` table** — gates the `request_data_access` and `generate_service_principal_secret` tools per bot/channel/request_type:
-- `id uuid`, `bot_id`, `request_type`, `channel_ids text[]`, `reviewers text[]` (Slack user IDs allowed to approve/reject, or — for `service_principal_secret` — allowed to call the tool at all)
+**Supabase `access_request_categories` table** — gates the `request_data_access` tool per bot/channel/request_type:
+- `id uuid`, `bot_id`, `request_type`, `channel_ids text[]`, `reviewers text[]` (Slack user IDs allowed to approve/reject; rows of the retired `service_principal_secret` type are unused)
 
 **Supabase `access_requests` table** — submitted requests + review state:
 - `id uuid`, `bot_id`, `request_type`, `channel`, `thread_ts`, `requester_id`, `reviewers text[]`, `status` (`pending`/`approved`/`rejected`/`cancelled`), `ticket_id` (a Linear id, normalised to `KEY-123`), `repo_settings` (V24: the data-platform repository settings the approval used, backfilled for older approved rows; a cancel refuses when the skill names others now or none is recorded), `service_principal_provisioned` (V23: the approval is about to create or reactivate the principal, set before the change; false for older rows, which a cancel never touches), `cancelled_by`, `cancelled_at`, `user_email`, `principal_type`, `display_name`, `principal`, `filter_column`, `allowed_value`, `scope_column`, `scope_value`, `groups text[]`, `tags text[]`, `service_principal_id`, `pr_url`, `expires_at` (24h from creation)
 
-**Supabase `service_principal_secrets` table** — cached Databricks service-principal OAuth secrets, shared across all bots in the workspace (one row per `email`, replaced on rotation — including when the service principal itself is deleted and recreated with a new `client_id`):
-- `id uuid`, `service_account` (svc-prefixed display name), `client_id`, `email` (bare address, unique, the lookup key), `dbx_secret_id`, `secret_hash`, `secret_encrypted bytea` (Fernet-encrypted), `status`, `dbx_create_time`, `dbx_update_time`, `dbx_expire_time`, `requested_by`
+**Supabase `service_principals` table** (V25) — a pointer to the workspace's service principals, shared across all bots; it holds **no credential**, encrypted or not (the secret lives only in the Databricks secret scope `service-principal-credentials`, key = the principal's display name `svc-<email>`):
+- `email` (PK), `display_name`, `client_id` (applicationId), `databricks_id` (SCIM id), `active`, `credentials_expire_time` (when the secret last stored in the scope expires; null = none stored, so the next approval stores one; cleared when `databricks_id` changes), `created_at`, `updated_at`. Databricks stays the authority on existence and `active`; a missing, unreadable or stale row only costs a listing. The old `service_principal_secrets` table (encrypted secrets) is dropped by a later migration (V26), after no running image reads it
 
 **Supabase `agent_skills` table** — the skill files copied into the database by `make skills-sync` (`name` PK, `filename`, `always`, `description`, `body`); workspace-wide, replaced whole on each sync.
 
@@ -236,7 +233,6 @@ src/
     dispatch.py              # Per-call routing + the admin / channel category gates; `ToolServices` (the use cases the handlers run on) and `ToolDispatcher` (the agent loop's `ToolRunner`)
     access_control.py        # request_data_access handler
     access_request_view.py   # Slack modal view of the data access form + submission validation (pure, no I/O — the receiver imports it)
-    service_principal_secrets.py  # generate_service_principal_secret handler
     pr_reminders.py          # check_pr_approvals / schedule_pr_reminder handlers (argument parsing, the replies)
     schedules.py             # list/add/update/remove_schedule handlers
     dataset_sync.py          # list_synced_datasets / sync_dataset / schedule_dataset_sync handlers
@@ -248,8 +244,7 @@ src/
     agent/agent.py           # Agent loop (OpenAI Responses API) + summarize_answer; returns an AgentReply (text + the character it spoke as)
     databricks_tools.py      # execute_query / get_job_run_details
     skills/                  # loader.py (Supabase) / router.py / sync.py (`make skills-sync`)
-    access_control/          # request_form.py (eligibility, form options snapshot, the button), submission.py (persist a submitted form + post it for review with advisory notes), request_review.py (the model's review of a submission's requests, guided by the `access-request-review` skill), review.py (deterministic approve/reject/cancel routing, no LLM), cancel.py (preview and confirm a cancel), verified.py, principals.py + service_principals.py (Databricks lookups, find-or-create), data_platform_repo.py (branch/commit/PR workflow on top of infra/clients/github.py; `repo_settings()` reads the repo, base branch and paths from the `data-platform-repo` skill)
-    service_principal_secrets.py  # Eligibility, cached (encrypted) secret or a new one, one-time Redis link
+    access_control/          # request_form.py (eligibility, form options snapshot, the button), submission.py (persist a submitted form + post it for review with advisory notes), request_review.py (the model's review of a submission's requests, guided by the `access-request-review` skill), review.py (deterministic approve/reject/cancel routing, no LLM), cancel.py (preview and confirm a cancel), verified.py, principals.py + service_principals.py (Databricks lookups, find-or-create, the Supabase pointer), service_principal_credentials.py (create a secret and write it to the scope), data_platform_repo.py (branch/commit/PR workflow on top of infra/clients/github.py; `repo_settings()` reads the repo, base branch and paths from the `data-platform-repo` skill)
     pr_reminders.py          # Collect links, check GitHub, post reminders, schedule a reminder, run one reminder tick
     dataset_sync.py          # DatasetSyncService: sync with empty/shrink guards, scheduled run, scheduling, listing
     characters.py            # CharacterService: pick for a feature or skills, list, add, update, remove, seed
@@ -268,8 +263,8 @@ src/
     channel_analysis/        # models, configs (`ChannelAnalysisConfigs`: every constant of the feature, among them `ACCESS_MESSAGES`), errors, ports (ChannelHistory, ChannelFiles, ExtractionModel), extraction (the pure side of analyze_channel: spec checks, chunk packing, the prompt, record checks, counting), reference (channel ID / link / name parsing), file_pages (page cutting), read_scope
 
   infra/                     # Everything that leaves the process, by technology
-    db/                      # Supabase (Postgres, psycopg): migrations/ (Flyway SQL, applied via `make db-migrate`), connection.py, bots.py (registry; token + signing secret from Vault), schedules.py (CRUD, atomic reminder / dataset-sync inserts), datasets.py (registry + snapshots; get_rows is what other features read), characters.py, known_skills.py, agent_skills.py, access_requests.py, access_request_categories.py, service_principal_secrets.py
-    clients/                 # Generic clients: slack.py (Web API: messages, history / replies / channel info / members / files reads, size-capped file download, modal views, mrkdwn chunking), github.py (REST primitives for 100xteam-ai/vireox-data-platform + a GraphQL call), openai_client.py (shared client + Chat Completions / Responses wrappers), databricks/ (client, sql: SELECT-only Statement API with run_query capped and Slack-formatted and fetch_rows for dataset sync, jobs, scim, service_principal_secrets)
+    db/                      # Supabase (Postgres, psycopg): migrations/ (Flyway SQL, applied via `make db-migrate`), connection.py, bots.py (registry; token + signing secret from Vault), schedules.py (CRUD, atomic reminder / dataset-sync inserts), datasets.py (registry + snapshots; get_rows is what other features read), characters.py, known_skills.py, agent_skills.py, access_requests.py, access_request_categories.py, service_principals.py
+    clients/                 # Generic clients: slack.py (Web API: messages, history / replies / channel info / members / files reads, size-capped file download, modal views, mrkdwn chunking), github.py (REST primitives for 100xteam-ai/vireox-data-platform + a GraphQL call), openai_client.py (shared client + Chat Completions / Responses wrappers), databricks/ (client, sql: SELECT-only Statement API with run_query capped and Slack-formatted and fetch_rows for dataset sync, jobs, scim, service_principal_secrets: create a secret, secrets: write to a scope)
                              # ... and the adapters built on them: access_control_lookups.py (read-only lookups behind the advisory notes, incl. the synced rows), openai_access_review.py (the review model call), slack_thinking.py, slack_notifier.py, slack_history.py (Slack errors -> ChannelAccessError), slack_files.py, message_text.py (blocks / attachments / rich text -> text), openai_extraction.py, databricks_fetcher.py
     cache/                   # redis_client.py (shared Redis client), chat_history.py (per-thread conversation history), redis_thread_characters.py
     files/                   # file_kinds.py, file_parser.py + file_text.py + html_text.py (CSV / text / HTML / PDF / Excel; PDF, Excel and HTML are parsed in a limited child process), character_file_format.py + character_files_source.py (the seed files)
@@ -277,7 +272,6 @@ src/
   shared/
     configs.py               # Env-backed config classes (Configs, GithubConfigs, AgentConfigs incl. tool schemas) + ReminderConfig (the `schedules.config` of a PR reminder) + ReminderMessages (the parts of a PR reminder's wording no character changes; the default wording is `DEFAULT_VOICE` in `domain/pr_reminders/message.py`)
     cron.py                  # Cron validation (malformed / too frequent) shared by recurring jobs
-    crypto.py                # Fernet encrypt/decrypt for secrets cached at rest (service_principal_secrets)
 
   resources/                 # Data shipped in the image, not code
     skills/                  # The agent (runtime) skill files (01–17) — NOT Claude Code skills; `make skills-sync` copies them to Supabase
