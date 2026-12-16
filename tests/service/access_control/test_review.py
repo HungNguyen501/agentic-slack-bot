@@ -25,6 +25,8 @@ def world_fixture():
         "find_or_create": "service_principals.find_or_create_service_principal",
         "add_to_groups": "service_principals.add_to_groups",
         "store_credentials": "service_principal_credentials.store_credentials",
+        "deactivate": "service_principals.deactivate_service_principal",
+        "remember_inactive": "service_principals.remember_inactive",
         "list_principals": "service_principals.list_service_principals",
         "base_emails": "data_platform_repo.base_rule_emails",
         "open_pr": "data_platform_repo.open_data_access_pr",
@@ -597,3 +599,40 @@ def test_an_approval_for_a_user_stores_no_credentials(world):
         review._approve(BOT, access_request(status="pending", principal_type="Users"), "UREV")
 
     world.store_credentials.assert_not_called()
+
+
+def test_the_groups_are_added_only_after_the_credentials_are_stored(world):
+    order = []
+    world.store_credentials.side_effect = lambda *a: order.append("credentials")
+    world.add_to_groups.side_effect = lambda *a: order.append("groups")
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert order == ["credentials", "groups"]
+    world.deactivate.assert_not_called()
+
+
+def test_credentials_that_could_not_be_stored_deactivate_again_a_principal_the_attempt_reactivated_and_add_no_groups(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.store_credentials.side_effect = CredentialStoreError("HTTP 403, PERMISSION_DENIED")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "still pending" in reply
+    world.deactivate.assert_called_once_with("sp-1")
+    world.remember_inactive.assert_called_once_with("jane@example.com")
+    world.add_to_groups.assert_not_called()
+    world.open_pr.assert_not_called()
+
+
+def test_credentials_that_could_not_be_stored_leave_alone_a_principal_the_attempt_did_not_change(world):
+    world.store_credentials.side_effect = CredentialStoreError("HTTP 403, PERMISSION_DENIED")
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
+    world.add_to_groups.assert_not_called()

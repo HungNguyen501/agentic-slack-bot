@@ -66,7 +66,8 @@ reviewer approves a service-principal request → find or create the principal (
   → when the approval created or reactivated it, or no secret is recorded, or the recorded one expired:
     create a secret in Databricks, write the 10-field JSON under key `svc-<email>` of the Databricks secret scope
     `service-principal-credentials` (overwrites), record the secret's expiry on the row
-  → a failed write leaves the request pending, no PR; then the PR is opened as before
+  → a failed write leaves the request pending, no PR, and a principal this attempt created or reactivated is deactivated again;
+    the requested groups are added only after the secret is stored; then the PR is opened as before
 a reactivated principal has its recorded expiry cleared first, so a failed write is stored again by the retry
 cancel → principal deactivated, row marked inactive, the scope key is left as it is
 ```

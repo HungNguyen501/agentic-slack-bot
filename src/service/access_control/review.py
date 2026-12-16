@@ -189,6 +189,7 @@ class _Resolved:
     service_principal_id: str | None
     warning: str = ""
     changed_now: bool = False
+    service_principal: dict | None = None
 
 
 def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
@@ -201,15 +202,10 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     resolved = _resolve_principal(row)
     if isinstance(resolved, str):
         return resolved
-    if resolved.service_principal_id is not None:
-        # Before the pull request: a failure leaves the request pending and nothing opened, so the retry finds no expiry recorded and stores again.
-        try:
-            service_principal_credentials.store_credentials(
-                row.user_email, resolved.service_principal_id, resolved.display_name, resolved.principal, resolved.changed_now
-            )
-        except CredentialStoreError as exc:
-            log.warning("Credentials of %s not stored for request %s: %s", resolved.display_name, row.id, exc)
-            return AccessControlConfigs.APPROVE_CREDENTIALS_NOT_STORED.format(id=row.id, scope=AccessControlConfigs.CREDENTIAL_SCOPE, detail=exc)
+    if resolved.service_principal is not None:
+        refusal = _store_credentials_and_grant(row, resolved)
+        if refusal:
+            return refusal
     pr_url = _publish(preflight, row, resolved)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
@@ -358,6 +354,28 @@ def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> st
     return pr_url
 
 
+def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str | None:
+    """Store the credentials of the request's service principal, then add it to the requested groups. Returns the reply that refuses the
+    approval, or None.
+
+    Before the pull request: a failure leaves the request pending and nothing opened, and the retry finds no expiry recorded and stores
+    again. A principal this attempt created or reactivated is deactivated again first, so a failed approval does not leave it usable (a
+    reactivated one may still hold secrets that have not expired), and the groups are added only once the credentials are stored.
+    """
+    try:
+        service_principal_credentials.store_credentials(
+            row.user_email, resolved.service_principal_id, resolved.display_name, resolved.principal, resolved.changed_now
+        )
+    except CredentialStoreError as exc:
+        log.warning("Credentials of %s not stored for request %s: %s", resolved.display_name, row.id, exc)
+        if resolved.changed_now:
+            service_principals.deactivate_service_principal(resolved.service_principal_id)
+            service_principals.remember_inactive(row.user_email)
+        return AccessControlConfigs.APPROVE_CREDENTIALS_NOT_STORED.format(id=row.id, scope=AccessControlConfigs.CREDENTIAL_SCOPE, detail=exc)
+    service_principals.add_to_groups(resolved.service_principal, row.groups)
+    return None
+
+
 def _resolve_principal(row: AccessRequest) -> _Resolved | str:
     """The principal the rule is written for, creating the service principal when the request asks for one, or the reply that refuses the
     approval."""
@@ -377,7 +395,8 @@ def _resolve_principal(row: AccessRequest) -> _Resolved | str:
 
 
 def _resolve_service_principal(row: AccessRequest) -> _Resolved:
-    """Find, create or reactivate the request's service principal, record whether this approval made it, and add it to the requested groups."""
+    """Find, create or reactivate the request's service principal and record whether this approval made it. The groups are added later, once
+    its credentials are stored (`_store_credentials_and_grant`)."""
     # The record says this approval made the principal before it does (a failure in between would otherwise leave a retry finding it
     # active, and a later cancel would never deactivate it). A failed approval may leave the flag set; it counts only once approved.
     changed = []
@@ -388,8 +407,7 @@ def _resolve_service_principal(row: AccessRequest) -> _Resolved:
 
     sp = service_principals.find_or_create_service_principal(row.user_email, before_change=before_change)
     warning = _record_ownership(row, sp, bool(changed))
-    service_principals.add_to_groups(sp, row.groups)
-    return _Resolved(sp["displayName"], sp["applicationId"], sp["id"], warning, bool(changed))
+    return _Resolved(sp["displayName"], sp["applicationId"], sp["id"], warning, bool(changed), sp)
 
 
 def _record_ownership(row: AccessRequest, sp: dict, changed: bool) -> str:
