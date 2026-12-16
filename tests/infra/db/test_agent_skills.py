@@ -20,6 +20,20 @@ def test_get_all_returns_skills_in_file_order():
     assert 'ORDER BY filename COLLATE "C"' in cur.execute.call_args.args[0]
 
 
+def test_get_by_name_selects_one_skill_by_its_name_parameter():
+    with fake_connect(fetchone=ROW) as cur:
+        assert agent_skills.get_by_name("metadata") == SKILL
+
+    sql, params = cur.execute.call_args.args
+    assert "WHERE name = %s" in sql
+    assert params == ("metadata",)
+
+
+def test_get_by_name_is_none_when_the_table_has_no_such_skill():
+    with fake_connect(fetchone=None):
+        assert agent_skills.get_by_name("data-platform-repo") is None
+
+
 def test_replace_all_upserts_then_deletes_skills_that_are_gone():
     with fake_connect(rowcount=2) as cur:
         removed = agent_skills.replace_all([SKILL])

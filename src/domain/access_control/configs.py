@@ -32,6 +32,134 @@ class AccessControlConfigs:
     OPTION_TEXT_MAX = 75
 
     EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    # What the data access form accepts as an email: a plain address, so a stray character such as the ")" of a pasted "(name@x.com)" is refused
+    # instead of becoming the name of a service principal. EMAIL_PATTERN stays as it is for generate_service_principal_secret.
+    FORM_EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$")
+
+    # A Linear ticket id: a team key (letters and digits, starting with a letter) and a number; spaces around the dash are tolerated.
+    TICKET_ID_PATTERN = re.compile(r"^\s*([A-Za-z][A-Za-z0-9]{1,9})\s*-\s*([0-9]{1,9})\s*$")
+    TICKET_ID_ERROR = "Enter a Linear ticket id such as CENG-1689."
+
+    # The advisory notes under each request of the review summary (see service/access_control/submission.py). A note never blocks a decision.
+    NOTE_CHECK_TIMEOUT_SECONDS = 20.0
+    # The submission job has a 120 s limit and records nothing until the lookups are done. All the advisory lookups (the rules, the groups, the
+    # synced rows, the review) share this much time from the start of the submission's lookups, principal lookup included; each gets what is left
+    # up to its own limit, and one that would get less than the minimum is skipped ("could not check"). The rest is for recording and Slack.
+    NOTE_LOOKUPS_DEADLINE_SECONDS = 70.0
+    NOTE_LOOKUP_MIN_SECONDS = 2.0
+    NOTE_SERVICE_PRINCIPAL_EXISTS = "service principal `svc-{email}` already exists"
+    NOTE_SERVICE_PRINCIPAL_INACTIVE = ":warning: service principal `svc-{email}` exists but is inactive (for example after a cancel); approving will reactivate it"
+    NOTE_SERVICE_PRINCIPAL_NEW = "service principal `svc-{email}` will be created on approval"
+    NOTE_RULE_EXISTING = "already has an access rule on the base branch (the pull request will say Existing)"
+    NOTE_RULE_NEW = "no access rule yet (the pull request will say New)"
+    NOTE_GROUP_MISSING = ":warning: group `{group}` does not exist in the workspace and will be skipped on approval"
+    NOTE_COULD_NOT_CHECK = "could not check {what}"
+
+    # The AI review of a submission's requests (see service/access_control/request_review.py): what to look for is the text of the agent skill
+    # named here, which an operator edits and syncs, so the checks change without a deploy. Everything else is a bound on what the model may read
+    # and write; the note lines carry the notes' wording.
+    REVIEW_SKILL = "access-request-review"
+    REVIEW_TIMEOUT_SECONDS = 30.0
+    REVIEW_MAX_OUTPUT_TOKENS = 2000
+    REVIEW_MAX_NOTES = 6
+    REVIEW_NOTE_MAX_CHARS = 300
+    REVIEW_PERSON_RULES_MAX = 20
+    REVIEW_COMPANY_RULES_MAX = 40
+    NOTE_REVIEW = ":mag: {note}"
+    NOTE_REVIEW_NONE = ":mag: the automated review found nothing unusual"
+
+    # Cancelling an approved request (RFC-010): the two keywords, and what the preview and the replies say.
+    CANCEL_WORD = "cancel"
+    CONFIRM_WORD = "confirm"
+    CANCEL_NEEDS_ID = "Please include the request id, e.g. `{command} <request_id>`."
+    SEVERAL_REQUEST_IDS = "I found multiple request ids in that message — please send one request id at a time."
+    CANCEL_NOT_FOUND = "No request found with id `{id}` in this thread."
+    CANCEL_STILL_PENDING = "Request `{id}` is still pending, so there is nothing to undo: reply `reject {id}` to close it."
+    CANCEL_ALREADY_CLOSED = "Request `{id}` is already {status} and can't be cancelled."
+    CANCEL_NOT_REVIEWER = "You are not listed as a reviewer for this request."
+    CANCEL_MERGED = (
+        "Request `{id}` can't be cancelled: its pull request {pr_url} is already merged, so the change is live. "
+        "Ask the data team to revoke it."
+    )
+    CANCEL_OTHER_PULL_REQUEST = (
+        "Request `{id}` can't be cancelled yet: its pull request {pr_url} is not the open one on this ticket's branch, {open_url} is. "
+        "Cancelling would edit or delete that pull request's branch. Approve or cancel through the pull request that is open, or ask the data team "
+        "to repoint this request at it."
+    )
+    CANCEL_REPO_CHANGED = (
+        "Request `{id}` can't be cancelled here: its pull request {pr_url} is not in `{repo}`, the repository the `data-platform-repo` skill names now. "
+        "Restore the skill's `repo` value, or ask the data team to handle it."
+    )
+    CANCEL_RULE_NOT_REMOVABLE = (
+        "Request `{id}` was not cancelled: its rule can't be taken off the branch of {pr_url} safely. The branch holds a rule for this person "
+        "that the approval did not add (someone edited it), or the rules file the `data-platform-repo` skill names now is not on that branch "
+        "(its `rules_path` changed since the approval). Nothing was changed. Fix the pull request by hand, then confirm again."
+    )
+    APPROVE_PR_BASE_CHANGED = (
+        "Can't approve `{id}`: the open pull request {pr_url} of ticket `{ticket}` targets `{base}`, but the `data-platform-repo` skill names "
+        "`{expected}` as the base branch now. Nothing was changed. Put the old base branch back, or close that pull request, and approve again."
+    )
+    APPROVE_BRANCH_BASE_CHANGED = (
+        "Cannot approve `{id}`: ticket `{ticket}` has a branch that earlier requests were approved on against the base branch `{old}`, and the "
+        "settings now name `{expected}`. A new pull request from that branch would carry the old base's commits along. Delete the ticket's branch on "
+        "GitHub (its earlier pull request is merged) or use another ticket id, then approve again. Nothing was changed."
+    )
+    APPROVE_BRANCH_GONE = (
+        "Cannot approve `{id}`: request(s) {others} of ticket `{ticket}` were approved on a pull request that was closed without merging, and the "
+        "ticket's branch is gone, so their rules are on no branch and a new pull request would not hold them. Cancel them (`cancel <id>`) and "
+        "submit them again if the access is still wanted, then approve again. Nothing was changed."
+    )
+    APPROVE_BRANCH_RULES_MISSING = (
+        "Cannot approve `{id}`: the branch of ticket `{ticket}` exists without `{path}`, the rules file the settings name (it was edited by hand, "
+        "or the rules path changed since the branch was made). Delete the ticket's branch on GitHub or put the old path back, then approve "
+        "again. Nothing was changed."
+    )
+    APPROVE_TICKET_SETTINGS_CHANGED = (
+        "Can't approve `{id}`: request(s) {others} already on ticket `{ticket}` were approved under other `data-platform-repo` settings than the "
+        "skill names now, and one ticket is one pull request edited under one set of settings. Nothing was changed. Put the old settings back, "
+        "or finish or cancel those requests first, then approve again."
+    )
+    APPROVE_REACTIVATED_GROUPS = (
+        "\n:warning: `{name}` was inactive and is active again; it is still a member of {kept} from earlier requests (cancelling a request leaves "
+        "a principal's groups). Remove it from those in Databricks if they should not apply to this request."
+    )
+    APPROVE_OWNERSHIP_UNKNOWN = (
+        "\n:warning: An earlier attempt to approve this request may have created or reactivated `{name}`, but the bot can't tell whether it was "
+        "that attempt or someone else, so it will not count the principal as its own: cancelling this request later will leave it active. "
+        "Deactivate it in Databricks by hand then, if it is not needed."
+    )
+    CANCEL_SETTINGS_UNKNOWN = (
+        "Request `{id}` was not cancelled: the repository settings its approval of {pr_url} used were not recorded, so its rule can't be looked for "
+        "with certainty. Nothing was changed. Take the rule off the pull request by hand."
+    )
+    CANCEL_SETTINGS_CHANGED = (
+        "Request `{id}` was not cancelled: the `data-platform-repo` skill names another repository, branch or files than the approval of "
+        "{pr_url} used, so its rule could be looked for in the wrong place. Nothing was changed. Put the old settings back and confirm again, "
+        "or take the rule off the pull request by hand."
+    )
+    DECISION_BUSY = "Another approval or cancel for ticket `{ticket}` or for `{email}` is running. Nothing was changed; try again in a minute."
+    CANCEL_ALREADY_DONE = "Request `{id}` was already cancelled."
+    CANCEL_PREVIEW = "Cancelling request `{id}` would:\n{steps}\nNothing has changed yet. Reply `confirm cancel {id}` to do it."
+    CANCEL_DONE = "Request `{id}` cancelled by <@{user}>. Steps taken:\n{steps}"
+    CANCEL_RULE_REMOVE = "remove its rule from the ticket's branch"
+    CANCEL_RULE_KEEP = "leave its rule in place (an identical rule is needed by another approved request on the ticket, or is already on the base branch)"
+    CANCEL_PR_CLOSE = "close pull request {pr_url} (without merging) and delete its branch"
+    CANCEL_PR_REFRESH = "refresh the description of pull request {pr_url} (other approved requests stay on it)"
+    CANCEL_PR_CLOSED_ALREADY = "leave pull request {pr_url} as it is (already closed, not merged) and delete its leftover branch"
+    CANCEL_PR_CLOSED_KEEP = "leave pull request {pr_url} as it is (already closed, not merged)"
+    CANCEL_PR_MERGED_WITHOUT_RULE = (
+        "leave pull request {pr_url} as it is (already merged, and what it merged does not hold this rule, so there is nothing to take back)"
+    )
+    CANCEL_PR_UNKNOWN = "change nothing on GitHub (no pull request is recorded for it)"
+    CANCEL_PRINCIPAL_DEACTIVATE = (
+        "deactivate service principal `{name}` (the bot created or reactivated it for a request for this email, and no other approved request needs it)"
+    )
+    CANCEL_PRINCIPAL_KEEP_NOT_PROVISIONED = (
+        "keep service principal `{name}` active "
+        "(the bot did not create or reactivate it for any request for this email, or those approvals predate cancelling and the record is not kept)"
+    )
+    CANCEL_PRINCIPAL_KEEP_NO_ID = "keep service principal `{name}` active (no principal id is recorded for this request, so there is nothing to deactivate)"
+    CANCEL_PRINCIPAL_KEEP_NEEDED = "keep service principal `{name}` active (approved request(s) {ids} also need it)"
 
     # Built as explicit lines (rather than one raw triple-quoted block) so the two lines that end
     # in a literal trailing space in the source template don't trip our own trailing-whitespace lint.
@@ -89,5 +217,24 @@ class AccessControlConfigs:
     )
     GOVERNANCE_CHECKBOX = "- [ ] \U0001f5c2 Data governance (changes to data access, ownership, classification, or compliance)"
 
-    RULES_PATH = "core/platform/configs/prod/access_control/rules_v2.yaml"
-    SERVICE_PRINCIPALS_PATH = "core/platform/configs/prod/access_control/service_principals.yaml"
+    # Where the data-platform repo, its base branch and the two files the flow edits are named: the `config` block of this agent skill
+    # (`src/resources/skills/18_data_platform_repo.md`), read by code on every approval, cancel and note so a change needs a skill sync, not a deploy.
+    RULES_MAX_NESTING = 200  # a rules file is a flat list of rules; far deeper than this is not one
+    REPO_SETTINGS_SKILL = "data-platform-repo"
+    REPO_SETTINGS_FENCE = re.compile(r"^```config[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL | re.MULTILINE)
+    REPO_SETTINGS_KEYS = ("repo", "base_branch", "rules_path", "service_principals_path")
+    # The values go into GitHub API URLs, so each is checked: a name or a path may not climb out of its place.
+    REPO_NAME_PATTERN = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$")
+    REPO_REF_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$")
+    REPO_FILE_PATH_PATTERN = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_./-]{0,299}$")
+    REPO_SETTINGS_NOT_FOUND = "the `data-platform-repo` skill is not in the skills table (run the skills sync)"
+    REPO_SETTINGS_NO_BLOCK = "the `data-platform-repo` skill has no ```config block"
+    REPO_SETTINGS_BAD_LINE = "the `config` block of the `data-platform-repo` skill has a line that is not `key: value`: {line}"
+    REPO_SETTINGS_UNKNOWN_KEY = "the `config` block of the `data-platform-repo` skill has an unknown key `{key}`"
+    REPO_SETTINGS_MISSING_KEY = "the `config` block of the `data-platform-repo` skill has no `{key}`"
+    REPO_SETTINGS_BAD_VALUE = "the `{key}` of the `data-platform-repo` skill is not usable: {value}"
+    REPO_SETTINGS_SAME_PATH = "the `rules_path` and `service_principals_path` of the `data-platform-repo` skill are the same file: {path}"
+    REPO_SETTINGS_UNAVAILABLE = (
+        "I can't read the data platform repository settings: {reason}. Nothing was changed. "
+        "Ask a bot admin to fix the `data-platform-repo` skill, then try again."
+    )

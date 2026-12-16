@@ -21,6 +21,8 @@ class Configs:
     ROUTER_MODEL: str = os.getenv("ROUTER_MODEL", "gpt-6.1-sol")
     # The model that turns chunks of Slack messages into records for analyze_channel; the cheap router model unless set.
     EXTRACTION_MODEL: str = os.getenv("EXTRACTION_MODEL", ROUTER_MODEL)
+    # The model that reviews each submitted data access request against the existing rules; the router model unless set.
+    REVIEW_MODEL: str = os.getenv("REVIEW_MODEL", ROUTER_MODEL)
 
     DATABRICKS_HOST: str | None = os.getenv("DATABRICKS_HOST", None)
     DATABRICKS_WAREHOUSE_ID: str | None = os.getenv("DATABRICKS_WAREHOUSE_ID", None)
@@ -48,12 +50,11 @@ class Configs:
 
 @dataclass(frozen=True)
 class GithubConfigs:
-    """GitHub repo constants for the data-platform access-control PR flow (`infra/clients/github.py`)."""
+    """GitHub constants for the data-platform access-control PR flow (`infra/clients/github.py`). The repository's name, its base branch and the
+    files edited are not here: they are the `config` block of the `data-platform-repo` agent skill (`domain/access_control/repo_settings.py`)."""
 
     OWNER: str = "100xteam-ai"
-    REPO: str = "vireox-data-platform"
-    BASE_BRANCH: str = "main"
-    API: str = f"https://api.github.com/repos/{OWNER}/{REPO}"
+    API_ROOT: str = "https://api.github.com"
     # Not tied to the repo above: PR review reminders query pull requests in whichever repos the credentials can read.
     GRAPHQL_API: str = "https://api.github.com/graphql"
     # A cached GitHub App installation token is replaced when it has less than this left, so a call never starts with one about to expire.

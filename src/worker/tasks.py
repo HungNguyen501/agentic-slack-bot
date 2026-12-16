@@ -5,6 +5,7 @@ import re
 
 from slack_sdk.errors import SlackApiError, SlackClientError
 
+from domain.access_control.configs import AccessControlConfigs
 from domain.agent.tools import UnattendedRun
 from domain.characters.models import Character
 from infra.cache.chat_history import record_thread_messages
@@ -85,11 +86,11 @@ def reply_to_mention(
     question = _strip_bot_mention(text, bot.bot_token)
 
     review_command = review.parse_review_command(question)
-    if review_command:
+    if review_command and review.claims(bot, thread_ts, *review_command):
         decision, distinct_ids = review_command
 
         if len(distinct_ids) > 1:
-            result = "I found multiple request ids in that message — please approve or reject one at a time."
+            result = AccessControlConfigs.SEVERAL_REQUEST_IDS
             return slack.post_message(channel, result, thread_ts, token=bot.bot_token)
 
         request_id = distinct_ids[0] if distinct_ids else None

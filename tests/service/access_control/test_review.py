@@ -1,0 +1,554 @@
+from contextlib import ExitStack
+from dataclasses import asdict
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
+from tests.support.access_requests import REPO, access_request
+
+from domain.access_control.errors import DecisionBusyError, PullRequestBaseError, RepoSettingsError
+from domain.bots.models import BotConfig
+from service.access_control import review
+
+BOT = MagicMock(spec=BotConfig, bot_id="data-nerd")
+
+
+@pytest.fixture(name="world")
+def world_fixture():
+    """Every outside call of an approval, stubbed; the request is a pending service principal one."""
+    names = {
+        "category": "get_access_request_category",
+        "authorized": "channel_authorized",
+        "settings": "data_platform_repo.repo_settings",
+        "find_or_create": "service_principals.find_or_create_service_principal",
+        "add_to_groups": "service_principals.add_to_groups",
+        "list_principals": "service_principals.list_service_principals",
+        "base_emails": "data_platform_repo.base_rule_emails",
+        "open_pr": "data_platform_repo.open_data_access_pr",
+        "approved_on_ticket": "list_approved_access_requests",
+        "mark_provisioned": "mark_provisioned",
+        "replace_urls": "replace_ticket_pr_urls",
+        "record_principal": "record_principal_id",
+        "clear_flag": "clear_provisioned",
+        "closed_urls": "data_platform_repo.closed_pull_request_urls",
+        "check_open_pr": "data_platform_repo.check_open_pull_request",
+        "pr_merged": "data_platform_repo.request_pull_request_merged",
+        "branch_exists": "data_platform_repo.ticket_branch_exists",
+        "branch_lacks_rules": "data_platform_repo.ticket_branch_lacks_rules_file",
+        "set_status": "update_access_request_status",
+        "lock": "decision_lock",
+        "get_request": "get_access_request",
+    }
+    with ExitStack() as stack:
+        mocks = {key: stack.enter_context(patch(f"service.access_control.review.{target}", autospec=True)) for key, target in names.items()}
+        w = SimpleNamespace(**mocks)
+        w.authorized.return_value = True
+        w.settings.return_value = REPO
+        w.find_or_create.return_value = {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1"}
+        w.list_principals.return_value = []
+        w.base_emails.return_value = set()
+        w.approved_on_ticket.return_value = []
+        w.closed_urls.return_value = []
+        w.pr_merged.return_value = False
+        w.branch_exists.return_value = True
+        w.branch_lacks_rules.return_value = False
+        w.open_pr.return_value = "https://github.com/100xteam-ai/data-platform/pull/9"
+        yield w
+
+
+def test_unusable_repository_settings_refuse_the_approval_before_a_service_principal_is_created(world):
+    world.settings.side_effect = RepoSettingsError("the `data-platform-repo` skill has no ```config block")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "can't read the data platform repository settings" in reply
+    world.find_or_create.assert_not_called()
+    world.mark_provisioned.assert_not_called()
+    world.add_to_groups.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_an_open_pull_request_on_another_base_branch_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.check_open_pr.side_effect = PullRequestBaseError("https://github.com/100xteam-ai/data-platform/pull/3", "main")
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert "targets `main`" in reply
+    assert "names `trunk` as the base branch now" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+MERGED_ON_OLD_BASE = access_request(
+    id="22222222-2222-4222-8222-222222222222", ticket_id="CENG-1689", repo_settings={**asdict(REPO), "base_branch": "main"}
+)
+
+
+def test_a_branch_kept_after_a_merge_on_another_base_branch_refuses_the_approval_before_anything_is_written(world):
+    world.approved_on_ticket.return_value = [MERGED_ON_OLD_BASE]
+    world.pr_merged.return_value = True  # exempt from the settings conflict, which is why the branch has to be looked at
+    world.check_open_pr.return_value = None
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert "against the base branch `main`" in reply
+    assert "now name `trunk`" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_a_branch_made_again_under_the_new_base_after_the_documented_recovery_is_not_refused_for_the_old_base_of_older_requests(world):
+    # Approved on main (pull request 5, merged), the branch deleted as the refusal said, then approved and merged on trunk (pull request 8).
+    older = access_request(id="r-old", pr_url="https://github.com/100xteam-ai/data-platform/pull/5", repo_settings={**asdict(REPO), "base_branch": "main"})
+    newer = access_request(id="r-new", pr_url="https://github.com/100xteam-ai/data-platform/pull/8", repo_settings=asdict(REPO))
+    world.approved_on_ticket.return_value = [newer, older]
+    world.pr_merged.return_value = True
+    world.check_open_pr.return_value = None
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    world.open_pr.assert_called_once()
+
+
+def test_the_latest_pull_request_decides_which_base_branch_the_kept_branch_was_built_on(world):
+    older = access_request(id="r-old", pr_url="https://github.com/100xteam-ai/data-platform/pull/5", repo_settings=asdict(REPO))
+    newer = access_request(
+        id="r-new", pr_url="https://github.com/100xteam-ai/data-platform/pull/8", repo_settings={**asdict(REPO), "base_branch": "main"}
+    )
+    world.approved_on_ticket.return_value = [older, newer]
+    world.pr_merged.return_value = True
+    world.check_open_pr.return_value = None
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert "against the base branch `main`" in reply
+    world.open_pr.assert_not_called()
+
+
+def test_requests_on_a_pull_request_closed_with_its_deleted_branch_refuse_the_approval_instead_of_being_repointed_at_a_pull_request_without_their_rules(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-lost", pr_url=CLOSED_PR)]
+    world.check_open_pr.return_value = None
+    world.closed_urls.return_value = [CLOSED_PR]
+    world.branch_exists.return_value = False
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert "`r-lost`" in reply
+    assert "ticket's branch is gone" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.replace_urls.assert_not_called()
+
+
+@pytest.mark.parametrize("branch_exists, open_pr", [(False, None), (True, ("https://github.com/o/r/pull/9", 9))], ids=["branch-deleted", "open-pull-request"])
+def test_a_merged_pull_request_on_another_base_branch_blocks_nothing_when_there_is_no_branch_to_reuse_or_an_open_pull_request_covers_it(
+    world, branch_exists, open_pr
+):
+    world.approved_on_ticket.return_value = [MERGED_ON_OLD_BASE]
+    world.pr_merged.return_value = True
+    world.check_open_pr.return_value = open_pr
+    world.branch_exists.return_value = branch_exists
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    world.open_pr.assert_called_once()
+
+
+OLD = {"name": "data-platform", "base_branch": "main", "rules_path": "configs/old-rules.yaml", "service_principals_path": "configs/principals.yaml"}
+
+
+@pytest.mark.parametrize("earlier", [OLD, None], ids=["other-settings", "settings-never-recorded"])
+def test_an_earlier_request_on_the_ticket_approved_under_other_settings_refuses_the_approval_before_anything_is_created(world, earlier):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", repo_settings=earlier)]
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert "`r-old`" in reply
+    assert "approved under other `data-platform-repo` settings" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.replace_urls.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_a_closed_pull_request_replaced_after_a_settings_change_is_refused_too_instead_of_repointing_requests_that_would_then_refuse_to_cancel(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", pr_url=CLOSED_PR, repo_settings=OLD)]
+    world.closed_urls.return_value = [CLOSED_PR]
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert "approved under other" in reply
+    world.open_pr.assert_not_called()
+    world.replace_urls.assert_not_called()
+
+
+def test_an_earlier_request_whose_pull_request_is_merged_does_not_stop_a_later_approval_under_new_settings(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", pr_url=MERGED_PR, repo_settings=OLD)]
+    world.pr_merged.return_value = True
+
+    reply = review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    world.pr_merged.assert_called_once_with(OLD, MERGED_PR)
+    assert "approved by <@UREV>" in reply
+
+
+def test_earlier_requests_under_the_same_settings_are_not_looked_up_on_github(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-same", repo_settings=asdict(REPO))]
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    world.pr_merged.assert_not_called()
+
+
+def test_reactivating_a_principal_tells_the_reviewer_which_groups_it_kept_from_earlier_requests(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {
+            "displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1",
+            "groups": [{"display": "gpt-users"}, {"display": "group-a"}],
+        }  # fmt: skip
+
+    world.find_or_create.side_effect = reactivate
+
+    reply = review._approve(BOT, access_request(status="pending", groups=["gpt-users"]), "UREV")
+
+    assert ":warning:" in reply
+    assert "`group-a`" in reply
+    assert "`gpt-users`" not in reply
+
+
+def test_a_reactivated_principal_with_only_the_requested_groups_adds_no_warning(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "groups": [{"display": "gpt-users"}]}
+
+    world.find_or_create.side_effect = reactivate
+
+    reply = review._approve(BOT, access_request(status="pending", groups=["gpt-users"]), "UREV")
+
+    assert ":warning:" not in reply
+
+
+def test_the_retry_that_finishes_an_approval_which_reactivated_the_principal_still_warns_about_the_groups_it_kept(world):
+    # The first attempt reactivated sp-1 (flag and id recorded) and failed in the pull request; the retry finds it already active.
+    world.find_or_create.return_value = {
+        "displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "groups": [{"display": "group-a"}],
+    }  # fmt: skip
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id="sp-1", groups=["gpt-users"])
+
+    reply = review._approve(BOT, row, "UREV")
+
+    assert "`group-a`" in reply
+    world.record_principal.assert_not_called()
+    world.clear_flag.assert_not_called()
+
+
+def test_a_principal_that_was_already_active_adds_no_group_warning_even_with_other_groups(world):
+    world.find_or_create.return_value = {
+        "displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "groups": [{"display": "group-a"}],
+    }  # fmt: skip
+
+    row = access_request(status="pending", groups=["gpt-users"], service_principal_provisioned=False, service_principal_id=None)
+
+    reply = review._approve(BOT, row, "UREV")
+
+    assert ":warning:" not in reply
+
+
+def test_an_approval_opens_the_pull_request_with_the_settings_and_names_the_repository_in_its_reply(world):
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.base_emails.assert_called_once_with(REPO)
+    assert world.open_pr.call_args.args[0] == REPO
+    assert "data-platform's CI/CD" in reply
+    world.set_status.assert_called_once()
+
+
+def test_an_unreadable_base_branch_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.base_emails.side_effect = httpx.ConnectTimeout("github is down")
+
+    with pytest.raises(httpx.ConnectTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.find_or_create.assert_not_called()
+    world.mark_provisioned.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+NEW_PR = "https://github.com/100xteam-ai/data-platform/pull/9"
+CLOSED_PR = "https://github.com/100xteam-ai/data-platform/pull/3"
+MERGED_PR = "https://github.com/100xteam-ai/data-platform/pull/4"
+
+
+def test_requests_naming_a_pull_request_found_closed_follow_the_ticket_to_the_new_one(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", pr_url=CLOSED_PR), access_request(id="r-merged", pr_url=MERGED_PR)]
+    world.closed_urls.return_value = [CLOSED_PR]
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert world.closed_urls.call_args.args == (REPO, {CLOSED_PR, MERGED_PR})
+    world.replace_urls.assert_called_once_with("CENG-1689", [CLOSED_PR], NEW_PR)
+
+
+def test_requests_whose_pull_request_was_merged_keep_it_when_a_later_approval_opens_a_new_one(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-merged", pr_url=MERGED_PR)]
+    world.closed_urls.return_value = []
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    world.replace_urls.assert_not_called()
+
+
+def test_requests_already_naming_the_open_pull_request_are_not_repointed(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-same", pr_url=NEW_PR)]
+    world.closed_urls.return_value = [NEW_PR]  # whatever GitHub says, a request already on the pull request being used has nothing to repoint
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    world.replace_urls.assert_not_called()
+
+
+def test_a_github_failure_while_comparing_the_earlier_pull_requests_leaves_nothing_published_or_recorded(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", pr_url=CLOSED_PR)]
+    world.closed_urls.side_effect = httpx.HTTPError("503")
+
+    with pytest.raises(httpx.HTTPError):
+        review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    world.find_or_create.assert_not_called()
+    world.mark_provisioned.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.replace_urls.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_the_earlier_requests_are_repointed_before_the_approval_is_recorded(world):
+    world.approved_on_ticket.return_value = [access_request(id="r-old", pr_url=CLOSED_PR)]
+    world.closed_urls.return_value = [CLOSED_PR]
+    order = []
+    world.replace_urls.side_effect = lambda *a: order.append("repoint")
+    world.set_status.side_effect = lambda *a, **k: order.append("approved")
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    assert order == ["repoint", "approved"]
+
+
+def _body_of_the_opened_pull_request(world):
+    return world.open_pr.call_args.args[6]
+
+
+def test_the_pull_request_text_covers_the_requests_on_the_open_pull_request_and_not_those_of_an_earlier_merged_one(world):
+    world.approved_on_ticket.return_value = [
+        access_request(id="r-open", user_email="bob@example.com", display_name="svc-bob@example.com", pr_url=NEW_PR),
+        access_request(id="r-merged", user_email="carol@example.com", display_name="svc-carol@example.com", pr_url=MERGED_PR),
+    ]
+    world.check_open_pr.return_value = (NEW_PR, 9)
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    body = _body_of_the_opened_pull_request(world)
+    assert "bob@example.com" in body
+    assert "jane@example.com" in body
+    assert "carol@example.com" not in body
+
+
+def test_the_pull_request_text_covers_the_requests_of_a_closed_pull_request_it_replaces(world):
+    world.approved_on_ticket.return_value = [
+        access_request(id="r-closed", user_email="bob@example.com", display_name="svc-bob@example.com", pr_url=CLOSED_PR),
+        access_request(id="r-merged", user_email="carol@example.com", display_name="svc-carol@example.com", pr_url=MERGED_PR),
+    ]
+    world.check_open_pr.return_value = None
+    world.closed_urls.return_value = [CLOSED_PR]
+
+    review._approve(BOT, access_request(status="pending", ticket_id="CENG-1689"), "UREV")
+
+    body = _body_of_the_opened_pull_request(world)
+    assert "bob@example.com" in body
+    assert "carol@example.com" not in body
+
+
+def test_a_ticket_branch_without_the_rules_file_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.branch_lacks_rules.return_value = True
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "exists without `configs/rules.yaml`" in reply
+    world.find_or_create.assert_not_called()
+    world.mark_provisioned.assert_not_called()
+    world.add_to_groups.assert_not_called()
+    world.open_pr.assert_not_called()
+
+
+def test_the_pull_requests_are_compared_before_the_request_is_marked_approved(world):
+    order = []
+    world.closed_urls.side_effect = lambda *a: order.append("compare") or []
+    world.set_status.side_effect = lambda *a, **k: order.append("approved")
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert order == ["compare", "approved"]
+
+
+def test_the_principal_this_approval_made_is_recorded_by_id_right_after_the_change(world):
+    def change(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-new"}
+
+    world.find_or_create.side_effect = change
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.mark_provisioned.assert_called_once()
+    world.record_principal.assert_called_once_with("11111111-1111-4111-8111-111111111111", "sp-new")
+
+
+def test_a_retry_that_finds_a_replacement_principal_does_not_keep_the_flag_of_the_one_it_made_before(world):
+    # The first attempt made sp-1 (flag and id recorded) and failed; an administrator replaced it, so the retry finds sp-1's replacement.
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id="sp-1")
+    world.find_or_create.return_value = {"displayName": "svc-jane@example.com", "applicationId": "app-2", "id": "sp-2"}
+
+    review._approve(BOT, row, "UREV")
+
+    world.clear_flag.assert_called_once_with(row.id)
+    assert world.set_status.call_args.kwargs["service_principal_id"] == "sp-2"
+
+
+def test_a_retry_that_finds_the_principal_it_made_before_keeps_the_flag(world):
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id="sp-1")
+
+    review._approve(BOT, row, "UREV")
+
+    world.clear_flag.assert_not_called()
+
+
+def test_a_retry_whose_earlier_attempt_never_recorded_a_principal_id_does_not_claim_the_principal_and_tells_the_reviewer(world):
+    # The flag is written before the Databricks call: the call may have failed without changing anything and an administrator made the principal
+    # since, so a marked request with no recorded id proves nothing about the principal the retry finds.
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id=None)
+
+    reply = review._approve(BOT, row, "UREV")
+
+    world.clear_flag.assert_called_once_with(row.id)
+    world.record_principal.assert_not_called()
+    assert "will not count the principal as its own" in reply
+    assert world.set_status.call_args.kwargs["service_principal_id"] == "sp-1"
+
+
+def test_the_unknown_ownership_note_comes_with_the_groups_the_principal_kept(world):
+    world.find_or_create.return_value = {
+        "displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "groups": [{"display": "group-a"}],
+    }  # fmt: skip
+    row = access_request(status="pending", service_principal_provisioned=True, service_principal_id=None, groups=["gpt-users"])
+
+    reply = review._approve(BOT, row, "UREV")
+
+    assert "will not count the principal as its own" in reply
+    assert "`group-a`" in reply
+
+
+def test_a_first_approval_that_found_an_active_principal_has_no_flag_to_clear(world):
+    review._approve(BOT, access_request(status="pending", service_principal_provisioned=False, service_principal_id=None), "UREV")
+
+    world.clear_flag.assert_not_called()
+
+
+def test_the_approval_records_the_repository_settings_it_used(world):
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert world.set_status.call_args.kwargs["repo_settings"] == asdict(REPO)
+
+
+def test_a_principal_that_was_already_active_is_not_recorded_as_made_by_this_approval(world):
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.mark_provisioned.assert_not_called()
+    world.record_principal.assert_not_called()
+
+
+def test_an_approval_runs_under_the_lock_of_its_ticket_and_email(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=datetime(2099, 1, 1, tzinfo=UTC))
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "approve", "11111111-1111-4111-8111-111111111111")
+
+    world.lock.assert_called_once_with("CENG-1689", "jane@example.com")
+    assert reply.startswith("Request `11111111-1111-4111-8111-111111111111` approved")
+
+
+def test_an_approval_refuses_instead_of_waiting_when_another_decision_holds_the_ticket_or_the_email(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=datetime(2099, 1, 1, tzinfo=UTC))
+    world.lock.side_effect = DecisionBusyError("access_ticket:CENG-1689")
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "approve", "11111111-1111-4111-8111-111111111111")
+
+    assert "Another approval or cancel for ticket `CENG-1689` or for `jane@example.com` is running" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+
+
+def test_the_principal_is_recorded_as_made_by_this_request_before_it_is_changed(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=datetime(2099, 1, 1, tzinfo=UTC))
+
+    review.handle_review_decision(BOT, "C1", "1.0", "UREV", "approve", "11111111-1111-4111-8111-111111111111")
+
+    before_change = world.find_or_create.call_args.kwargs["before_change"]
+    before_change()
+    world.mark_provisioned.assert_called_once_with("11111111-1111-4111-8111-111111111111")
+
+
+REQUEST_ID = "11111111-1111-4111-8111-111111111111"
+OPEN = datetime(2099, 1, 1, tzinfo=UTC)
+
+
+def test_a_rejection_runs_under_the_lock_too(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=OPEN)
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "reject", REQUEST_ID)
+
+    world.lock.assert_called_once_with("CENG-1689", "jane@example.com")
+    world.set_status.assert_called_once_with(REQUEST_ID, "rejected")
+    assert reply == f"Request `{REQUEST_ID}` rejected by <@UREV>."
+
+
+def test_a_rejection_is_refused_while_an_approval_of_the_same_ticket_runs(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=OPEN)
+    world.lock.side_effect = DecisionBusyError("access_ticket:CENG-1689")
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "reject", REQUEST_ID)
+
+    assert "is running" in reply
+    world.set_status.assert_not_called()
+
+
+def test_a_request_decided_while_this_one_waited_for_the_lock_is_not_decided_again(world):
+    world.get_request.side_effect = [access_request(status="pending", expires_at=OPEN), access_request(status="approved", expires_at=OPEN)]
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "approve", REQUEST_ID)
+
+    assert "has already been approved" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+
+
+def test_a_rejection_after_an_approval_that_finished_in_between_changes_nothing(world):
+    world.get_request.side_effect = [access_request(status="pending", expires_at=OPEN), access_request(status="approved", expires_at=OPEN)]
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UREV", "reject", REQUEST_ID)
+
+    assert "has already been approved" in reply
+    world.set_status.assert_not_called()
+
+
+def test_a_user_who_is_no_reviewer_does_not_take_the_lock(world):
+    world.get_request.return_value = access_request(status="pending", expires_at=OPEN)
+
+    reply = review.handle_review_decision(BOT, "C1", "1.0", "UOTHER", "approve", REQUEST_ID)
+
+    assert reply == "You are not listed as a reviewer for this request."
+    world.lock.assert_not_called()

@@ -342,3 +342,54 @@ def test_a_review_decision_uses_the_same_placeholder():
     wiring.thinking_service.return_value.start.assert_called_once_with("C1", "1.0", BOT)
     thinking.stop.assert_called_once_with()
     slack.update_message.assert_called_once_with("C1", "placeholder-ts", "approved", token="xoxb-test")
+
+
+def test_a_cancel_that_names_no_request_of_the_thread_goes_to_the_agent_not_the_review_path():
+    with (
+        patch("worker.tasks.wiring", autospec=True) as wiring,
+        patch("worker.tasks.slack", autospec=True) as slack,
+        patch("worker.tasks.run_agent", autospec=True, return_value=AgentReply("removed the schedule")) as run_agent,
+        patch("worker.tasks.review.claims", autospec=True, return_value=False),
+        patch("worker.tasks.review.handle_review_decision", autospec=True) as handle,
+    ):
+        wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        with_placeholder(wiring)
+        slack.get_bot_user_id.return_value = "UBOT"
+        slack.split_message.side_effect = lambda text: [text]
+        tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text="<@UBOT> cancel 6f1c2a9e-1b7d-4c1e-9a55-3f0c2d7e8a11")
+
+    handle.assert_not_called()
+    run_agent.assert_called_once()
+
+
+def test_a_confirmed_cancel_is_handled_by_the_review_path_with_the_same_placeholder():
+    with (
+        patch("worker.tasks.wiring", autospec=True) as wiring,
+        patch("worker.tasks.slack", autospec=True) as slack,
+        patch("worker.tasks.review.handle_review_decision", autospec=True, return_value="cancelled") as handle,
+        patch("worker.tasks.record_thread_messages", autospec=True),
+        patch("worker.tasks.run_agent", autospec=True) as run_agent,
+    ):
+        wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        with_placeholder(wiring)
+        slack.get_bot_user_id.return_value = "UBOT"
+        tasks.reply_to_mention("C1", "1.0", "bot-a", user="UREV", text="<@UBOT> confirm cancel 6f1c2a9e-1b7d-4c1e-9a55-3f0c2d7e8a11")
+
+    handle.assert_called_once_with(BOT, "C1", "1.0", "UREV", "confirm cancel", "6f1c2a9e-1b7d-4c1e-9a55-3f0c2d7e8a11")
+    run_agent.assert_not_called()
+    slack.update_message.assert_called_once_with("C1", "placeholder-ts", "cancelled", token="xoxb-test")
+
+
+def test_several_request_ids_in_one_review_message_are_answered_with_a_prompt():
+    ids = "6f1c2a9e-1b7d-4c1e-9a55-3f0c2d7e8a11 7a2d3bf0-2c8e-4d2f-8b66-4a1d3e8f9b22"
+    with (
+        patch("worker.tasks.wiring", autospec=True) as wiring,
+        patch("worker.tasks.slack", autospec=True) as slack,
+        patch("worker.tasks.review.handle_review_decision", autospec=True) as handle,
+    ):
+        wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        slack.get_bot_user_id.return_value = "UBOT"
+        tasks.reply_to_mention("C1", "1.0", "bot-a", user="UREV", text=f"<@UBOT> approve {ids}")
+
+    handle.assert_not_called()
+    assert "one request id at a time" in slack.post_message.call_args.args[1]

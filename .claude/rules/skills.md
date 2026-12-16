@@ -24,6 +24,8 @@ Current skills:
 - `15_characters.md` — `list_characters` / `add_character` / `update_character` / `remove_character` tool usage (see architecture.md "Characters")
 - `16_channel_analysis.md` — `check_channel_access` / `read_channel_messages` / `read_channel_file` tool usage (see architecture.md "Channel Analysis")
 - `17_bot_settings.md` — `get_thinking_animation` / `update_thinking_animation` tool usage (see architecture.md "Thinking Animation")
+- `18_data_platform_repo.md` — not instructions for the model but **settings read by code**: the `config` block names the data-platform repository, its base branch and the two files the access-control pull requests edit (see architecture.md "Data Access Requests"). Keep it out of every bot's `settings.skills`
+- `19_access_request_review.md` — like 18, **read by code**: the text under its first `---` line is the system message of the model that reviews each submitted data access request against the existing rules and the synced locations / tags (see architecture.md "Data Access Requests"); edit it and sync to change what the review looks for. Keep it out of every bot's `settings.skills`
 
 ## Required Frontmatter
 

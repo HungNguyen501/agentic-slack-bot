@@ -10,14 +10,15 @@ def parse_emails(raw: str) -> list[str]:
             by validate_submission), not multiple emails.
 
     Returns:
-        Stripped, non-empty emails in first-seen order, deduplicated case-insensitively
-        (a repeated email typed twice shouldn't produce two separate requests).
+        Stripped, lower-cased, non-empty emails in first-seen order, deduplicated (a repeated
+        email typed twice, in any letter case, shouldn't produce two separate requests, and the
+        service principal name, the rule and the existing-rule comparison all use one spelling).
     """
     seen = set()
     emails = []
     for line in (raw or "").split("\n"):
-        email = line.strip()
-        if email and email.lower() not in seen:
-            seen.add(email.lower())
+        email = line.strip().lower()
+        if email and email not in seen:
+            seen.add(email)
             emails.append(email)
     return emails
