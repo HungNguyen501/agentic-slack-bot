@@ -107,9 +107,10 @@ def pointer_fixture():
         patch(f"{BASE}.principal_cache.upsert", autospec=True) as upsert,
         patch(f"{BASE}.principal_cache.delete", autospec=True) as delete,
         patch(f"{BASE}.principal_cache.set_active", autospec=True) as set_active,
+        patch(f"{BASE}.principal_cache.set_credentials_expire_time", autospec=True) as set_expiry,
         patch(f"{BASE}.get_service_principal", autospec=True, return_value=SP) as by_id,
     ):
-        yield type("Pointer", (), {"get": get, "upsert": upsert, "delete": delete, "set_active": set_active, "by_id": by_id})
+        yield type("Pointer", (), {"get": get, "upsert": upsert, "delete": delete, "set_active": set_active, "set_expiry": set_expiry, "by_id": by_id})
 
 
 def pointing_at(databricks_id="sp-1"):
@@ -182,3 +183,34 @@ def test_remember_inactive_marks_the_pointer_and_survives_a_database_failure(poi
 
     pointer.set_active.side_effect = PrincipalCacheError("OperationalError")
     service_principals.remember_inactive("jane@example.com")
+
+
+def test_a_reactivated_principal_has_its_recorded_credential_expiry_cleared_before_it_is_reactivated(pointer):
+    order = []
+    pointer.set_expiry.side_effect = lambda *a: order.append(("clear", a))
+    inactive = {**SP, "active": False}
+
+    with (
+        find(inactive),
+        patch(f"{BASE}.set_service_principal_active", autospec=True, side_effect=lambda *a: order.append(("activate", a))),
+    ):
+        service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
+
+    assert order == [("clear", ("jane@example.com", "sp-1", None)), ("activate", ("sp-1", True))]
+
+
+def test_a_reactivation_whose_expiry_cannot_be_cleared_changes_nothing(pointer):
+    pointer.set_expiry.side_effect = PrincipalCacheError("OperationalError")
+    inactive = {**SP, "active": False}
+
+    with find(inactive), patch(f"{BASE}.set_service_principal_active", autospec=True) as activate, pytest.raises(PrincipalCacheError):
+        service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
+
+    activate.assert_not_called()
+
+
+def test_an_active_principal_keeps_its_recorded_credential_expiry(pointer):
+    with find(SP):
+        service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
+
+    pointer.set_expiry.assert_not_called()

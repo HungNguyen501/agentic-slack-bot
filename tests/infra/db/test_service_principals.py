@@ -87,6 +87,24 @@ def test_a_database_failure_is_a_cache_error(call):
             call()
 
 
+def test_every_query_runs_after_the_statement_and_lock_timeouts_are_set_for_its_transaction():
+    with connected() as cur:
+        service_principals.delete("jane@example.com")
+
+    first, last = cur.execute.call_args_list[0], cur.execute.call_args_list[-1]
+    assert "set_config('statement_timeout'" in first.args[0]
+    assert "set_config('lock_timeout'" in first.args[0]
+    assert first.args[1] == ("5000", "3000")
+    assert last.args[0].startswith("DELETE")
+
+
+def test_a_query_cancelled_by_a_timeout_is_a_cache_error():
+    with connected() as cur:
+        cur.execute.side_effect = [None, psycopg.errors.LockNotAvailable("lock timeout")]
+        with pytest.raises(PrincipalCacheError):
+            service_principals.upsert("a@b.com", "svc-a@b.com", "app", "sp", True)
+
+
 def test_the_pointer_gives_up_on_a_connection_that_does_not_open():
     with (
         patch("infra.db.service_principals.connect", autospec=True, side_effect=psycopg.OperationalError("timeout")) as connect,

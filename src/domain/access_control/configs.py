@@ -124,6 +124,10 @@ class AccessControlConfigs:
     CREDENTIAL_SCOPE = "service-principal-credentials"
     CREDENTIAL_REPLY_FIELDS = ("id", "secret", "secret_hash", "status", "create_time", "update_time", "expire_time")
     PRINCIPAL_CACHE_CONNECT_TIMEOUT_SECONDS = 5
+    # Set for the transaction of each pointer query (`set_config(..., true)`, not a startup option, which Supabase's pooler refuses), so a
+    # query or a lock wait that hangs is cancelled and the caller carries on without the pointer.
+    PRINCIPAL_CACHE_STATEMENT_TIMEOUT_MS = 5000
+    PRINCIPAL_CACHE_LOCK_TIMEOUT_MS = 3000
     APPROVE_CREDENTIALS_NOT_STORED = (
         "Cannot approve `{id}`: the credentials of the service principal could not be stored in the Databricks secret scope `{scope}` ({detail}). "
         "The request is still pending and no pull request was opened. Check that the scope exists and the bot may write to it, then approve again."

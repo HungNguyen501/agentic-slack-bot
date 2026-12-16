@@ -97,6 +97,9 @@ def find_or_create_service_principal(email: str, before_change: Callable[[], Non
 
     The Supabase pointer only saves the listing: the principal it names is read from Databricks by id, so existence, `active` and groups are
     always Databricks's. A pointer that is missing, unreadable or stale falls back to the listing and is written again.
+
+    Raises:
+        PrincipalCacheError: The recorded credential expiry could not be cleared before reactivating a principal (nothing was changed).
     """
     display_name = f"svc-{email}"
     sp = _find_via_pointer(email, display_name) or find_service_principal_by_email(email)
@@ -106,6 +109,9 @@ def find_or_create_service_principal(email: str, before_change: Callable[[], Non
         log.info("Created service principal %s (id=%s)", display_name, sp.get("id"))
     elif sp.get("active") is False:
         before_change()
+        # A reactivated principal needs a new secret, and the expiry recorded for its last one would make a retry skip it if the write that
+        # follows fails. Cleared before the change, so it must succeed: with it unreadable the approval stops here, with nothing changed.
+        principal_cache.set_credentials_expire_time(email, sp["id"], None)
         set_service_principal_active(sp["id"], True)
         sp = {**sp, "active": True}
         log.info("Reactivated service principal %s (id=%s)", display_name, sp.get("id"))

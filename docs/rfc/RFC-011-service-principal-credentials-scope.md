@@ -244,6 +244,9 @@ Release checklist (needs a person or another machine):
 - The Supabase pointer's failures are one domain error, `PrincipalCacheError` (raised by `infra/db/service_principals.py`, caught by the services), so no service imports the database driver. Every pointer read or write that fails is logged and the approval or cancel goes on.
 - A pointer whose principal answers with another display name than `svc-<email>` is treated like a 404: the row is dropped and the listing decides. Not in the first draft; it costs nothing and stops a reused id from pointing at a stranger's principal.
 - The expiry the store step reads is used only when the row's `databricks_id` is the principal's current id; a row of another id counts as "none stored".
+- Key charset: Databricks's put-secret reference lists a key as letters, digits, dashes, underscores and periods, so `svc-<email>` should be refused for its `@`. A write of `svc-hung.test236@xx.com` to a real workspace was accepted and shows in `databricks secrets list-secrets service-principal-credentials` (hungnguyen, 2026-12-16), so the key stays the display name. A `+`, or a key over 128 characters, is untried (PRD-003 Q13).
+- A reactivated principal keeps the same Databricks id, so its row kept the expiry of its old secret: a write that failed after the reactivation would have been skipped by the retry (the principal is then active, `changed_now` false, the old expiry valid). The expiry is now cleared before the reactivation (`find_or_create_service_principal`), and that clearing must succeed: a `PrincipalCacheError` there stops the approval before anything changes. This is the one pointer write that is not best-effort.
+- Each pointer query runs in a transaction with `statement_timeout` 5 s and `lock_timeout` 3 s set by `set_config(..., true)` (a startup `options` parameter is refused by Supabase's pooler), and the connection gives up after 5 s, so a hung or locked query is cancelled and the caller carries on without the pointer.
 - The write goes after group membership and before the pull request, in `review._approve`, not inside `_resolve_service_principal`, so a failed write leaves a reply and not an exception.
 
 ## 12. Revision log
@@ -255,3 +258,4 @@ Release checklist (needs a person or another machine):
 | 2026-12-16 | The column is `credentials_expire_time`, the expiry Databricks returned at creation, replacing `credentials_stored_at`: an approval also writes when the recorded expiry has passed (AC-2, AC-4, R9 reworded) | hungnguyen's answer to the question about R9 |
 | 2026-12-16 | Status Accepted; Decision filled; the needed-by of R3 and R4 moved from "before accept" to "before release" | Approval by hungnguyen |
 | 2026-12-16 | Implementation notes added from the code | Implementation |
+| 2026-12-16 | Implementation notes: key charset, expiry cleared before a reactivation, query time limits | Code review findings; hungnguyen's test of a key with `@` |
