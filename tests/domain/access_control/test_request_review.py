@@ -65,7 +65,18 @@ def test_review_input_holds_the_shared_fields_each_persons_rules_the_company_and
     assert data["shared"] == {**FIELDS}
     assert [r["user_email"] for r in data["requests"][0]["existing_rules"]] == ["jane@example.com"]
     assert data["requests"][0]["existing_rules_total"] == 1
-    assert data["company"] == {"known": True, "locations": ["Clinton", "Denver"], "market_codes": ["CO"], "all_tags": ["sales"]}
+    assert data["company"] == {
+        "known": True,
+        "allowed_value_is_a_location_of_it": True,
+        "allowed_value_is_a_market_code_of_it": False,
+        "allowed_value_is_a_location_of": ["acme_com"],
+        "allowed_value_is_a_market_code_of": [],
+        "tags_not_in_the_synced_tags": [],
+        "lists_cut": False,
+        "locations": ["Clinton", "Denver"],
+        "market_codes": ["CO"],
+        "all_tags": ["sales"],
+    }
     assert len(data["company_rules"]) == 1
     assert "user_email" not in data["company_rules"][0]
     assert "bob@example.com" not in json.dumps(data)
@@ -78,7 +89,8 @@ def test_review_input_holds_the_shared_fields_each_persons_rules_the_company_and
 def test_review_input_says_when_the_company_key_is_not_in_the_synced_locations():
     data = json.loads(build_review_input({**FIELDS, "scope_value": "ghost_com"}, ["jane@example.com"], [], LOCATIONS, TAGS))
 
-    assert data["company"] == {"known": False, "locations": [], "market_codes": [], "all_tags": ["sales"]}
+    assert data["company"]["known"] is False
+    assert (data["company"]["locations"], data["company"]["market_codes"], data["company"]["all_tags"]) == ([], [], ["sales"])
 
 
 def test_review_input_bounds_the_rules_and_the_length_of_every_value(monkeypatch):
@@ -180,3 +192,21 @@ def test_a_valid_email_longer_than_the_text_limit_still_matches_its_rules_and_th
     assert data["requests"][0]["user_email"] == email
     assert data["requests"][0]["existing_rules_total"] == 1
     assert parse_review({"reviews": [{"user_email": email, "notes": ["note"]}]}, [email]) == {email: ["note"]}
+
+
+def test_the_answers_about_the_requested_value_are_computed_over_the_complete_data_not_the_cut_lists(monkeypatch):
+    monkeypatch.setattr("domain.access_control.request_review._REFERENCE_MAX", 3)
+    rows = [{"company_key": "acme_com", "location": f"Store {n:02d}", "location_market": "CO"} for n in range(10)]
+    rows.append({"company_key": "beta_com", "location": "Store 09", "location_market": "MI"})
+    fields = {**FIELDS, "allowed_value": "Store 09", "tags": ["sales", "ghost"]}
+
+    company = json.loads(build_review_input(fields, ["jane@example.com"], [], rows, TAGS))["company"]
+
+    assert company["locations"] == ["Store 00", "Store 01", "Store 02"] and company["lists_cut"] is True
+    assert company["allowed_value_is_a_location_of_it"] is True
+    assert company["allowed_value_is_a_location_of"] == ["acme_com", "beta_com"]
+    assert company["tags_not_in_the_synced_tags"] == ["ghost"]
+
+
+def test_the_lists_are_not_marked_cut_when_they_are_complete():
+    assert json.loads(build_review_input(FIELDS, ["jane@example.com"], [], LOCATIONS, TAGS))["company"]["lists_cut"] is False
