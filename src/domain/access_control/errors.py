@@ -18,6 +18,20 @@ class ServicePrincipalNotFoundError(Exception):
     """The workspace has no service principal with the recorded id (an administrator deleted it)."""
 
 
+class CredentialStoreError(Exception):
+    """The credentials of a service principal could not be created or written to the Databricks secret scope; the message names the status or
+    the step and never carries the secret or a response body."""
+
+
+class CredentialStoreUncertainError(CredentialStoreError):
+    """A write to the secret scope that may or may not have happened (a timeout, a lost reply, a server error): the secret just created must
+    not be revoked, since the key may already hold it."""
+
+
+class PrincipalCacheError(Exception):
+    """The Supabase pointer to a service principal could not be read or written. It is a cache, so callers carry on without it."""
+
+
 class PullRequestBaseError(Exception):
     """A ticket's open pull request targets another base branch than the settings name now."""
 

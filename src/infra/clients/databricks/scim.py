@@ -64,6 +64,27 @@ def list_scim_resources(resource_path: str, timeout: float = 30.0, total_timeout
     return resources
 
 
+def _principal_url(service_principal_id: str) -> str:
+    return f"{DatabricksConfigs.HOST}/api/2.0/preview/scim/v2/ServicePrincipals/{service_principal_id}"
+
+
+def get_service_principal(service_principal_id: str) -> dict:
+    """Read one workspace service principal by its SCIM id (displayName, applicationId, active and its groups).
+
+    Raises:
+        ServicePrincipalNotFoundError: The workspace has no service principal with this id.
+    """
+    resp = httpx.get(
+        _principal_url(service_principal_id),
+        headers=auth_headers(),
+        timeout=30.0,
+    )
+    if resp.status_code == 404:
+        raise ServicePrincipalNotFoundError(service_principal_id)
+    raise_for_status_with_body(resp)
+    return resp.json()
+
+
 def create_service_principal(display_name: str) -> dict:
     """Create a new service principal in the workspace."""
     resp = httpx.post(
@@ -108,7 +129,7 @@ def set_service_principal_active(service_principal_id: str, active: bool) -> Non
         ServicePrincipalNotFoundError: The workspace has no service principal with this id.
     """
     resp = httpx.patch(
-        f"{DatabricksConfigs.HOST}/api/2.0/preview/scim/v2/ServicePrincipals/{service_principal_id}",
+        _principal_url(service_principal_id),
         headers={**auth_headers(), "Content-Type": "application/json"},
         json={
             "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],

@@ -36,6 +36,7 @@ def world_fixture():
         "rule_in_merged": "data_platform_repo.rule_in_merged_pull_request",
         "check_retained": "data_platform_repo.check_retained_rules",
         "deactivate": "service_principals.deactivate_service_principal",
+        "remember_inactive": "service_principals.remember_inactive",
         "list_principals": "service_principals.list_service_principals",
     }
     with ExitStack() as stack:
@@ -149,6 +150,7 @@ def test_the_only_request_on_a_ticket_removes_its_rule_deactivates_its_principal
     assert world.remove_rule.call_args.args[3] == "jane@example.com"
     assert world.remove_rule.call_args.args[4] == []
     world.deactivate.assert_called_once_with("sp-1")
+    world.remember_inactive.assert_called_once_with("jane@example.com")
     world.discard_branch.assert_called_once_with(REPO, "CENG-1689", 287, close_pull_request=True)
     world.refresh.assert_not_called()
     world.mark_cancelled.assert_called_once_with(ID, "UREV")

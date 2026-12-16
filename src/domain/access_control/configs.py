@@ -31,9 +31,8 @@ class AccessControlConfigs:
     # Slack allows 75 characters of option text and of an option group's label.
     OPTION_TEXT_MAX = 75
 
-    EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     # What the data access form accepts as an email: a plain address, so a stray character such as the ")" of a pasted "(name@x.com)" is refused
-    # instead of becoming the name of a service principal. EMAIL_PATTERN stays as it is for generate_service_principal_secret.
+    # instead of becoming the name of a service principal.
     FORM_EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$")
 
     # A Linear ticket id: a team key (letters and digits, starting with a letter) and a number; spaces around the dash are tolerated.
@@ -118,6 +117,24 @@ class AccessControlConfigs:
         "Can't approve `{id}`: request(s) {others} already on ticket `{ticket}` were approved under other `data-platform-repo` settings than the "
         "skill names now, and one ticket is one pull request edited under one set of settings. Nothing was changed. Put the old settings back, "
         "or finish or cancel those requests first, then approve again."
+    )
+    # Where the secret of a service principal goes (RFC-011): the key is the principal's display name, the value the JSON built from these fields
+    # of Databricks's creation reply plus the three the bot adds. The Supabase pointer to the principal is a cache, so a connection to it gives up
+    # after this long instead of holding an approval up.
+    CREDENTIAL_SCOPE = "service-principal-credentials"
+    CREDENTIAL_REPLY_FIELDS = ("id", "secret", "secret_hash", "status", "create_time", "update_time", "expire_time")
+    PRINCIPAL_CACHE_CONNECT_TIMEOUT_SECONDS = 5
+    # Set for the transaction of each pointer query (`set_config(..., true)`, not a startup option, which Supabase's pooler refuses), so a
+    # query or a lock wait that hangs is cancelled and the caller carries on without the pointer.
+    PRINCIPAL_CACHE_STATEMENT_TIMEOUT_MS = 5000
+    PRINCIPAL_CACHE_LOCK_TIMEOUT_MS = 3000
+    APPROVE_CREDENTIALS_NOT_STORED = (
+        "Cannot approve `{id}`: the credentials of the service principal could not be stored in the Databricks secret scope `{scope}` ({detail}). "
+        "The request is still pending and no pull request was opened. Check that the scope exists and the bot may write to it, then approve again."
+    )
+    APPROVE_STILL_ACTIVE = (
+        "\n:warning: `{name}` may still be active: the bot could not deactivate it after this failure. Deactivate it in Databricks if it should "
+        "not be used yet."
     )
     APPROVE_REACTIVATED_GROUPS = (
         "\n:warning: `{name}` was inactive and is active again; it is still a member of {kept} from earlier requests (cancelling a request leaves "

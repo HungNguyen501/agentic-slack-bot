@@ -70,6 +70,7 @@ def _confirm(bot: BotConfig, thread_ts: str, user_id: str | None, request_id: st
         return refusal
     if plan.deactivate_principal:
         service_principals.deactivate_service_principal(row.service_principal_id)
+        service_principals.remember_inactive(row.user_email)
     if not plan.close_pull_request and pr_state == "open" and plan.pr_number is not None:
         _refresh_pull_request(repo, row, plan.pr_number)
 

@@ -13,7 +13,7 @@ from domain.access_control.access_control_rules import format_rules_entry, forma
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import DecisionBusyError, PullRequestBaseError
+from domain.access_control.errors import CredentialStoreError, DecisionBusyError, PullRequestBaseError
 from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
@@ -23,12 +23,13 @@ from infra.db.access_requests import (
     decision_lock,
     get_access_request,
     list_approved_access_requests,
+    list_approved_by_email,
     mark_provisioned,
     record_principal_id,
     replace_ticket_pr_urls,
     update_access_request_status,
 )
-from service.access_control import cancel, data_platform_repo, principals, service_principals
+from service.access_control import cancel, data_platform_repo, principals, service_principal_credentials, service_principals
 from service.access_control.verified import to_verified
 from shared.configs import GithubConfigs
 
@@ -181,18 +182,25 @@ def _decide(bot: BotConfig, thread_ts: str, user_id: str | None, decision: str, 
 
 @dataclass(frozen=True)
 class _Resolved:
-    """The principal a rule is written for: its display name, the principal (applicationId or email), the service principal id (None for a
-    user) and, when the approval reactivated a principal, a note on the group memberships it kept."""
+    """The principal a rule is written for: its display name, the principal (applicationId or email), the service principal's SCIM resource
+    (None for a user), a note on the group memberships a reactivated principal kept, whether this attempt created or reactivated the principal
+    (`changed_now`) and whether the request owns it, so a failed approval may deactivate it (`owned`)."""
 
     display_name: str
     principal: str
-    service_principal_id: str | None
+    service_principal: dict | None = None
     warning: str = ""
+    changed_now: bool = False
+    owned: bool = False
+
+    @property
+    def service_principal_id(self) -> str | None:
+        return self.service_principal["id"] if self.service_principal else None
 
 
 def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
-    """Resolve the principal, open the data-platform PR, and mark the request approved. Everything that can refuse runs first (`_preflight`),
-    before the principal is touched."""
+    """Resolve the principal, store a service principal's credentials, add its groups, open the data-platform PR, and mark the request approved.
+    Everything that can refuse runs first (`_preflight`), before the principal is touched."""
     preflight = _preflight(bot, row)
     if isinstance(preflight, str):
         return preflight
@@ -200,6 +208,10 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     resolved = _resolve_principal(row)
     if isinstance(resolved, str):
         return resolved
+    if resolved.service_principal is not None:
+        refusal = _store_credentials_and_grant(row, resolved)
+        if refusal:
+            return refusal
     pr_url = _publish(preflight, row, resolved)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
@@ -348,6 +360,51 @@ def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> st
     return pr_url
 
 
+def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str | None:
+    """Store the credentials of the request's service principal, then add it to the requested groups. Returns the reply that refuses the
+    approval, or None.
+
+    Before the pull request: a failure leaves the request pending and nothing opened, and the retry finds no expiry recorded and stores
+    again. A principal this request owns (this attempt created or reactivated it, or an earlier attempt of it did) is deactivated again, on
+    any failure of either step (the groups too, which are added only once the credentials are stored), so a failed approval does not leave it
+    usable (a reactivated one may still hold secrets that have not expired).
+    """
+    try:
+        service_principal_credentials.store_credentials(
+            row.user_email, resolved.service_principal_id, resolved.display_name, resolved.principal, resolved.changed_now
+        )
+        service_principals.add_to_groups(resolved.service_principal, row.groups)
+    except CredentialStoreError as exc:
+        log.warning("Credentials of %s not stored for request %s: %s", resolved.display_name, row.id, exc)
+        reply = AccessControlConfigs.APPROVE_CREDENTIALS_NOT_STORED.format(id=row.id, scope=AccessControlConfigs.CREDENTIAL_SCOPE, detail=exc)
+        if not _deactivate_again(row, resolved):
+            reply += AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
+        return reply
+    except Exception:
+        _deactivate_again(row, resolved)
+        raise
+    return None
+
+
+def _deactivate_again(row: AccessRequest, resolved: _Resolved) -> bool:
+    """Undo what the failed attempt may have made usable: deactivate a principal the request owns (see `_Resolved.owned`), unless another
+    approved request for the same email uses it. Returns False when the principal may still be active because the undo itself failed: the
+    caller's own error is the one to report, so a failure here is logged and not raised."""
+    if not resolved.owned:
+        return True
+    try:
+        others = list_approved_by_email(row.user_email, row.id)
+        if any(r.principal_type == "Service principals" and r.service_principal_id in (None, resolved.service_principal_id) for r in others):
+            log.info("Not deactivating %s after a failed approval of %s: another approved request uses it", resolved.display_name, row.id)
+            return True
+        service_principals.deactivate_service_principal(resolved.service_principal_id)
+    except Exception:
+        log.exception("Could not deactivate %s after a failed approval of %s", resolved.display_name, row.id)
+        return False
+    service_principals.remember_inactive(row.user_email)
+    return True
+
+
 def _resolve_principal(row: AccessRequest) -> _Resolved | str:
     """The principal the rule is written for, creating the service principal when the request asks for one, or the reply that refuses the
     approval."""
@@ -363,11 +420,12 @@ def _resolve_principal(row: AccessRequest) -> _Resolved | str:
             f"Cannot approve `{row.id}` — user `{row.user_email}` still doesn't exist in Databricks. "
             "Verify the email and try approving again once it does."
         )
-    return _Resolved(record.get("userName", row.user_email), row.user_email, None)
+    return _Resolved(record.get("userName", row.user_email), row.user_email)
 
 
 def _resolve_service_principal(row: AccessRequest) -> _Resolved:
-    """Find, create or reactivate the request's service principal, record whether this approval made it, and add it to the requested groups."""
+    """Find, create or reactivate the request's service principal and record whether this approval made it. The groups are added later, once
+    its credentials are stored (`_store_credentials_and_grant`)."""
     # The record says this approval made the principal before it does (a failure in between would otherwise leave a retry finding it
     # active, and a later cancel would never deactivate it). A failed approval may leave the flag set; it counts only once approved.
     changed = []
@@ -377,9 +435,11 @@ def _resolve_service_principal(row: AccessRequest) -> _Resolved:
         mark_provisioned(row.id)
 
     sp = service_principals.find_or_create_service_principal(row.user_email, before_change=before_change)
+    # Owned: this attempt changed the principal, or an earlier attempt of this very request did (flag and id recorded) and its cleanup may not
+    # have run. A principal that was already active and is not marked for this request is not ours to deactivate.
+    owned = bool(changed) or (row.service_principal_provisioned and row.service_principal_id == sp["id"])
     warning = _record_ownership(row, sp, bool(changed))
-    service_principals.add_to_groups(sp, row.groups)
-    return _Resolved(sp["displayName"], sp["applicationId"], sp["id"], warning)
+    return _Resolved(sp["displayName"], sp["applicationId"], sp, warning, bool(changed), owned)
 
 
 def _record_ownership(row: AccessRequest, sp: dict, changed: bool) -> str:

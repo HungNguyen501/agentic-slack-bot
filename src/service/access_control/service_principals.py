@@ -1,4 +1,4 @@
-"""Databricks workspace SCIM writes: create service principals and manage group membership.
+"""Databricks workspace SCIM writes: create service principals and manage group membership, and the Supabase pointer to the principals.
 
 Like principals.py, real HTTP/transport failures propagate (RQ's retry/failure handling) rather
 than being swallowed — this is called from the reviewer-approval workflow, not the LLM tool layer.
@@ -6,8 +6,9 @@ than being swallowed — this is called from the reviewer-approval workflow, not
 import logging
 from collections.abc import Callable
 
-from domain.access_control.errors import ServicePrincipalNotFoundError
-from infra.clients.databricks import add_group_member, create_service_principal, list_scim_resources, set_service_principal_active
+from domain.access_control.errors import PrincipalCacheError, ServicePrincipalNotFoundError
+from infra.clients.databricks import add_group_member, create_service_principal, get_service_principal, list_scim_resources, set_service_principal_active
+from infra.db import service_principals as principal_cache
 from service.access_control.principals import find_service_principal_by_email
 
 log = logging.getLogger("service.access_control.service_principals")
@@ -43,6 +44,44 @@ def _find_group_ids(group_names: list[str]) -> dict[str, str]:
     return resolved
 
 
+def _find_via_pointer(email: str, display_name: str) -> dict | None:
+    """The principal the Supabase pointer names, read from Databricks by id (live `active` and groups), or None when there is no pointer, it is
+    unreadable, or the principal it names is gone or no longer has this display name (the stale pointer is dropped)."""
+    try:
+        cached = principal_cache.get(email)
+    except PrincipalCacheError:
+        log.warning("Could not read the service principal pointer of %s; listing the workspace instead", email)
+        return None
+    if cached is None:
+        return None
+    try:
+        sp = get_service_principal(cached.databricks_id)
+    except ServicePrincipalNotFoundError:
+        sp = None
+    if sp is not None and str(sp.get("displayName", "")).lower() == display_name.lower():
+        return sp
+    try:
+        principal_cache.delete(email)
+    except PrincipalCacheError:
+        log.warning("Could not drop the stale service principal pointer of %s", email)
+    return None
+
+
+def _remember(email: str, sp: dict) -> None:
+    try:
+        principal_cache.upsert(email, sp["displayName"], sp["applicationId"], sp["id"], sp.get("active") is not False)
+    except PrincipalCacheError:
+        log.warning("Could not record the service principal pointer of %s", email)
+
+
+def remember_inactive(email: str) -> None:
+    """Record in the pointer that the email's principal is inactive. A failure is only logged: Databricks is what decides."""
+    try:
+        principal_cache.set_active(email, False)
+    except PrincipalCacheError:
+        log.warning("Could not mark the service principal pointer of %s inactive", email)
+
+
 def find_or_create_service_principal(email: str, before_change: Callable[[], None]) -> dict:
     """Find the "svc-<email>" service principal and make sure it is active, creating it if it doesn't exist.
 
@@ -55,18 +94,28 @@ def find_or_create_service_principal(email: str, before_change: Callable[[], Non
 
     Returns:
         The service principal's SCIM resource (id, applicationId, displayName, ...).
+
+    The Supabase pointer only saves the listing: the principal it names is read from Databricks by id, so existence, `active` and groups are
+    always Databricks's. A pointer that is missing, unreadable or stale falls back to the listing and is written again.
+
+    Raises:
+        PrincipalCacheError: The recorded credential expiry could not be cleared before reactivating a principal (nothing was changed).
     """
     display_name = f"svc-{email}"
-    sp = find_service_principal_by_email(email)
+    sp = _find_via_pointer(email, display_name) or find_service_principal_by_email(email)
     if sp is None:
         before_change()
         sp = create_service_principal(display_name)
         log.info("Created service principal %s (id=%s)", display_name, sp.get("id"))
     elif sp.get("active") is False:
         before_change()
+        # A reactivated principal needs a new secret, and the expiry recorded for its last one would make a retry skip it if the write that
+        # follows fails. Cleared before the change, so it must succeed: with it unreadable the approval stops here, with nothing changed.
+        principal_cache.set_credentials_expire_time(email, sp["id"], None)
         set_service_principal_active(sp["id"], True)
         sp = {**sp, "active": True}
         log.info("Reactivated service principal %s (id=%s)", display_name, sp.get("id"))
+    _remember(email, sp)
     return sp
 
 

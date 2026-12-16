@@ -214,7 +214,7 @@ def test_after_channel_content_was_read_only_read_only_tools_are_offered():
     every = {tool["name"] for tool in get_agent_tools()}
     read_only = {tool["name"] for tool in get_agent_tools(read_only=True)}
 
-    writes = {"remove_schedule", "add_character", "schedule_pr_reminder", "check_pr_approvals", "request_data_access", "generate_service_principal_secret"}
+    writes = {"remove_schedule", "add_character", "schedule_pr_reminder", "check_pr_approvals", "request_data_access"}
     assert writes <= every - read_only
     assert "execute_query" in every - read_only
     assert read_only == ToolPolicy.READ_ONLY_TOOLS

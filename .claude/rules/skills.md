@@ -18,7 +18,7 @@ Current skills:
 - `09_schedules.md` — schedule CRUD + admin checks
 - `10_semantic.md` — semantic metric views
 - `11_data_access_requests.md` — `request_data_access` tool usage (submitting a new request; not the reviewer approve/reject flow, which bypasses skills/routing entirely — see architecture.md "Data Access Requests")
-- `12_service_principal_secrets.md` — `generate_service_principal_secret` tool usage (see architecture.md "Service Principal Secrets")
+- `12` — retired (RFC-011): the tool it described no longer exists; the number is not reused
 - `13_pr_reminders.md` — `check_pr_approvals` / `schedule_pr_reminder` tool usage (see architecture.md "PR Review Reminders")
 - `14_dataset_sync.md` — `list_synced_datasets` / `sync_dataset` / `schedule_dataset_sync` tool usage (see architecture.md "Synced Datasets")
 - `15_characters.md` — `list_characters` / `add_character` / `update_character` / `remove_character` tool usage (see architecture.md "Characters")

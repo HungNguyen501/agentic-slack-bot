@@ -16,7 +16,7 @@ src/
     clients/            external systems: Slack, GitHub, Databricks, OpenAI, and the adapters built on them
     cache/              Redis: the shared client, keys written by the app
     files/              reading files: Slack attachments (PDF, Excel, HTML, CSV) and the character seed files
-  shared/               env-backed settings (`configs.py`), cron and crypto helpers; no rules
+  shared/               env-backed settings (`configs.py`), cron helpers; no rules
   resources/            data shipped in the image, not code: `skills/` (agent skill files) and `characters/` (seed files)
   receiver/ worker/ scheduler/    service entry points: transport glue + that service's composition root (`wiring.py`)
 tests/                  mirrors src
@@ -28,7 +28,7 @@ tests/                  mirrors src
 | `service/` | Use cases: orchestration, permission decisions, the transaction or lock span, calls to `infra` (stores, clients) and to ports | Import `api`, web or Slack payload types, parse tool arguments, read env vars |
 | `domain/` | Frozen dataclasses, errors, ports, pure rules (limits, status buckets, wording, validation, counting), the feature's `<Feature>Configs` | Import `openai`, `redis`, `psycopg`, `httpx`, `slack_sdk`, `infra`, `service`, `api`; do I/O; read env vars |
 | `infra/` | All SQL, all HTTP / SDK calls, all Redis keys, file parsing; translating driver errors to domain errors and rows / payloads to domain types | Make business decisions, import `service` or `api`, call another feature's use case |
-| `shared/` | Settings read from the environment, cron / crypto helpers | Hold a feature's rule, limit or wording; import any other layer |
+| `shared/` | Settings read from the environment, cron helpers | Hold a feature's rule, limit or wording; import any other layer |
 
 Entry points (`receiver/app.py`, `worker/tasks.py`, `scheduler/app.py`, `worker/seed_characters.py`) sit at the rank of `api/`: verify, decode, enqueue or call a handler or service. `wiring.py` in each is that service's **composition root** (the skill's `main`): the only place that constructs an `infra` class and passes it to a service.
 
@@ -96,6 +96,6 @@ The tree was migrated from the earlier feature-first layout (`src/<feature>/{pre
 Known deviations, each frozen in `pyproject.toml` and a candidate for its own change:
 
 - `receiver/app.py` calls `infra/clients/slack.py` (the receiver's documented `views.open` exception) and `worker/tasks.py` calls `infra/clients/slack.py` (the Slack UX of a reply) and `infra/cache/chat_history.py` directly; they should go through a service. These three imports are the `ignore_imports` of the entry-point contract.
-- Services that call an `infra` module directly instead of through a port: `service/pr_reminders.py` (it holds a module-level `SupabaseScheduleRepository`), `service/access_control/*`, `service/agent/*`, `service/skills/*`, `service/service_principal_secrets.py`, `service/access_control/request_form.py` (Slack and Redis). The skill allows it; add a port when a test needs a fake, and move the module-level repository to the wiring then.
+- Services that call an `infra` module directly instead of through a port: `service/pr_reminders.py` (it holds a module-level `SupabaseScheduleRepository`), `service/access_control/*`, `service/agent/*`, `service/skills/*`, `service/access_control/request_form.py` (Slack and Redis). The skill allows it; add a port when a test needs a fake, and move the module-level repository to the wiring then.
 - `shared/configs.py` still holds the agent tool schemas (`AgentConfigs.TOOLS`) and a PR reminder's `ReminderConfig` / `ReminderMessages`; they belong with the agent and `domain/pr_reminders/` and move there in their own change.
 - Logger names are the old dotted module names in places (`bots.tools`, `agent`); they are operational identifiers, not imports.

@@ -31,7 +31,7 @@ Multiple independent bots (one per Slack workspace or use-case) are supported. A
 | `src/domain/` | Pure code per feature: models, errors, ports, rules (limits, wording, validation, counting) and each feature's configs class. No I/O. |
 | `src/infra/` | Everything that touches the outside world, by technology: `db/` (Supabase, one module per table), `clients/` (Slack, GitHub, Databricks, OpenAI and the adapters built on them), `cache/` (Redis), `files/` (reading Slack attachments and the character seed files). |
 | `src/scheduler/` | Cron scheduler — reads schedules from Supabase, evaluates firing windows, and enqueues periodic questions per bot. |
-| `src/shared/` | `configs.py` (env-backed config classes shared across services — `Configs`, `GithubConfigs`, and `AgentConfigs`, including the agent's OpenAI tool schemas), cron and crypto helpers. |
+| `src/shared/` | `configs.py` (env-backed config classes shared across services — `Configs`, `GithubConfigs`, and `AgentConfigs`, including the agent's OpenAI tool schemas), cron helpers. |
 | `src/resources/` | Data shipped in the image: `skills/` (the Markdown agent skill files loaded into the system prompt; the router selects which ones to include) and `characters/` (seed files). |
 
 ## What it can answer
@@ -178,7 +178,6 @@ Instructions live in [`src/resources/skills/`](src/resources/skills/) as individ
 | `09_schedules.md` | Scheduled report management (admin) | Routed |
 | `10_semantic.md` | Semantic views for aggregated metrics | Routed |
 | `11_data_access_requests.md` | Starting a data access request | Routed |
-| `12_service_principal_secrets.md` | Generating a service-principal secret (reviewers only) | Routed |
 
 **Always-loaded** skills are included in every system prompt. **Routed** skills are selected per-request by a fast router model (`gpt-6.1-sol` by default) based on the user's question and recent conversation history.
 
@@ -213,16 +212,11 @@ A user can ask the bot to request row-filter (or tag-scoped) access to a table d
 
 New request categories are added by inserting a row into `access_request_categories` — no code changes needed. See [`docs/rfc/RFC-002-data-access-request-form.md`](docs/rfc/RFC-002-data-access-request-form.md) for the full design (sequence diagram, schema, and field reference).
 
-## Service principal secrets
+## Service principal credentials
 
-A configured reviewer can ask the bot to generate a Databricks service-principal OAuth secret — synchronously, with no separate approval step:
+When a reviewer approves a request for a service principal, the bot also stores its credentials: if the approval created or reactivated the principal, no secret is recorded as stored, or the recorded one has expired, it creates a Databricks OAuth secret and writes it, as JSON, to the Databricks secret scope `service-principal-credentials` under the key `svc-<email>` (overwriting the old value). Nobody can ask the agent to show a credential, and the secret never appears in Slack, a reply, a pull request or the database: the Supabase `service_principals` table is only a pointer to the principal plus the secret's expiry. A workspace administrator creates the scope and gives the bot's identity WRITE on it.
 
-1. The agent's `generate_service_principal_secret` tool checks the `access_request_categories` table (`request_type="service_principal_secret"`) for **both** channel eligibility and that the requester is on that category's `reviewers` list.
-2. It verifies the service principal exists in Databricks, then reuses a still-valid cached secret from `service_principal_secrets` (encrypted at rest) or mints a new one and caches it.
-3. The full record is dropped into Redis under a fresh, single-use token, and a plain link is posted to Slack — never the secret itself.
-4. `GET /secrets/{token}` on the receiver serves it exactly once via an atomic Redis `GETDEL`, then it's gone.
-
-See [`docs/rfc/RFC-003-service-principal-secrets.md`](docs/rfc/RFC-003-service-principal-secrets.md) for the full design (sequence diagram, schema, and known gaps).
+See [`docs/rfc/RFC-011-service-principal-credentials-scope.md`](docs/rfc/RFC-011-service-principal-credentials-scope.md) for the design.
 
 ## Environment variables
 
@@ -236,8 +230,6 @@ See [`docs/rfc/RFC-003-service-principal-secrets.md`](docs/rfc/RFC-003-service-p
 | `GIT_REPO_PAT_DATA_PLATFORM` | If no GitHub App | GitHub PAT (fine-grained, contents + pull_requests write) scoped to `100xteam-ai/vireox-data-platform`, used to open access-control PRs when a data access request is approved |
 | `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` | No | GitHub App credentials (PEM key, `\n` escapes allowed; app needs contents + pull_requests write). When both are set they take precedence over the PAT |
 | `GITHUB_APP_INSTALLATION_ID` | No | App installation id; looked up from the repo if omitted |
-| `SECRET_ENCRYPTION_KEY` | Yes | Fernet key encrypting cached service-principal secrets at rest |
-| `SECRET_LINK_BASE_URL` | Yes | Public base URL of the receiver, used to build one-time secret-view links |
 | `NGROK_AUTHTOKEN` | Yes | ngrok auth token (local dev only) |
 | `NGROK_DOMAIN` | No | Reserved ngrok domain for the dev tunnel (hostname only). Random URL on each start if empty (local dev only) |
 | `WORKER_COUNT` | No | Number of concurrent worker containers (default: `2`) |

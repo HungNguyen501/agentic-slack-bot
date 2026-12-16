@@ -8,7 +8,6 @@ from api.characters import dispatch_character_tool
 from api.dataset_sync import dispatch_dataset_sync_tool
 from api.pr_reminders import dispatch_pr_reminder_tool
 from api.schedules import dispatch_schedule_tool
-from api.service_principal_secrets import dispatch_secret_generation_tool
 from domain.agent.tools import UnattendedRun, tool_category
 from domain.bots.models import BotConfig
 from domain.schedules.ports import ScheduleRepository
@@ -103,9 +102,6 @@ def dispatch_tool(
 
     if tool_category(name) == "data_access":
         return dispatch_data_access_tool(args, user_id, channel, thread_ts, bot, services.data_access)
-
-    if tool_category(name) == "secrets":
-        return dispatch_secret_generation_tool(args, user_id, channel, bot)
 
     return f"Unknown tool: {name}"
 
