@@ -32,8 +32,9 @@ class AccessControlConfigs:
     OPTION_TEXT_MAX = 75
 
     # What the data access form accepts as an email: a plain address, so a stray character such as the ")" of a pasted "(name@x.com)" is refused
-    # instead of becoming the name of a service principal.
-    FORM_EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$")
+    # instead of becoming the name of a service principal. The last label may hold digits (service principal emails end in `@svc.100xteam`) but
+    # needs a letter, so an all-numeric ending such as an IP address is still refused.
+    FORM_EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._+-]+@(?:[A-Za-z0-9-]+\.)+(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{2,}$")
 
     # A Linear ticket id: a team key (letters and digits, starting with a letter) and a number; spaces around the dash are tolerated.
     TICKET_ID_PATTERN = re.compile(r"^\s*([A-Za-z][A-Za-z0-9]{1,9})\s*-\s*([0-9]{1,9})\s*$")
