@@ -59,7 +59,19 @@ def test_a_valid_submission_has_no_errors():
     assert validate_submission(GOOD) == {}
 
 
-@pytest.mark.parametrize("email", ["Jacob.Ray@vireohealth.com)", "jane doe@example.com", "jane@example", "<jane@example.com>", "jane@@example.com", "jane@example.c"])
+@pytest.mark.parametrize(
+    "email",
+    [
+        "Jacob.Ray@vireohealth.com)",
+        "jane doe@example.com",
+        "jane@example",
+        "<jane@example.com>",
+        "jane@@example.com",
+        "jane@example.c",
+        "jane@10.0.0.1",
+        "jane@example.123",
+    ],
+)
 def test_an_email_that_is_not_a_plain_address_is_refused_naming_it(email):
     errors = validate_submission({**GOOD, "user_emails": f"ok@example.com\n{email}"})
 
@@ -70,6 +82,10 @@ def test_an_email_that_is_not_a_plain_address_is_refused_naming_it(email):
 
 def test_plain_addresses_with_plus_dot_and_subdomains_are_accepted():
     assert validate_submission({**GOOD, "user_emails": "jane.doe+x@sub.example.co\nA_b-c@Example.COM"}) == {}
+
+
+def test_a_service_principal_address_with_digits_in_its_last_label_is_accepted():
+    assert validate_submission({**GOOD, "user_emails": "30hn4djipiup9ugubu2933o2rt@svc.100xteam"}) == {}
 
 
 def test_a_comma_is_still_refused():
