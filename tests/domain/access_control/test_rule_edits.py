@@ -546,3 +546,31 @@ def test_a_rule_with_no_extra_keys_is_explained_by_a_request_that_has_none_even_
     branch = "rules:\n" + entry
 
     assert has_unexplained_rule(branch, "jane@example.com", [base, entry]) is False
+
+
+def test_upsert_refuses_to_add_a_rule_to_a_list_that_is_not_the_one_the_other_rules_are_in():
+    content = "other:\n" + BOB + "tables:\n  t:\n" + rule("    groups: [g0]\n    tags: [t0]\n", user_email="carol@example.com") + "metadata:\n"
+
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request(display_name="svc-new", user_email="new@example.com"))
+
+
+def test_upsert_adds_a_rule_to_the_list_the_other_rules_are_in():
+    content = "metadata: {a: 1}\ntables:\n  t:\n" + rule("    groups: [g0]\n    tags: [t0]\n")
+
+    rules = yaml.safe_load(upsert(content, request(display_name="svc-new", user_email="new@example.com")))["tables"]["t"]
+
+    assert [r["user_email"] for r in rules] == ["jane@example.com", "new@example.com"]
+
+
+@pytest.mark.parametrize(
+    ("base_extra", "branch_extra"),
+    [("enabled: false", 'enabled: "false"'), ("count: 3", 'count: "3"'), ("note: null", 'note: "null"'), ("when: 2027-01-01", 'when: "2027-01-01"')],
+    ids=["bool", "int", "null", "date"],
+)
+def test_a_rule_whose_extra_key_changed_type_is_not_explained_by_the_original(base_extra, branch_extra):
+    base = "rules:\n" + rule(f"    groups: [g1]\n    tags: [t2]\n    {base_extra}\n")
+    branch = "rules:\n" + rule(f"    groups: [g1]\n    tags: [t2]\n    {branch_extra}\n")
+
+    assert has_unexplained_rule(branch, "jane@example.com", [base]) is True
+    assert has_unexplained_rule(base, "jane@example.com", [base]) is False

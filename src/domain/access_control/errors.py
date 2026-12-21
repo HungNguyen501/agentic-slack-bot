@@ -41,5 +41,10 @@ class PullRequestBaseError(Exception):
         self.base = base
 
 
+class NothingToChangeError(Exception):
+    """An approval would add nothing to the ticket's branch (the rules already hold everything asked for and no pull request is open), so there
+    is nothing to open a pull request for: GitHub refuses one whose branch has no commit the base lacks."""
+
+
 class DecisionBusyError(Exception):
     """Another approval or cancel for the same ticket or the same email is running; the caller refuses instead of waiting."""

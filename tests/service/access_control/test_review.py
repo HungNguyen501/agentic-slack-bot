@@ -8,7 +8,7 @@ import httpx
 import pytest
 from tests.support.access_requests import REPO, access_request
 
-from domain.access_control.errors import CredentialStoreError, DecisionBusyError, PullRequestBaseError, RepoSettingsError
+from domain.access_control.errors import CredentialStoreError, DecisionBusyError, NothingToChangeError, PullRequestBaseError, RepoSettingsError
 from domain.bots.models import BotConfig
 from service.access_control import review
 
@@ -719,6 +719,16 @@ def test_the_approved_requests_of_other_emails_are_looked_up_by_the_principal_th
 
     world.approved_by_email.assert_called_with("jane@example.com", "11111111-1111-4111-8111-111111111111", "sp-1")
     world.deactivate.assert_not_called()
+
+
+def test_an_approval_that_would_change_nothing_is_refused_and_the_request_stays_pending(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "nothing to put in a pull request" in reply
+    assert "still pending" in reply
+    world.set_status.assert_not_called()
 
 
 def test_a_request_for_a_user_among_the_approved_ones_does_not_stop_the_deactivation(world):

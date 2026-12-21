@@ -6,7 +6,7 @@ from tests.support.access_requests import REPO, access_request
 
 from domain.access_control.access_control_rules import format_rules_entry
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import PullRequestBaseError, RepoSettingsError, RuleNotRemovableError
+from domain.access_control.errors import NothingToChangeError, PullRequestBaseError, RepoSettingsError, RuleNotRemovableError
 from domain.skills.models import AgentSkill
 from service.access_control import data_platform_repo
 from service.access_control.verified import to_verified
@@ -319,6 +319,30 @@ def test_a_rule_that_cannot_be_edited_is_added_as_another_rule_and_the_ticket_is
     assert gh.update_file.call_args.args[3] == existing + JANE_RULE
     assert "CENG-1" in caplog.text
     assert "jane@example.com" not in caplog.text
+
+
+def test_a_request_for_values_the_rules_already_hold_opens_no_pull_request_and_says_so():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
+        gh.find_open_pull_request.return_value = None
+
+        with pytest.raises(NothingToChangeError):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+
+    gh.update_file.assert_not_called()
+    gh.create_pull_request.assert_not_called()
+
+
+def test_a_kept_branch_that_differs_from_the_base_branch_still_gets_its_pull_request():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.get_file.side_effect = [("rules:\n" + JANE_RULE, "sha"), ("rules:\n", "base-sha")]
+        gh.find_open_pull_request.return_value = None
+        gh.create_pull_request.return_value = "https://github.com/o/r/pull/9"
+
+        url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+
+    assert url == "https://github.com/o/r/pull/9"
+    gh.get_file.assert_called_with(REPO, REPO.rules_path, REPO.base_branch)
 
 
 def test_approving_again_writes_nothing_when_the_rule_already_holds_every_value():

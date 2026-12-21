@@ -13,7 +13,7 @@ from domain.access_control.access_control_rules import format_service_principals
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import CredentialStoreError, DecisionBusyError, PullRequestBaseError
+from domain.access_control.errors import CredentialStoreError, DecisionBusyError, NothingToChangeError, PullRequestBaseError
 from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
@@ -212,7 +212,10 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
         refusal = _store_credentials_and_grant(row, resolved)
         if refusal:
             return refusal
-    pr_url = _publish(preflight, row, resolved)
+    try:
+        pr_url = _publish(preflight, row, resolved)
+    except NothingToChangeError:
+        return AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE.format(id=row.id, base=preflight.repo.base_branch)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (

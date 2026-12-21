@@ -104,6 +104,10 @@ class AccessControlConfigs:
         "settings now name `{expected}`. A new pull request from that branch would carry the old base's commits along. Delete the ticket's branch on "
         "GitHub (its earlier pull request is merged) or use another ticket id, then approve again. Nothing was changed."
     )
+    APPROVE_NOTHING_TO_CHANGE = (
+        "Cannot approve `{id}`: everything it asks for is already in the rules file of `{base}` (or on the ticket's branch), so there is nothing to "
+        "put in a pull request. Nothing was changed and the request is still pending. Reject it, or ask for something the rules do not hold yet."
+    )
     APPROVE_BRANCH_GONE = (
         "Cannot approve `{id}`: request(s) {others} of ticket `{ticket}` were approved on a pull request that was closed without merging, and the "
         "ticket's branch is gone, so their rules are on no branch and a new pull request would not hold them. Cancel them (`cancel <id>`) and "

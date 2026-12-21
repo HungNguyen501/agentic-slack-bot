@@ -7,7 +7,7 @@ from domain.access_control.access_request_pr import PrEntry, build_pr
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import CheckUnavailableError, PullRequestBaseError, RepoSettingsError, RuleNotRemovableError
+from domain.access_control.errors import CheckUnavailableError, NothingToChangeError, PullRequestBaseError, RepoSettingsError, RuleNotRemovableError
 from domain.access_control.repo_settings import DataPlatformRepo, parse_repo_settings
 from domain.access_control.rule_edits import has_unexplained_rule, rule_values, upsert_rule, withdraw_rule
 from infra.clients import github
@@ -140,6 +140,10 @@ def open_data_access_pr(
 
     Returns:
         The opened (or already-open) pull request's html_url.
+
+    Raises:
+        NothingToChangeError: Nothing was written and the branch's rules equal the base branch's, with no pull request open: there is nothing to
+            open one for (a request for values the rules already hold).
     """
     branch = _branch_name(ticket_id)
     existing = check_open_pull_request(repo, ticket_id)
@@ -151,7 +155,8 @@ def open_data_access_pr(
     if upserted.duplicated:
         log.warning("Ticket %s: %s has a rule with this request's identity that can't be edited; the request was added as another rule", ticket_id, repo.rules_path)
     updated_rules_content = upserted.text
-    if updated_rules_content != current_rules_content:
+    wrote = updated_rules_content != current_rules_content
+    if wrote:
         github.update_file(
             repo,
             repo.rules_path,
@@ -169,12 +174,16 @@ def open_data_access_pr(
             service_principals_yaml,
             f"govern: {ticket_id} Update service principals audit snapshot for {user_email}",
         )
+        wrote = True
 
     if existing:
         url, number = existing
         github.update_pull_request(repo, number, pr_title, pr_body)
         return url
 
+    # GitHub refuses a pull request whose head has nothing the base lacks. A branch kept after an earlier request may still differ from it.
+    if not wrote and github.get_file(repo, repo.rules_path, repo.base_branch)[0] == current_rules_content:
+        raise NothingToChangeError(ticket_id)
     return github.create_pull_request(repo, pr_title, branch, pr_body)
 
 

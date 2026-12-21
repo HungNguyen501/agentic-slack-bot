@@ -44,7 +44,8 @@ class _Rule:
     key: tuple[str, ...] | None
     groups: Items | None
     tags: Items | None
-    extras: frozenset[tuple[str, str]]  # every other key with its value
+    extras: frozenset[tuple[str, str, str]]  # every other key with its YAML type (tag) and value: `false` and `"false"` differ
+    parent: int  # offset of the list the rule is an item of, -1 when it is not an item
     fields: dict[str, _Field]
 
 
@@ -64,20 +65,20 @@ def _parse_rules(text: str) -> tuple[_Rule, ...]:
         CheckUnavailableError: The text is not YAML a rules file may be (see `rules_yaml`).
     """
     rules = []
-    pending = [rules_yaml.compose(text)]
+    pending = [(rules_yaml.compose(text), -1)]
     while pending:
-        node = pending.pop()
+        node, parent = pending.pop()
         if isinstance(node, yaml.SequenceNode):
-            pending.extend(reversed(node.value))
+            pending.extend((item, node.start_mark.index) for item in reversed(node.value))
         elif isinstance(node, yaml.MappingNode):
-            pending.extend(reversed([child for pair in node.value for child in pair]))
-            rule = _rule_of(node, text)
+            pending.extend((child, -1) for child in reversed([child for pair in node.value for child in pair]))
+            rule = _rule_of(node, text, parent)
             if rule is not None:
                 rules.append(rule)
     return tuple(rules)
 
 
-def _rule_of(node: yaml.MappingNode, text: str) -> _Rule | None:
+def _rule_of(node: yaml.MappingNode, text: str, parent: int) -> _Rule | None:
     nodes = {key.value: (key, value) for key, value in node.value if isinstance(key, yaml.ScalarNode)}
     if "user_email" not in nodes:
         return None
@@ -86,7 +87,7 @@ def _rule_of(node: yaml.MappingNode, text: str) -> _Rule | None:
     values = {name: _scalar(nodes[name][1]) if name in nodes else "" for name in names}
     known = (*names, *AccessControlConfigs.RULE_VALUE_FIELDS)
     extras = frozenset(
-        (name, _scalar(value) if isinstance(value, yaml.ScalarNode) else text[value.start_mark.index:fields[name].value_end])
+        (name, value.tag, value.value) if isinstance(value, yaml.ScalarNode) else (name, "", text[value.start_mark.index:fields[name].value_end])
         for name, (_, value) in nodes.items()
         if name not in known
     )
@@ -101,6 +102,7 @@ def _rule_of(node: yaml.MappingNode, text: str) -> _Rule | None:
         groups=_items(text, nodes.get("groups")),
         tags=_items(text, nodes.get("tags")),
         extras=extras,
+        parent=parent,
         fields=fields,
     )
 
@@ -240,10 +242,13 @@ def _appended(content: str, v: VerifiedAccessRequest) -> str:
 
     Raises:
         CheckUnavailableError: The result would not be a rules text with one rule more (a file whose rules are a flow list such as `rules: []`, or
-            that ends with a document marker, has no block list to add an item to): nothing is written rather than a file that doesn't parse.
+            that ends with a document marker or another key, has no block list to add an item to): nothing is written rather than a file that doesn't parse.
     """
     appended = content + ("\n" if content and not content.endswith("\n") else "") + format_rules_entry(v)
-    if len(_parse_rules(appended)) != len(_parse_rules(content)) + 1:
+    before, after = _parse_rules(content), _parse_rules(appended)
+    listed = [rule for rule in before if rule.parent != -1]
+    # The new item must join the list the other rules are in, not a list that merely ends the text (`rules: []` followed by `metadata:`).
+    if len(after) != len(before) + 1 or (listed and after[-1].parent != listed[-1].parent):
         raise CheckUnavailableError("the rules file has no list a rule can be added to at its end")
     return appended
 
