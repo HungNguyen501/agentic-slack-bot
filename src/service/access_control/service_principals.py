@@ -6,6 +6,7 @@ than being swallowed — this is called from the reviewer-approval workflow, not
 import logging
 from collections.abc import Callable
 
+from domain.access_control.emails import service_principal_name, service_principal_names
 from domain.access_control.errors import PrincipalCacheError, ServicePrincipalNotFoundError
 from infra.clients.databricks import add_group_member, create_service_principal, get_service_principal, list_scim_resources, set_service_principal_active
 from infra.db import service_principals as principal_cache
@@ -44,9 +45,9 @@ def _find_group_ids(group_names: list[str]) -> dict[str, str]:
     return resolved
 
 
-def _find_via_pointer(email: str, display_name: str) -> dict | None:
+def _find_via_pointer(email: str) -> dict | None:
     """The principal the Supabase pointer names, read from Databricks by id (live `active` and groups), or None when there is no pointer, it is
-    unreadable, or the principal it names is gone or no longer has this display name (the stale pointer is dropped)."""
+    unreadable, or the principal it names is gone or no longer has a display name of this email (the stale pointer is dropped)."""
     try:
         cached = principal_cache.get(email)
     except PrincipalCacheError:
@@ -58,7 +59,7 @@ def _find_via_pointer(email: str, display_name: str) -> dict | None:
         sp = get_service_principal(cached.databricks_id)
     except ServicePrincipalNotFoundError:
         sp = None
-    if sp is not None and str(sp.get("displayName", "")).lower() == display_name.lower():
+    if sp is not None and str(sp.get("displayName", "")).lower() in service_principal_names(email.lower()):
         return sp
     try:
         principal_cache.delete(email)
@@ -83,7 +84,7 @@ def remember_inactive(email: str) -> None:
 
 
 def find_or_create_service_principal(email: str, before_change: Callable[[], None]) -> dict:
-    """Find the "svc-<email>" service principal and make sure it is active, creating it if it doesn't exist.
+    """Find the service principal of an email (named by `service_principal_name`) and make sure it is active, creating it if it doesn't exist.
 
     Args:
         email: The verified user_email the access request was submitted for.
@@ -101,8 +102,8 @@ def find_or_create_service_principal(email: str, before_change: Callable[[], Non
     Raises:
         PrincipalCacheError: The recorded credential expiry could not be cleared before reactivating a principal (nothing was changed).
     """
-    display_name = f"svc-{email}"
-    sp = _find_via_pointer(email, display_name) or find_service_principal_by_email(email)
+    display_name = service_principal_name(email)
+    sp = _find_via_pointer(email) or find_service_principal_by_email(email)
     if sp is None:
         before_change()
         sp = create_service_principal(display_name)

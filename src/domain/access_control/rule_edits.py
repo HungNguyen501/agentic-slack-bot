@@ -1,0 +1,336 @@
+"""Editing rules_v2.yaml as text for an approval and a cancel: the groups and tags of a request are added to the rule with its identity
+(`VerifiedAccessRequest.rule_key`), or taken off again, so the rest of the (very large) file is never re-serialized and the diff is the changed
+lines. Nothing here writes a file or calls a service.
+"""
+import functools
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import NamedTuple
+
+import yaml
+
+from domain.access_control import rules_yaml
+from domain.access_control.access_control_rules import format_rules_entry
+from domain.access_control.access_request_submission import VerifiedAccessRequest, rule_key
+from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.errors import CheckUnavailableError, RuleNotRemovableError
+
+Items = list[tuple[str, str]]  # (value, the text it is written with)
+
+
+@dataclass(frozen=True)
+class _Field:
+    """Where one `key: value` of a rule sits in the text: offsets only, so a parsed file does not keep YAML's node tree alive."""
+
+    key_start: int
+    key_end: int
+    value_end: int
+
+
+@dataclass(frozen=True)
+class _Rule:
+    """One rule of a rules file (a mapping with a `user_email`) as the YAML reads it, and where its text is.
+
+    `key` is None, and `groups` / `tags` are None, when a value is not what a rule holds (a mapping where a text is expected, a list that holds
+    more than texts or a null item): such a rule is never matched or edited, and counts as unexplained.
+    """
+
+    start: int  # offset of its first key
+    column: int
+    flow: bool  # written as `{...}`
+    last: int  # offset just past its last value
+    email: str
+    key: tuple[str, ...] | None
+    groups: Items | None
+    tags: Items | None
+    extras: frozenset[tuple[str, str]]  # every other key with its value
+    fields: dict[str, _Field]
+
+
+class RuleUpsert(NamedTuple):
+    """The rules text after an upsert, and whether a second rule with the request's identity had to be added because the first could not be edited
+    (a flow mapping, a `groups` / `tags` that is not a list of texts)."""
+
+    text: str
+    duplicated: bool
+
+
+@functools.lru_cache(maxsize=AccessControlConfigs.RULE_PARSE_CACHE_SIZE)
+def _parse_rules(text: str) -> tuple[_Rule, ...]:
+    """Every rule of a rules text, in document order. Cached: one cancel reads the same file several times.
+
+    Raises:
+        CheckUnavailableError: The text is not YAML a rules file may be (see `rules_yaml`).
+    """
+    rules = []
+    pending = [rules_yaml.compose(text)]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, yaml.SequenceNode):
+            pending.extend(reversed(node.value))
+        elif isinstance(node, yaml.MappingNode):
+            pending.extend(reversed([child for pair in node.value for child in pair]))
+            rule = _rule_of(node, text)
+            if rule is not None:
+                rules.append(rule)
+    return tuple(rules)
+
+
+def _rule_of(node: yaml.MappingNode, text: str) -> _Rule | None:
+    nodes = {key.value: (key, value) for key, value in node.value if isinstance(key, yaml.ScalarNode)}
+    if "user_email" not in nodes:
+        return None
+    fields = {name: _Field(key.start_mark.index, key.end_mark.index, _value_end(text, key, value)) for name, (key, value) in nodes.items()}
+    names = AccessControlConfigs.RULE_KEY_FIELDS
+    values = {name: _scalar(nodes[name][1]) if name in nodes else "" for name in names}
+    known = (*names, *AccessControlConfigs.RULE_VALUE_FIELDS)
+    extras = frozenset(
+        (name, _scalar(value) if isinstance(value, yaml.ScalarNode) else text[value.start_mark.index:fields[name].value_end])
+        for name, (_, value) in nodes.items()
+        if name not in known
+    )
+    email = values["user_email"]
+    return _Rule(
+        start=node.start_mark.index,
+        column=node.start_mark.column,
+        flow=bool(node.flow_style),
+        last=max(field.value_end for field in fields.values()),
+        email=email.strip().lower() if email is not None else "",
+        key=None if None in values.values() else rule_key(values),
+        groups=_items(text, nodes.get("groups")),
+        tags=_items(text, nodes.get("tags")),
+        extras=extras,
+        fields=fields,
+    )
+
+
+def _scalar(node: yaml.Node) -> str | None:
+    return node.value if isinstance(node, yaml.ScalarNode) else None
+
+
+def _items(text: str, nodes: tuple[yaml.Node, yaml.Node] | None) -> Items | None:
+    """The (value, written text) pairs of a `groups` / `tags` list; [] when the key is absent or empty, None when it is not a list of texts."""
+    if nodes is None:
+        return []
+    value = nodes[1]
+    if isinstance(value, yaml.ScalarNode) and value.tag == AccessControlConfigs.YAML_NULL_TAG:
+        return []
+    if isinstance(value, yaml.SequenceNode) and all(isinstance(i, yaml.ScalarNode) and i.tag != AccessControlConfigs.YAML_NULL_TAG for i in value.value):
+        return [(item.value, text[item.start_mark.index:item.end_mark.index]) for item in value.value]
+    return None
+
+
+def _value_end(text: str, key: yaml.Node | None, value: yaml.Node) -> int:
+    """The offset just past the text of a value (a block list ends at its last item: its own end mark runs over what follows). `key` is None for
+    a list item, whose end mark is its own."""
+    if isinstance(value, yaml.SequenceNode) and value.value and not value.flow_style:
+        return _value_end(text, None, value.value[-1])
+    if key is not None and isinstance(value, yaml.ScalarNode) and value.start_mark.index == value.end_mark.index:
+        # An empty value (`tags:`) has no text of its own: it ends where the key's colon does.
+        return text.index(":", key.end_mark.index) + 1
+    return value.end_mark.index
+
+
+def _matching(text: str, v: VerifiedAccessRequest) -> list[_Rule]:
+    return [rule for rule in _parse_rules(text) if rule.key == v.rule_key()]
+
+
+def _editable(rule: _Rule) -> bool:
+    return rule.groups is not None and rule.tags is not None and not rule.flow
+
+
+def _merged_items(existing: Items, added: list[str]) -> Items:
+    """The existing items in their order, then the added ones, each value once."""
+    merged: dict[str, str] = {}
+    for value, written in existing:
+        merged.setdefault(value, written)
+    for value in added:
+        merged.setdefault(value, value)
+    return list(merged.items())
+
+
+def _flow_list(items: Items) -> str:
+    return "[" + ", ".join(written for _, written in items) + "]"
+
+
+def _list_edits(text: str, rule: _Rule, lists: dict[str, Items]) -> list[tuple[int, int, str]]:
+    """The edits (start, end, replacement) that make a rule's `groups` and `tags` read as `lists`: a list that differs is rewritten as a flow
+    list (`[]` for none), one the rule has no key for is added after its last line, one that reads the same is left alone."""
+    edits = []
+    missing = []
+    for name, items in lists.items():
+        field = rule.fields.get(name)
+        existing = rule.groups if name == "groups" else rule.tags
+        if field is None:
+            if items:
+                missing.append(f"{name}: {_flow_list(items)}")
+        elif [written for _, written in items] != [written for _, written in existing]:
+            edits.append((field.key_start, field.value_end, f"{text[field.key_start:field.key_end]}: {_flow_list(items)}"))
+    if missing:
+        edits.append(_insert(text, rule, missing))
+    return edits
+
+
+def _insert(text: str, rule: _Rule, lines: list[str]) -> tuple[int, int, str]:
+    """The edit that adds lines (new keys) at the end of a rule's last line, indented like its keys."""
+    newline = text.find("\n", rule.last)
+    if newline == -1:
+        position, eol = len(text), "\n"
+    else:
+        position, eol = (newline - 1, "\r\n") if text[newline - 1:newline] == "\r" else (newline, "\n")
+    return position, position, "".join(eol + " " * rule.column + line for line in lines)
+
+
+def _delete(text: str, rule: _Rule) -> tuple[int, int, str]:
+    """The edit that deletes a rule's lines, from the line of its `- ` to the end of its last line."""
+    if rule.extras:
+        raise RuleNotRemovableError("the rule has keys other than the ones an approval writes")
+    line_start = text.rfind("\n", 0, rule.start) + 1
+    if not re.fullmatch(r"\s*-\s+", text[line_start:rule.start]):
+        raise RuleNotRemovableError("the rule is not written as a list item of its own")
+    newline = text.find("\n", rule.last)
+    return line_start, len(text) if newline == -1 else newline + 1, ""
+
+
+def _apply(text: str, edits: list[tuple[int, int, str]]) -> str:
+    for start, end, replacement in sorted(edits, key=lambda edit: edit[0], reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text
+
+
+def upsert_rule(content: str, v: VerifiedAccessRequest) -> RuleUpsert:
+    """A rules_v2.yaml text that holds this request's rule: the groups and tags it asks for are added to every rule with the same identity
+    (every field but `groups` and `tags`), or the rule is appended when none has.
+
+    The rule is edited in place, as text: existing values keep their order and their spelling, new ones follow, a value is listed once, and a
+    block list or an empty value becomes `[a, b]`. Nothing is changed when the rule already holds everything, so repeating an approval changes
+    nothing. A rule that can't be edited (see `RuleUpsert`), or an edit that does not read back with the request's values, leaves the request
+    appended as a rule of its own, as an approval did before upserting, and says so in `duplicated`.
+
+    Raises:
+        CheckUnavailableError: The text is not YAML a rules file may be.
+    """
+    existing = _matching(content, v)
+    editable = [rule for rule in existing if _editable(rule)]
+    if editable:
+        edits = [
+            edit
+            for rule in editable
+            for edit in _list_edits(content, rule, {"groups": _merged_items(rule.groups, v.groups), "tags": _merged_items(rule.tags, v.tags)})
+        ]
+        result = _apply(content, edits)
+        if _holds_values(result, v):
+            return RuleUpsert(result, duplicated=False)
+    return RuleUpsert(content + ("\n" if content and not content.endswith("\n") else "") + format_rules_entry(v), duplicated=bool(existing))
+
+
+def _holds_values(content: str, v: VerifiedAccessRequest) -> bool:
+    """Whether the edited text still reads as YAML and the rules of the request hold all its groups and tags (a check on the edit itself)."""
+    try:
+        values = rule_values(content, v)
+    except CheckUnavailableError:
+        return False
+    return values is not None and set(v.groups) <= set(values[0]) and set(v.tags) <= set(values[1])
+
+
+def rule_values(content: str, v: VerifiedAccessRequest) -> tuple[list[str], list[str]] | None:
+    """The groups and tags the rules with this request's identity hold together, or None when no rule has it.
+
+    Raises:
+        CheckUnavailableError: The text is not YAML a rules file may be, or a rule with the identity holds its groups or tags in a form that is
+            not a list of texts.
+    """
+    rules = _matching(content, v)
+    if not rules:
+        return None
+    if any(rule.groups is None or rule.tags is None for rule in rules):
+        raise CheckUnavailableError("a rule of the rules file holds its groups or tags in a form that can't be read")
+    return _union(rule.groups for rule in rules), _union(rule.tags for rule in rules)
+
+
+def _union(lists: Iterable[Items]) -> list[str]:
+    return list(dict.fromkeys(value for items in lists for value, _ in items))
+
+
+def withdraw_rule(content: str, v: VerifiedAccessRequest, kept: tuple[list[str], list[str]] | None) -> str:
+    """A rules_v2.yaml text without what this request added: the inverse of `upsert_rule`.
+
+    Args:
+        content: The file's text.
+        v: The request being taken back.
+        kept: The groups and tags that stay in the rule because something else grants them (the base branch, or another request that is not
+            being taken back), None when nothing else has a rule with this identity.
+
+    Returns:
+        The text with the request's groups and tags that are not in `kept` taken off every rule with its identity, and a rule that is left with
+        nothing, and that nothing else has, deleted. The same text when there is nothing to take off.
+
+    Raises:
+        CheckUnavailableError: The text is not YAML a rules file may be.
+        RuleNotRemovableError: A rule with the identity can't be edited safely: its groups or tags are not a list of texts, it is a flow mapping,
+            it has keys a rule does not (which a deletion would lose), or the edit would not leave a file that reads as before.
+    """
+    kept_groups, kept_tags = kept if kept is not None else ([], [])
+    drop_groups = set(v.groups) - set(kept_groups)
+    drop_tags = set(v.tags) - set(kept_tags)
+    edits = []
+    deleted = 0
+    for rule in _matching(content, v):
+        if not _editable(rule):
+            raise RuleNotRemovableError("a rule of the rules file can't be edited in the form it is written in")
+        groups = [item for item in rule.groups if item[0] not in drop_groups]
+        tags = [item for item in rule.tags if item[0] not in drop_tags]
+        if kept is None and not groups and not tags:
+            edits.append(_delete(content, rule))
+            deleted += 1
+        else:
+            edits.extend(_list_edits(content, rule, {"groups": groups, "tags": tags}))
+    return _checked_removal(content, _apply(content, edits), deleted)
+
+
+def _checked_removal(before: str, after: str, deleted: int) -> str:
+    """`after`, if it is YAML and has exactly `deleted` rules fewer than `before`: a count of anything else means more than the rules was cut."""
+    try:
+        if len(_parse_rules(before)) - len(_parse_rules(after)) == deleted:
+            return after
+    except CheckUnavailableError as exc:
+        raise RuleNotRemovableError("the file would not be valid YAML after the edit") from exc
+    raise RuleNotRemovableError("removing the rule would change more than the rule")
+
+
+def has_unexplained_rule(content: str, email: str, explained_texts: list[str]) -> bool:
+    """Whether a rules file holds something for this email that none of the given texts accounts for.
+
+    Used when a cancel has taken a request off the branch (or found there was nothing to take off): what is left may have been put there by
+    hand (the pull request's branch was edited), which a cancel must not leave behind unnoticed, or may be accounted for by the base branch or
+    another request that stays. A rule is accounted for when a text has a rule with the same identity (`VerifiedAccessRequest.rule_key`) and
+    the texts together hold every group and tag the rule holds and all of its other keys.
+
+    Args:
+        content: The ticket branch's rules file.
+        email: The person whose rules are checked.
+        explained_texts: Rules texts whose rules for this email may stay: the base branch's file and the other requests' entries.
+
+    Returns:
+        True when a rule for the email is not accounted for, or when a text can't be read as YAML (absence can't be verified).
+    """
+    wanted = email.strip().lower()
+    try:
+        found = [rule for rule in _parse_rules(content) if rule.email == wanted]
+        sources = [rule for text in explained_texts for rule in _parse_rules(text) if rule.email == wanted]
+    except CheckUnavailableError:
+        return True
+    return any(not _explained(rule, [source for source in sources if source.key == rule.key]) for rule in found)
+
+
+def _explained(rule: _Rule, sources: list[_Rule]) -> bool:
+    if rule.key is None or rule.groups is None or rule.tags is None or not sources or any(s.groups is None or s.tags is None for s in sources):
+        return False
+    groups = {value for source in sources for value, _ in source.groups}
+    tags = {value for source in sources for value, _ in source.tags}
+    return (
+        all(value in groups for value, _ in rule.groups)
+        and all(value in tags for value, _ in rule.tags)
+        and (not rule.extras or any(rule.extras == source.extras for source in sources))
+    )

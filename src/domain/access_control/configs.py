@@ -47,9 +47,9 @@ class AccessControlConfigs:
     # up to its own limit, and one that would get less than the minimum is skipped ("could not check"). The rest is for recording and Slack.
     NOTE_LOOKUPS_DEADLINE_SECONDS = 70.0
     NOTE_LOOKUP_MIN_SECONDS = 2.0
-    NOTE_SERVICE_PRINCIPAL_EXISTS = "service principal `svc-{email}` already exists"
-    NOTE_SERVICE_PRINCIPAL_INACTIVE = ":warning: service principal `svc-{email}` exists but is inactive (for example after a cancel); approving will reactivate it"
-    NOTE_SERVICE_PRINCIPAL_NEW = "service principal `svc-{email}` will be created on approval"
+    NOTE_SERVICE_PRINCIPAL_EXISTS = "service principal `{name}` already exists"
+    NOTE_SERVICE_PRINCIPAL_INACTIVE = ":warning: service principal `{name}` exists but is inactive (for example after a cancel); approving will reactivate it"
+    NOTE_SERVICE_PRINCIPAL_NEW = "service principal `{name}` will be created on approval"
     NOTE_RULE_EXISTING = "already has an access rule on the base branch (the pull request will say Existing)"
     NOTE_RULE_NEW = "no access rule yet (the pull request will say New)"
     NOTE_GROUP_MISSING = ":warning: group `{group}` does not exist in the workspace and will be skipped on approval"
@@ -92,7 +92,7 @@ class AccessControlConfigs:
     )
     CANCEL_RULE_NOT_REMOVABLE = (
         "Request `{id}` was not cancelled: its rule can't be taken off the branch of {pr_url} safely. The branch holds a rule for this person "
-        "that the approval did not add (someone edited it), or the rules file the `data-platform-repo` skill names now is not on that branch "
+        "or values that the approval did not add (someone edited it), or the rules file the `data-platform-repo` skill names now is not on that branch "
         "(its `rules_path` changed since the approval). Nothing was changed. Fix the pull request by hand, then confirm again."
     )
     APPROVE_PR_BASE_CHANGED = (
@@ -159,8 +159,8 @@ class AccessControlConfigs:
     CANCEL_ALREADY_DONE = "Request `{id}` was already cancelled."
     CANCEL_PREVIEW = "Cancelling request `{id}` would:\n{steps}\nNothing has changed yet. Reply `confirm cancel {id}` to do it."
     CANCEL_DONE = "Request `{id}` cancelled by <@{user}>. Steps taken:\n{steps}"
-    CANCEL_RULE_REMOVE = "remove its rule from the ticket's branch"
-    CANCEL_RULE_KEEP = "leave its rule in place (an identical rule is needed by another approved request on the ticket, or is already on the base branch)"
+    CANCEL_RULE_REMOVE = "take what it added off the ticket's branch (its tags and groups that nothing else grants, and the whole rule when the rule is new)"
+    CANCEL_RULE_KEEP = "leave its rule in place (everything it asked for is also granted by the base branch or by another approved request on the ticket)"
     CANCEL_PR_CLOSE = "close pull request {pr_url} (without merging) and delete its branch"
     CANCEL_PR_REFRESH = "refresh the description of pull request {pr_url} (other approved requests stay on it)"
     CANCEL_PR_CLOSED_ALREADY = "leave pull request {pr_url} as it is (already closed, not merged) and delete its leftover branch"
@@ -235,9 +235,16 @@ class AccessControlConfigs:
     )
     GOVERNANCE_CHECKBOX = "- [ ] \U0001f5c2 Data governance (changes to data access, ownership, classification, or compliance)"
 
+    SERVICE_PRINCIPAL_PREFIX = "svc-"  # the display name of a service principal is this and the email, unless the email already starts with it
+    # What identifies a rule in rules_v2.yaml (in this order; the email is read ignoring case) and the two lists an approval adds to.
+    RULE_KEY_FIELDS = ("display_name", "user_email", "principal", "filter_column", "allowed_value", "scope_column", "scope_value", "principal_type")
+    RULE_VALUE_FIELDS = ("groups", "tags")
+    YAML_NULL_TAG = "tag:yaml.org,2002:null"
+    RULE_PARSE_CACHE_SIZE = 4  # parsed rules texts kept (positions only, about 25 MB per MB of file): one cancel reads the same texts several times
+    RULES_MAX_NESTING = 200  # a rules file is a flat list of rules; far deeper than this is not one
+
     # Where the data-platform repo, its base branch and the two files the flow edits are named: the `config` block of this agent skill
     # (`src/resources/skills/18_data_platform_repo.md`), read by code on every approval, cancel and note so a change needs a skill sync, not a deploy.
-    RULES_MAX_NESTING = 200  # a rules file is a flat list of rules; far deeper than this is not one
     REPO_SETTINGS_SKILL = "data-platform-repo"
     REPO_SETTINGS_FENCE = re.compile(r"^```config[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL | re.MULTILINE)
     REPO_SETTINGS_KEYS = ("repo", "base_branch", "rules_path", "service_principals_path")

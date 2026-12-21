@@ -16,8 +16,8 @@ class CancelPlan:
         pr_state: "open", "closed" (a pull request closed without merging) or "merged" (only when the merged result does not hold the rule:
             one that does is refused before a plan is made).
         pr_number: The pull request's number, None when the request records no pull request.
-        rule_action: "remove" (take the rule off the ticket's branch), "keep" (an identical rule is still needed, or was already on the base
-            branch) or "none" (there is no GitHub work: no recorded pull request, or a merged one).
+        rule_action: "remove" (take what the request added off the ticket's branch), "keep" (everything it asked for is also granted by another
+            request, or by the base branch) or "none" (there is no GitHub work: no recorded pull request, or a merged one).
         close_pull_request: No other approved request is on the ticket, so the pull request is closed (when open) and its branch deleted. Never
             set when the request records no pull request, or the pull request is merged: there is then no GitHub work.
         deactivate_principal: The service principal is deactivated.
@@ -68,7 +68,7 @@ def plan_cancel(
         provisioned: Whether the bot created the principal or reactivated it, for this request or for another request for the same email
             (ownership belongs to the principal, so it does not matter which of the requests made it).
         principal_id: The workspace id recorded on the request; without it there is nothing to deactivate.
-        keep_rule: Whether the rule must stay: another approved request on the ticket has the identical entry, or the base branch already has it.
+        keep_rule: Whether the rule must stay as it is: the base branch or another approved request on the ticket also grants everything this request asked for.
     """
     has_principal = principal_type == "Service principals"
     if not has_principal:

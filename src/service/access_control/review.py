@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import NamedTuple
 
-from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
+from domain.access_control.access_control_rules import format_service_principals_snapshot
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
@@ -30,7 +30,7 @@ from infra.db.access_requests import (
     update_access_request_status,
 )
 from service.access_control import cancel, data_platform_repo, principals, service_principal_credentials, service_principals
-from service.access_control.verified import to_verified
+from service.access_control.verified import to_verified, verified_of
 from shared.configs import GithubConfigs
 
 log = logging.getLogger("service.access_control.review")
@@ -340,7 +340,7 @@ def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> st
     )
     pr_title, pr_body = _pull_request_text(row, verified, approval)
 
-    pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, row.user_email, format_rules_entry(verified), sp_snapshot, pr_title, pr_body)
+    pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, verified, sp_snapshot, pr_title, pr_body)
     # Repointed before the approval is recorded: the database writes are the only steps left, and a failure of either leaves a request that
     # can be approved again (the repoint is repeated, finding nothing left to do), where the reverse order could leave an approved request
     # naming a closed pull request, whose cancel would then take the ticket's branch away from the new one.
@@ -479,6 +479,6 @@ def _pull_request_text(row: AccessRequest, verified: VerifiedAccessRequest, appr
     holds (not those of an earlier, merged one, whose changes are in the base branch) plus this one (not yet marked approved, hence added
     explicitly). "Existing" means already in the base branch's rules, so earlier entries on this pull request stay classified the same on each
     refresh."""
-    members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in approval.on_pull_request]
+    members = [(verified_of(r), r.requester_id) for r in approval.on_pull_request]
     members.append((verified, row.requester_id))
     return data_platform_repo.pull_request_text(row.ticket_id, members, approval.existing_emails)

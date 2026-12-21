@@ -1,0 +1,375 @@
+import pytest
+import yaml
+
+from domain.access_control import rules_yaml
+from domain.access_control.access_control_rules import format_rules_entry
+from domain.access_control.access_request_submission import VerifiedAccessRequest
+from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.errors import CheckUnavailableError, RuleNotRemovableError
+from domain.access_control import rule_edits
+from domain.access_control.rule_edits import RuleUpsert, has_unexplained_rule, rule_values, upsert_rule, withdraw_rule
+
+ENTRY = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n"
+
+
+def test_a_rule_in_the_explained_text_is_explained():
+    assert has_unexplained_rule("rules:\n" + ENTRY, "jane@example.com", ["rules:\n" + ENTRY]) is False
+
+
+@pytest.mark.parametrize(
+    "explained",
+    [
+        'rules:\n  - display_name: "svc-jane"\n    user_email: "Jane@Example.com"\n    principal: app-1\n',
+        "rules:\n  - principal: app-1\n    user_email: jane@example.com\n    display_name: svc-jane\n",
+    ],
+    ids=["quoted", "reordered"],
+)
+def test_a_rule_is_explained_by_another_formatting_of_itself(explained):
+    assert has_unexplained_rule("rules:\n" + ENTRY, "jane@example.com", [explained]) is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "rules:\n  - display_name: svc-jane-renamed\n    user_email: jane@example.com\n    principal: app-1\n",
+        "rules:\n  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    allowed_value: WIDER\n",
+    ],
+    ids=["display-name-edited", "access-value-edited"],
+)
+def test_an_edited_rule_is_not_explained_by_the_original(content):
+    assert has_unexplained_rule(content, "jane@example.com", ["rules:\n" + ENTRY]) is True
+
+
+def test_a_rule_for_another_person_is_not_looked_at():
+    other = "rules:\n  - display_name: svc-bob\n    user_email: bob@example.com\n    principal: app-2\n"
+
+    assert has_unexplained_rule(other, "jane@example.com", []) is False
+
+
+def test_a_rule_with_nothing_to_explain_it_is_unexplained():
+    assert has_unexplained_rule("rules:\n" + ENTRY, "jane@example.com", []) is True
+
+
+def test_a_file_that_is_not_yaml_cannot_be_verified():
+    assert has_unexplained_rule("rules: [unclosed\n", "jane@example.com", ["rules:\n" + ENTRY]) is True
+
+
+def test_an_explained_text_that_is_not_yaml_explains_nothing():
+    assert has_unexplained_rule("rules:\n" + ENTRY, "jane@example.com", ["rules: [unclosed\n"]) is True
+
+
+@pytest.fixture(autouse=True)
+def fresh_parse_cache():
+    rule_edits._parse_rules.cache_clear()
+
+
+def upsert(content: str, v: VerifiedAccessRequest) -> str:
+    return upsert_rule(content, v).text
+
+
+def request(**changes) -> VerifiedAccessRequest:
+    values = {
+        "ticket_id": "CENG-1", "display_name": "svc-jane", "user_email": "jane@example.com", "principal": "app-1", "filter_column": "location",
+        "allowed_value": "MN", "scope_column": "company_key", "scope_value": "ex", "principal_type": "Service principals", "groups": ["g1"],
+        "tags": ["t2", "t3"],
+    }  # fmt: skip
+    return VerifiedAccessRequest(**{**values, **changes})
+
+
+def rule(extra: str = "", **changes) -> str:
+    """One rule's text with the request's key fields, then `extra` lines."""
+    keys = {**dict(display_name="svc-jane", user_email="jane@example.com", principal="app-1", filter_column="location", allowed_value="MN"), **changes}
+    keys.update({k: v for k, v in dict(scope_column="company_key", scope_value="ex", principal_type="Service principals").items() if k not in changes})
+    lines = [f"    {key}: {value}\n" for key, value in keys.items()]
+    lines[0] = "  - " + lines[0].lstrip()
+    return "".join(lines) + extra
+
+
+BOB = "  - display_name: bob\n    user_email: bob@example.com\n"
+
+
+def test_upsert_appends_the_rule_when_no_rule_has_its_key():
+    base = "rules:\n" + BOB
+
+    assert upsert(base, request()) == base + format_rules_entry(request())
+
+
+def test_upsert_appends_after_a_file_without_a_trailing_newline():
+    assert upsert("rules: []", request()) == "rules: []\n" + format_rules_entry(request())
+
+
+def test_upsert_adds_groups_and_tags_to_the_rule_with_the_same_key_and_keeps_its_formatting():
+    content = "rules:\n" + BOB + rule("    groups: [g0]  # by hand\n    tags: ['t1', t2]\n") + "  - user_email: carol@example.com\n"
+
+    expected = "rules:\n" + BOB + rule("    groups: [g0, g1]  # by hand\n    tags: ['t1', t2, t3]\n") + "  - user_email: carol@example.com\n"
+    assert upsert(content, request()) == expected
+
+
+def test_upsert_changes_nothing_when_the_rule_already_holds_the_values():
+    content = "rules:\n" + rule("    groups: [g1, g0]\n    tags:\n      - t3\n      - t2\n")
+
+    assert upsert(content, request()) == content
+
+
+def test_upsert_is_idempotent():
+    once = upsert("rules:\n" + rule("    groups: [g0]\n    tags: []\n"), request())
+
+    assert upsert(once, request()) == once
+
+
+def test_upsert_lists_every_value_once():
+    content = "rules:\n" + rule("    groups: [g1, g1]\n    tags: [t2, t2]\n")
+
+    assert upsert(content, request(tags=["t2", "t3", "t3"])) == "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n")
+
+
+def test_upsert_replaces_a_block_list_and_an_empty_value_with_a_flow_list():
+    content = "rules:\n" + rule("    groups:\n      - g0\n      - g9\n    tags:\n") + BOB
+
+    assert upsert(content, request()) == "rules:\n" + rule("    groups: [g0, g9, g1]\n    tags: [t2, t3]\n") + BOB
+
+
+def test_upsert_adds_the_keys_a_rule_does_not_have_after_its_last_line():
+    content = "rules:\n" + rule("    note: kept  # trailing\n") + BOB
+
+    assert upsert(content, request()) == "rules:\n" + rule("    note: kept  # trailing\n    groups: [g1]\n    tags: [t2, t3]\n") + BOB
+
+
+def test_upsert_adds_missing_keys_to_the_last_rule_of_a_file_without_a_trailing_newline():
+    content = "rules:\n" + rule().rstrip("\n")
+
+    assert upsert(content, request(tags=[])) == "rules:\n" + rule("    groups: [g1]\n").rstrip("\n")
+
+
+def test_upsert_keeps_the_line_endings_of_the_file():
+    content = ("rules:\n" + rule()).replace("\n", "\r\n")
+
+    assert upsert(content, request(tags=[])) == ("rules:\n" + rule("    groups: [g1]\n")).replace("\n", "\r\n")
+
+
+def test_upsert_reads_the_email_ignoring_case_and_the_other_key_fields_exactly():
+    content = "rules:\n" + rule("    tags: [t1]\n", user_email="JANE@Example.com") + rule("    tags: [t9]\n", allowed_value="CO")
+
+    result = upsert(content, request(tags=["t2"], groups=[]))
+
+    assert result == "rules:\n" + rule("    tags: [t1, t2]\n", user_email="JANE@Example.com") + rule("    tags: [t9]\n", allowed_value="CO")
+
+
+@pytest.mark.parametrize("field", ["display_name", "principal", "filter_column", "allowed_value", "scope_column", "scope_value", "principal_type"])
+def test_upsert_appends_a_rule_of_its_own_when_one_key_field_differs(field):
+    content = "rules:\n" + rule("    tags: [t1]\n", **{field: "other"})
+
+    assert upsert(content, request()) == content + format_rules_entry(request())
+
+
+def test_upsert_works_on_text_with_characters_outside_ascii():
+    content = "rules:\n  - display_name: ünï\n    user_email: jane@example.com\n    tags: [é]\n" + rule("    tags: [t1]\n")
+
+    assert upsert(content, request(groups=[], tags=["ü"])).endswith("tags: [t1, ü]\n")
+
+
+def test_upsert_edits_with_the_pure_python_loader_too(monkeypatch):
+    monkeypatch.setattr(rules_yaml, "_LOADER", yaml.SafeLoader)
+    content = "rules:\n" + rule("    tags:\n      - t1\n") + BOB
+
+    assert upsert(content, request(groups=[])) == "rules:\n" + rule("    tags: [t1, t2, t3]\n") + BOB
+
+
+@pytest.mark.parametrize(
+    "lists",
+    ["    tags: {a: b}\n", "    groups: [[x]]\n", "    tags: plain\n"],
+    ids=["mapping", "nested-list", "text"],
+)
+def test_upsert_appends_instead_of_editing_a_list_that_is_not_a_list_of_texts(lists):
+    content = "rules:\n" + rule(lists)
+
+    assert upsert(content, request()) == content + format_rules_entry(request())
+
+
+def test_upsert_appends_instead_of_editing_a_rule_written_as_a_flow_mapping():
+    content = "rules: [{display_name: svc-jane, user_email: jane@example.com, principal: app-1}]\n"
+
+    assert upsert(content, request(display_name="svc-jane")) == content + format_rules_entry(request(display_name="svc-jane"))
+
+
+def test_upsert_refuses_a_file_that_is_not_yaml():
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule("rules: [unclosed\n", request())
+
+
+def test_rule_values_collects_the_groups_and_tags_of_every_rule_with_the_key():
+    content = "rules:\n" + rule("    groups: [g1]\n    tags: [t1]\n") + rule("    groups: [g2, g1]\n") + rule("    tags: [x]\n", allowed_value="CO")
+
+    assert rule_values(content, request()) == (["g1", "g2"], ["t1"])
+
+
+def test_rule_values_is_none_when_no_rule_has_the_key():
+    assert rule_values("rules:\n" + BOB, request()) is None
+
+
+def test_rule_values_refuses_a_rule_it_cannot_read_the_lists_of():
+    with pytest.raises(CheckUnavailableError):
+        rule_values("rules:\n" + rule("    tags: {a: b}\n"), request())
+
+
+def test_the_rule_key_is_every_field_but_the_groups_and_tags():
+    assert request(groups=["a"], tags=["b"]).rule_key() == request(groups=[], tags=[], user_email="JANE@example.com ").rule_key()
+    assert request(scope_value="other").rule_key() != request().rule_key()
+
+
+def test_withdraw_takes_off_only_what_nothing_else_grants():
+    content = "rules:\n" + rule("    groups: [g0, g1]\n    tags: ['t1', t2, t3]  # by hand\n") + BOB
+
+    result = withdraw_rule(content, request(), (["g0"], ["t1", "t2"]))
+
+    assert result == "rules:\n" + rule("    groups: [g0]\n    tags: ['t1', t2]  # by hand\n") + BOB
+
+
+def test_withdraw_changes_nothing_when_everything_is_granted_by_others():
+    content = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n")
+
+    assert withdraw_rule(content, request(), (["g1"], ["t2", "t3"])) == content
+
+
+def test_withdraw_deletes_a_rule_that_is_left_with_nothing_and_that_nothing_else_has():
+    content = "rules:\n" + BOB + rule("    groups: [g1]\n    tags: [t2, t3]\n") + "  - user_email: carol@example.com\n"
+
+    assert withdraw_rule(content, request(), None) == "rules:\n" + BOB + "  - user_email: carol@example.com\n"
+
+
+def test_withdraw_undoes_an_upsert_that_appended():
+    base = "rules:\n" + BOB
+
+    assert withdraw_rule(upsert(base, request()), request(), None) == base
+
+
+def test_withdraw_undoes_an_upsert_that_extended_a_rule():
+    base = "rules:\n" + rule("    groups: [g0]\n    tags: ['t1']\n")
+
+    assert withdraw_rule(upsert(base, request()), request(), (["g0"], ["t1"])) == base
+
+
+def test_withdraw_leaves_a_rule_that_still_holds_values_nobody_accounts_for():
+    content = "rules:\n" + rule("    groups: [g1, by-hand]\n    tags: [t2, t3]\n")
+
+    assert withdraw_rule(content, request(), None) == "rules:\n" + rule("    groups: [by-hand]\n    tags: []\n")
+
+
+def test_withdraw_refuses_to_delete_a_rule_with_keys_other_than_an_approval_writes():
+    content = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n    expires: 2027-01-01\n")
+
+    with pytest.raises(RuleNotRemovableError):
+        withdraw_rule(content, request(), None)
+
+
+@pytest.mark.parametrize("lists", ["    tags: {a: b}\n", "    groups: plain\n"], ids=["mapping", "text"])
+def test_withdraw_refuses_a_rule_whose_lists_are_not_lists_of_texts(lists):
+    with pytest.raises(RuleNotRemovableError):
+        withdraw_rule("rules:\n" + rule(lists), request(), None)
+
+
+def test_withdraw_refuses_a_rule_that_is_not_a_list_item_of_its_own():
+    content = "rules:\n  -\n    display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    filter_column: location\n" \
+        "    allowed_value: MN\n    scope_column: company_key\n    scope_value: ex\n    principal_type: Service principals\n"
+
+    with pytest.raises(RuleNotRemovableError):
+        withdraw_rule(content, request(groups=[], tags=[]), None)
+
+
+def test_withdraw_deletes_the_last_rule_of_a_file_without_a_trailing_newline():
+    content = "rules:\n" + BOB + rule().rstrip("\n")
+
+    assert withdraw_rule(content, request(groups=[], tags=[]), None) == "rules:\n" + BOB
+
+
+def test_a_rule_whose_values_the_texts_grant_together_is_explained():
+    content = "rules:\n" + rule("    groups: [g1, g2]\n    tags: [t1, t2]\n")
+    texts = ["rules:\n" + rule("    groups: [g1]\n    tags: [t1]\n"), format_rules_entry(request(groups=["g2"], tags=["t2"]))]
+
+    assert has_unexplained_rule(content, "jane@example.com", texts) is False
+
+
+def test_a_rule_with_a_value_no_text_grants_is_unexplained():
+    content = "rules:\n" + rule("    groups: [g1]\n    tags: [t1, by-hand]\n")
+
+    assert has_unexplained_rule(content, "jane@example.com", ["rules:\n" + rule("    groups: [g1]\n    tags: [t1]\n")]) is True
+
+
+def test_a_rule_with_keys_its_sources_do_not_have_is_unexplained():
+    content = "rules:\n" + rule("    groups: [g1]\n    tags: []\n    expires: 2027-01-01\n")
+
+    assert has_unexplained_rule(content, "jane@example.com", ["rules:\n" + rule("    groups: [g1]\n    tags: []\n")]) is True
+    assert has_unexplained_rule(content, "jane@example.com", [content]) is False
+
+
+def test_a_rule_whose_lists_are_not_lists_of_texts_is_unexplained():
+    content = "rules:\n" + rule("    tags: {a: b}\n")
+
+    assert has_unexplained_rule(content, "jane@example.com", [content]) is True
+
+
+RECURSIVE = "rules: &rules [*rules]\n"
+FANNING_OUT = "a: &a [x, x]\nb: &b [*a, *a]\nrules:\n  - user_email: jane@example.com\n    tags: *b\n"
+MALFORMED_SCALAR = "rules:\n  - user_email: jane@example.com\n    principal: app-1\n    expires: 2026-13-01\n"
+
+
+@pytest.mark.parametrize("content", [RECURSIVE, FANNING_OUT, MALFORMED_SCALAR, "rules: [unclosed\n"], ids=["recursive-alias", "fan-out", "bad-value", "not-yaml"])
+def test_a_file_that_cannot_be_read_cannot_be_verified_or_edited(content):
+    assert has_unexplained_rule(content, "jane@example.com", ["rules:\n" + ENTRY]) is True
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request())
+    with pytest.raises(CheckUnavailableError):
+        rule_values(content, request())
+    with pytest.raises(CheckUnavailableError):
+        withdraw_rule(content, request(), None)
+
+
+def test_upsert_says_nothing_was_duplicated_when_it_edited_or_appended_a_new_rule():
+    assert upsert_rule("rules:\n" + rule("    tags: [t1]\n"), request()).duplicated is False
+    assert upsert_rule("rules:\n" + BOB, request()).duplicated is False
+
+
+@pytest.mark.parametrize(
+    "lists",
+    ["    tags:\n      -\n      - t1\n", "    tags: {a: b}\n", "    groups: [null-in-flow, ~]\n"],
+    ids=["null-item-in-a-block-list", "mapping", "null-item-in-a-flow-list"],
+)
+def test_upsert_says_so_when_it_had_to_add_a_second_rule_for_the_same_identity(lists):
+    content = "rules:\n" + rule(lists)
+
+    assert upsert_rule(content, request()) == RuleUpsert(content + format_rules_entry(request()), duplicated=True)
+
+
+def test_upsert_rewrites_a_list_and_adds_a_missing_key_of_the_same_rule_in_one_pass():
+    content = "rules:\n" + rule("    tags: [t1]  # kept\n") + BOB
+
+    assert upsert(content, request()) == "rules:\n" + rule("    tags: [t1, t2, t3]  # kept\n    groups: [g1]\n") + BOB
+
+
+def test_upsert_ends_a_block_list_at_its_last_item_before_the_next_key():
+    content = "rules:\n" + rule("    tags:\n      - t1\n    note: x\n")
+
+    assert upsert(content, request(groups=[])) == "rules:\n" + rule("    tags: [t1, t2, t3]\n    note: x\n")
+
+
+def test_every_field_of_a_request_but_its_groups_and_tags_is_part_of_its_rule_key():
+    keys = {key for key, _ in request().field_items()}
+
+    assert set(AccessControlConfigs.RULE_KEY_FIELDS) == keys - set(AccessControlConfigs.RULE_VALUE_FIELDS)
+
+
+def test_a_request_is_found_by_its_key_in_the_rule_it_wrote():
+    assert rule_values(upsert("rules:\n", request()), request()) == (["g1"], ["t2", "t3"])
+
+
+def test_the_same_text_is_parsed_once_however_often_it_is_read(monkeypatch):
+    calls = []
+    real = rules_yaml.compose
+    monkeypatch.setattr(rules_yaml, "compose", lambda text: calls.append(1) or real(text))
+    content = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n")
+
+    rule_values(content, request())
+    withdraw_rule(content, request(), (["g1"], ["t2", "t3"]))
+    has_unexplained_rule(content, "jane@example.com", [content])
+
+    assert len(calls) == 1

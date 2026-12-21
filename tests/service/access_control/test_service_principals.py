@@ -5,6 +5,7 @@ import pytest
 from domain.access_control.errors import PrincipalCacheError, ServicePrincipalNotFoundError
 from infra.db.service_principals import CachedServicePrincipal
 from service.access_control import service_principals
+from service.access_control.principals import _match_service_principal
 
 BASE = "service.access_control.service_principals"
 SP = {"id": "sp-1", "displayName": "svc-jane@example.com", "applicationId": "app-1", "active": True, "groups": []}
@@ -150,6 +151,19 @@ def test_a_pointer_to_a_principal_with_another_name_is_dropped(pointer):
     pointer.delete.assert_called_once_with("jane@example.com")
 
 
+def test_a_pointer_to_a_principal_with_a_doubled_prefix_is_kept(pointer):
+    legacy = {**SP, "displayName": "svc-svc-jane@example.com"}
+    pointer.get.return_value = CachedServicePrincipal("svc-jane@example.com", "svc-svc-jane@example.com", "app-1", "sp-1", True, None)
+    pointer.by_id.return_value = legacy
+
+    with find(None) as listing:
+        sp = service_principals.find_or_create_service_principal("svc-jane@example.com", MagicMock())
+
+    assert sp == legacy
+    pointer.delete.assert_not_called()
+    listing.assert_not_called()
+
+
 def test_an_unreadable_pointer_falls_back_to_the_listing(pointer):
     pointer.get.side_effect = PrincipalCacheError("OperationalError")
 
@@ -214,3 +228,28 @@ def test_an_active_principal_keeps_its_recorded_credential_expiry(pointer):
         service_principals.find_or_create_service_principal("jane@example.com", MagicMock())
 
     pointer.set_expiry.assert_not_called()
+
+
+def test_an_email_that_starts_with_svc_makes_a_principal_named_like_the_email():
+    with find(None), patch("service.access_control.service_principals.create_service_principal", autospec=True, return_value=SP) as create:
+        service_principals.find_or_create_service_principal("svc-jane@example.com", MagicMock())
+
+    create.assert_called_once_with("svc-jane@example.com")
+
+
+@pytest.mark.parametrize(
+    ("email", "display_name", "matches"),
+    [
+        ("jane@example.com", "svc-jane@example.com", True),
+        ("jane@example.com", "jane@example.com", True),
+        ("svc-jane@example.com", "svc-jane@example.com", True),
+        ("svc-jane@example.com", "SVC-Jane@Example.com", True),
+        ("svc-jane@example.com", "svc-svc-jane@example.com", True),
+        ("svc-jane@example.com", "jane@example.com", False),
+    ],
+    ids=["person", "person-named-without-prefix", "svc-email", "svc-email-any-case", "svc-email-made-before-the-fix", "svc-email-other-principal"],
+)
+def test_a_principal_is_found_by_the_name_its_email_gives(email, display_name, matches):
+    found = _match_service_principal(email, [{"displayName": display_name, "id": "sp-9"}])
+
+    assert (found is not None) is matches

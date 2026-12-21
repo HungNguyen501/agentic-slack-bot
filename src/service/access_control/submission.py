@@ -7,7 +7,7 @@ from typing import NamedTuple
 from domain.access_control.access_control_rules import rule_entries
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.emails import parse_emails
+from domain.access_control.emails import parse_emails, service_principal_name
 from domain.access_control.errors import CheckUnavailableError, RepoSettingsError
 from domain.access_control.repo_settings import parse_repo_settings
 from domain.access_control.request_review import remaining_budget
@@ -234,7 +234,7 @@ def _principal_note(user_email: str, principal: dict | None) -> str:
         template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_INACTIVE
     else:
         template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_EXISTS
-    return template.format(email=user_email)
+    return template.format(name=service_principal_name(user_email))
 
 
 def _review_lines(findings: list[str] | None) -> list[str]:
@@ -320,7 +320,7 @@ def _resolve_principal(user_email: str, principal_type: str, record: dict | None
     if principal_type == "Service principals":
         if record:
             return record["displayName"], record["applicationId"], False
-        return f"svc-{user_email}", "(created on approval)", False
+        return service_principal_name(user_email), "(created on approval)", False
 
     if record:
         return record.get("userName", user_email), user_email, False

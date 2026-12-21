@@ -274,6 +274,13 @@ def test_an_approval_opens_the_pull_request_with_the_settings_and_names_the_repo
     world.set_status.assert_called_once()
 
 
+def test_an_approval_hands_the_whole_request_to_the_rules_upsert(world):
+    review._approve(BOT, access_request(status="pending", groups=["g1"], tags=["t1", "t2"]), "UREV")
+
+    verified = world.open_pr.call_args.args[2]
+    assert (verified.user_email, verified.groups, verified.tags) == ("jane@example.com", ["g1"], ["t1", "t2"])
+
+
 def test_an_unreadable_base_branch_refuses_the_approval_before_a_service_principal_is_created(world):
     world.base_emails.side_effect = httpx.ConnectTimeout("github is down")
 
@@ -346,7 +353,7 @@ def test_the_earlier_requests_are_repointed_before_the_approval_is_recorded(worl
 
 
 def _body_of_the_opened_pull_request(world):
-    return world.open_pr.call_args.args[6]
+    return world.open_pr.call_args.args[5]
 
 
 def test_the_pull_request_text_covers_the_requests_on_the_open_pull_request_and_not_those_of_an_earlier_merged_one(world):

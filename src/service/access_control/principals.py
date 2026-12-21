@@ -4,6 +4,7 @@ Unlike infra.clients.databricks.sql/jobs (which swallow errors into strings for 
 functions are called from worker business logic — so real HTTP/transport failures are left to
 propagate (RQ's retry/failure handling), and None is reserved strictly for "no match found".
 """
+from domain.access_control.emails import service_principal_names
 from infra.clients.databricks import list_scim_resources
 
 
@@ -20,7 +21,7 @@ def _match_service_principal(email: str, service_principals: list[dict]) -> dict
     needle = email.strip().lower()
     for sp in service_principals:
         display_name = sp.get("displayName", "").lower()
-        if display_name.removeprefix("svc-") == needle:
+        if display_name in service_principal_names(needle):
             return sp
     return None
 
@@ -38,7 +39,7 @@ def find_user_by_email(email: str) -> dict | None:
 
 
 def find_service_principal_by_email(email: str) -> dict | None:
-    """Find a service principal whose displayName is "svc-<email>" (case-insensitive, exact match).
+    """Find a service principal whose displayName is `service_principal_name(email)` (case-insensitive, exact match).
 
     Args:
         email: The email address submitted on the access request form (a service principal's

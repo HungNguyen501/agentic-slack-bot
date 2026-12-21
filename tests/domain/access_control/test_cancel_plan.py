@@ -1,5 +1,6 @@
 import pytest
 
+from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.cancel_plan import describe_steps, plan_cancel, pull_request_in_repo, pull_request_number
 
 PR = "https://github.com/org/repo/pull/287"
@@ -70,7 +71,7 @@ def test_a_request_without_a_service_principal_has_nothing_to_deactivate():
 def test_steps_for_closing_name_the_pull_request_and_the_principal():
     steps = describe_steps(plan(), PR)
 
-    assert steps[:2] == ["remove its rule from the ticket's branch", f"close pull request {PR} (without merging) and delete its branch"]
+    assert steps[:2] == [AccessControlConfigs.CANCEL_RULE_REMOVE, f"close pull request {PR} (without merging) and delete its branch"]
     assert len(steps) == 3
 
 
@@ -81,7 +82,7 @@ def test_steps_for_a_shared_pull_request_say_it_is_refreshed():
 def test_steps_for_a_pull_request_closed_by_hand_take_the_rule_off_then_leave_it_and_clean_the_branch():
     steps = describe_steps(plan(pr_state="closed"), PR)
 
-    assert steps[:2] == ["remove its rule from the ticket's branch", f"leave pull request {PR} as it is (already closed, not merged) and delete its leftover branch"]
+    assert steps[:2] == [AccessControlConfigs.CANCEL_RULE_REMOVE, f"leave pull request {PR} as it is (already closed, not merged) and delete its leftover branch"]
 
 
 def test_steps_without_a_recorded_pull_request_change_nothing_on_github():
@@ -96,7 +97,7 @@ def test_the_rule_comes_off_a_retained_branch_even_when_its_pull_request_was_clo
     result = plan(pr_state="closed", other_ids_on_ticket=["r2"])
 
     assert result.rule_action == "remove"
-    assert describe_steps(result, PR)[0] == "remove its rule from the ticket's branch"
+    assert describe_steps(result, PR)[0] == AccessControlConfigs.CANCEL_RULE_REMOVE
 
 
 def test_the_rule_comes_off_the_branch_of_a_closed_pull_request_before_the_branch_is_deleted():
@@ -108,7 +109,7 @@ def test_a_rule_that_is_still_needed_is_kept_and_the_plan_says_why():
     result = plan(keep_rule=True, other_ids_on_ticket=["r2"])
 
     assert result.rule_action == "keep"
-    assert "identical rule is needed" in describe_steps(result, PR)[0]
+    assert "also granted" in describe_steps(result, PR)[0]
 
 
 @pytest.mark.parametrize(

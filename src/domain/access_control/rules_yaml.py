@@ -1,0 +1,66 @@
+"""Reading a rules_v2.yaml text safely: the one place that parses it, so every reader refuses the same files."""
+import yaml
+
+from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.errors import CheckUnavailableError
+
+# The C parser when libyaml is there: the rules file is large and read on every approval, cancel and submission.
+_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def _check_shape(text: str) -> None:
+    """Refuse aliases (a generated rules file has no use for them, and one that refers to itself (`rules: &r [*r]`) or fans out would make every
+    walk of the parsed document follow it for ever) and nesting deeper than `RULES_MAX_NESTING`.
+
+    Libyaml's loader can crash the whole process on a document nested tens of thousands of levels deep, so the depth is counted on the parser's
+    events, which take no stack however deep the text goes, and the text is refused before the loader sees it. (Counting brackets or indentation
+    would miss `- - - value`, nested block sequences on one line.)
+
+    Raises:
+        yaml.YAMLError: The text is not YAML, uses an alias, or nests too deeply.
+    """
+    depth = 0
+    for event in yaml.parse(text, Loader=_LOADER):
+        if isinstance(event, yaml.AliasEvent):
+            raise yaml.YAMLError("aliases are not supported in a rules file")
+        if isinstance(event, yaml.SequenceStartEvent | yaml.MappingStartEvent):
+            depth += 1
+            if depth > AccessControlConfigs.RULES_MAX_NESTING:
+                raise yaml.YAMLError("the rules file is nested too deeply")
+        elif isinstance(event, yaml.SequenceEndEvent | yaml.MappingEndEvent):
+            depth -= 1
+
+
+def load(text: str) -> object:
+    """A rules text as Python data.
+
+    Raises:
+        CheckUnavailableError: The text is not YAML a rules file may be (see `_check_shape`), or a value of it can't be constructed (a date such
+            as 2026-13-01, a huge float: their constructors raise ValueError / OverflowError, not a YAMLError).
+    """
+    try:
+        _check_shape(text)
+        return yaml.load(text, Loader=_LOADER)
+    except (yaml.YAMLError, RecursionError, ValueError, OverflowError) as exc:
+        raise CheckUnavailableError("the rules file is not valid YAML") from exc
+
+
+def compose(text: str) -> yaml.Node | None:
+    """A rules text as YAML's node tree (every node knows where its text starts and ends), after the same checks as `load`, values constructed
+    once to make sure they can be.
+
+    Raises:
+        CheckUnavailableError: As `load`.
+    """
+    try:
+        _check_shape(text)
+        loader = _LOADER(text)
+        try:
+            root = loader.get_single_node()
+            if root is not None:
+                loader.construct_document(root)
+        finally:
+            loader.dispose()
+    except (yaml.YAMLError, RecursionError, ValueError, OverflowError) as exc:
+        raise CheckUnavailableError("the rules file is not valid YAML") from exc
+    return root

@@ -2,13 +2,14 @@
 import logging
 import re
 
-from domain.access_control.access_control_rules import has_rule_for_principal, has_unexplained_rule, holds_rule, remove_rules_entry, rule_emails
+from domain.access_control.access_control_rules import format_rules_entry, has_rule_for_principal, rule_emails
 from domain.access_control.access_request_pr import PrEntry, build_pr
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import PullRequestBaseError, RepoSettingsError, RuleNotRemovableError
+from domain.access_control.errors import CheckUnavailableError, PullRequestBaseError, RepoSettingsError, RuleNotRemovableError
 from domain.access_control.repo_settings import DataPlatformRepo, parse_repo_settings
+from domain.access_control.rule_edits import has_unexplained_rule, rule_values, upsert_rule, withdraw_rule
 from infra.clients import github
 from infra.db import agent_skills
 from shared.configs import GithubConfigs
@@ -105,31 +106,32 @@ def ticket_branch_lacks_rules_file(repo: DataPlatformRepo, ticket_id: str) -> bo
 def open_data_access_pr(
     repo: DataPlatformRepo,
     ticket_id: str,
-    user_email: str,
-    rules_entry_text: str,
+    verified: VerifiedAccessRequest,
     service_principals_yaml: str | None,
     pr_title: str,
     pr_body: str,
 ) -> str:
-    """Append a row-filter rule (and optionally replace the SP audit snapshot) and open a PR.
+    """Add a row-filter rule (and optionally replace the SP audit snapshot) and open a PR.
+
+    The rule is upserted (`upsert_rule`): when the branch's file already has a rule with the same key (display name, email, principal, filter
+    and scope columns and values, principal type) the groups and tags of the request are added to it, each value once; otherwise the rule is
+    appended.
 
     Multiple approved requests can share a ticket_id (hence the same branch/PR) — e.g. one
     ticket covering access for two different users — each lands as its own commit (tagged with
-    its user_email) and the PR's title/body are refreshed to cover all of them. So the base content to append onto is
-    always read from the *branch* (which already reflects any earlier requests' appends),
+    its user_email) and the PR's title/body are refreshed to cover all of them. So the rules to upsert into are
+    always read from the *branch* (which already reflects any earlier requests' changes),
     never from `main`. A freshly created branch is itself an exact copy of main, so this is
-    never missing the file. Retry-safety for re-approving the *same* request comes from
-    checking whether its exact entry text is already present before appending again — RQ
-    retrying this call, or a reviewer re-sending "approve", can't produce a duplicate line.
+    never missing the file. Retry-safety for re-approving the *same* request comes from the upsert itself: a rule that already holds
+    every value of the request is left as it is, so RQ retrying this call, or a reviewer re-sending "approve", changes nothing.
     Branch creation and PR creation are both check-then-create.
 
     Args:
         repo: The repository, base branch and files (`repo_settings()`).
         ticket_id: The governance ticket id — determines the branch name
             ("govern/<ticket_id>", sanitized for git ref safety).
-        user_email: The user this call's commits are for; included in each commit message
+        verified: The approved request; its `user_email` is included in each commit message
             ("govern: <ticket_id> <content of changes> <user_email>") to identify the update.
-        rules_entry_text: The new rules_v2.yaml entry, as a fully-formed text block to append.
         service_principals_yaml: Full replacement content for service_principals.yaml, or None
             to leave that file untouched (the "Users" principal_type path never touches it).
         pr_title: Pull request title.
@@ -143,15 +145,18 @@ def open_data_access_pr(
     existing = check_open_pull_request(repo, ticket_id)
     github.ensure_branch(repo, branch)
 
+    user_email = verified.user_email
     current_rules_content, rules_sha = github.get_file(repo, repo.rules_path, branch)
-    if rules_entry_text not in current_rules_content:
-        if not current_rules_content.endswith("\n"):
-            current_rules_content += "\n"
+    upserted = upsert_rule(current_rules_content, verified)
+    if upserted.duplicated:
+        log.warning("Ticket %s: %s has a rule with this request's identity that can't be edited; the request was added as another rule", ticket_id, repo.rules_path)
+    updated_rules_content = upserted.text
+    if updated_rules_content != current_rules_content:
         github.update_file(
             repo,
             repo.rules_path,
             branch,
-            current_rules_content + rules_entry_text,
+            updated_rules_content,
             f"govern: {ticket_id} Add/ update row filter access rule for {user_email}",
             expected_sha=rules_sha,
         )
@@ -179,11 +184,31 @@ def pull_request_state(repo: DataPlatformRepo, pr_number: int) -> str:
     return "merged" if merged else state
 
 
-def rule_on_base_branch(repo: DataPlatformRepo, rules_entry_text: str, user_email: str) -> bool:
-    """Whether the base branch's rules file holds the rule of this entry, in the same or another formatting (an approval then appended nothing,
-    so a cancel must not remove it, and a merged pull request that has it made it live)."""
-    content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
-    return holds_rule(content, rules_entry_text, user_email)
+def granted_by_others(repo: DataPlatformRepo, verified: VerifiedAccessRequest, others: list[VerifiedAccessRequest]) -> bool:
+    """Whether everything a request asks for is also granted without it: a rule with its key on the base branch, together with the other
+    requests on the pull request, holds all of its groups and tags (so a cancel has nothing to take off, and an approval that added nothing
+    must not be undone). False when no rule has the key, even for a request that asks for nothing: its rule would be one the approval appended.
+    True when the base branch's rules can't be read: absence can't be verified."""
+    base_content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
+    try:
+        kept = _kept_values(base_content, verified, others)
+    except CheckUnavailableError:
+        return True
+    return kept is not None and set(verified.groups) <= set(kept[0]) and set(verified.tags) <= set(kept[1])
+
+
+def _kept_values(base_content: str, verified: VerifiedAccessRequest, others: list[VerifiedAccessRequest]) -> tuple[list[str], list[str]] | None:
+    """The groups and tags that stay in a request's rule when the request is taken back: the base branch's rule with its key, and the other
+    requests' with it. None when nothing else has a rule with this key."""
+    found = rule_values(base_content, verified)
+    groups: list[str] = list(found[0]) if found else []
+    tags: list[str] = list(found[1]) if found else []
+    for other in others:
+        if other.rule_key() == verified.rule_key():
+            found = found or ([], [])
+            groups += [g for g in other.groups if g not in groups]
+            tags += [t for t in other.tags if t not in tags]
+    return (groups, tags) if found is not None else None
 
 
 def rule_in_merged_pull_request(repo: DataPlatformRepo, pr_number: int, rules_entry_text: str, user_email: str) -> bool:
@@ -210,24 +235,6 @@ def closed_pull_request_urls(repo: DataPlatformRepo, pr_urls: set[str]) -> list[
     return closed
 
 
-def check_retained_rules(repo: DataPlatformRepo, ticket_id: str, user_email: str, other_entries: list[str]) -> None:
-    """For a cancel that leaves the request's rule on the branch (it is shared, or the base branch has it): check that the branch holds nothing
-    else for this person than the base branch and the other requests on the ticket account for, so an edited rule can't stay in the pull request
-    behind a cancel that reports success.
-
-    Raises:
-        RuleNotRemovableError: See `remove_rule`.
-    """
-    branch = _branch_name(ticket_id)
-    found = github.try_get_file(repo, repo.rules_path, branch)
-    if found is None:
-        _refuse_missing_rules_file(repo, branch)
-        return
-    base_content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
-    if has_unexplained_rule(found[0], user_email, [base_content, *other_entries]):
-        raise RuleNotRemovableError(f"{branch} holds a rule for {user_email} that was not appended by an approval of this ticket")
-
-
 def _refuse_missing_rules_file(repo: DataPlatformRepo, branch: str) -> None:
     """A branch that is gone has nothing to check or remove. A branch that exists without the rules file the skill names now is not the one the
     approval wrote to (the skill's path changed), and treating that as "removed" would leave the rule in the open pull request."""
@@ -250,24 +257,24 @@ def request_pull_request_merged(settings: dict | None, pr_url: str | None) -> bo
     return pull_request_state(approved_with, number) == "merged"
 
 
-def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, user_email: str, other_entries: list[str]) -> bool:
-    """Remove a request's rule from the ticket's branch.
+def remove_rule(repo: DataPlatformRepo, ticket_id: str, verified: VerifiedAccessRequest, others: list[VerifiedAccessRequest]) -> bool:
+    """Take what a request added off the ticket's branch: its groups and tags, except those the base branch or another request grants, and the
+    whole rule when it is left with nothing and nothing else has it. When everything it asked for is granted by others, this only checks the branch.
 
     Args:
         repo: The repository settings.
         ticket_id: The governance ticket id.
-        rules_entry_text: The exact entry that was appended.
-        user_email: The person the rule is for.
-        other_entries: The entries of the other requests that stay on the ticket; a rule of theirs is not "unexplained".
+        verified: The request being cancelled.
+        others: The other approved requests on the pull request; what they ask for stays, and a rule of theirs is not "unexplained".
 
     Returns:
-        True if the rule was removed by this call; False if there was nothing to remove (an earlier attempt removed it, the branch is gone,
-        or what the file holds for this person is the base branch's or another request's).
+        True if the file was changed by this call; False if there was nothing to take off (an earlier attempt did it, the branch is gone, or
+        everything the request asked for is also granted by the base branch or another request).
 
     Raises:
-        RuleNotRemovableError: The entry's text is not in the file but the file holds a rule for this person that neither the base branch
-            nor another request on the ticket accounts for (the branch was edited by hand), or the branch exists without the rules file;
-            either way it can't be removed safely.
+        RuleNotRemovableError: The file holds, for this person, a rule or values that neither the base branch nor another request on the
+            ticket accounts for (the branch was edited by hand), a rule that can't be edited safely, or the branch exists without the rules
+            file; either way it can't be changed safely.
     """
     branch = _branch_name(ticket_id)
     found = github.try_get_file(repo, repo.rules_path, branch)
@@ -275,17 +282,26 @@ def remove_rule(repo: DataPlatformRepo, ticket_id: str, rules_entry_text: str, u
         _refuse_missing_rules_file(repo, branch)
         return False
     content, sha = found
-    updated = remove_rules_entry(content, rules_entry_text)
     base_content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
-    # What is left must be explained too, not only what was found: a second, edited or duplicated copy would otherwise stay on the branch.
-    if has_unexplained_rule(updated, user_email, [base_content, *other_entries]):
-        raise RuleNotRemovableError(f"{branch} holds a rule for {user_email} that was not appended by an approval of this ticket")
+    try:
+        updated = withdraw_rule(content, verified, _kept_values(base_content, verified, others))
+    except CheckUnavailableError as exc:
+        raise RuleNotRemovableError(f"{repo.rules_path} can't be read as the rules of {branch}") from exc
+    # What is left must be explained too, not only what was found: an edited, duplicated or hand-added value would otherwise stay on the branch.
+    explained = [base_content, *(format_rules_entry(other) for other in others)]
+    if has_unexplained_rule(updated, verified.user_email, explained):
+        raise RuleNotRemovableError(f"{branch} holds a rule for {verified.user_email} that was not added by an approval of this ticket")
     if updated == content:
         return False
     # Written against the version that was checked: a file someone edited in between is refused by GitHub (409), not overwritten, and a
     # retry reads and checks the new version.
     github.update_file(
-        repo, repo.rules_path, branch, updated, f"govern: {ticket_id} Remove row filter access rule for {user_email} (cancelled)", expected_sha=sha
+        repo,
+        repo.rules_path,
+        branch,
+        updated,
+        f"govern: {ticket_id} Remove row filter access rule for {verified.user_email} (cancelled)",
+        expected_sha=sha,
     )
     return True
 

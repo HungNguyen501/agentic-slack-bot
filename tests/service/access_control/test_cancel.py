@@ -32,9 +32,8 @@ def world_fixture():
         "discard_branch": "data_platform_repo.discard_branch",
         "refresh": "data_platform_repo.refresh_pull_request",
         "base_emails": "data_platform_repo.base_rule_emails",
-        "rule_on_base": "data_platform_repo.rule_on_base_branch",
+        "granted": "data_platform_repo.granted_by_others",
         "rule_in_merged": "data_platform_repo.rule_in_merged_pull_request",
-        "check_retained": "data_platform_repo.check_retained_rules",
         "deactivate": "service_principals.deactivate_service_principal",
         "remember_inactive": "service_principals.remember_inactive",
         "list_principals": "service_principals.list_service_principals",
@@ -52,7 +51,7 @@ def world_fixture():
         w.other_open_pr.return_value = None
         w.remove_rule.return_value = True
         w.base_emails.return_value = set()
-        w.rule_on_base.return_value = False
+        w.granted.return_value = False
         w.rule_in_merged.return_value = False
         w.list_principals.return_value = []
         yield w
@@ -68,7 +67,7 @@ def test_the_preview_says_what_would_happen_and_changes_nothing(world):
 
     assert f"Reply `confirm cancel {ID}`" in reply
     assert "close pull request" in reply
-    assert "remove its rule from the ticket's branch" in reply
+    assert "take what it added off the ticket's branch" in reply
     assert "deactivate service principal `svc-jane@example.com`" in reply
     assert not any(m.called for m in writes(world))
 
@@ -147,8 +146,8 @@ def test_the_only_request_on_a_ticket_removes_its_rule_deactivates_its_principal
 
     world.remove_rule.assert_called_once()
     assert world.remove_rule.call_args.args[:2] == (REPO, "CENG-1689")
-    assert world.remove_rule.call_args.args[3] == "jane@example.com"
-    assert world.remove_rule.call_args.args[4] == []
+    assert world.remove_rule.call_args.args[2].user_email == "jane@example.com"
+    assert world.remove_rule.call_args.args[3] == []
     world.deactivate.assert_called_once_with("sp-1")
     world.remember_inactive.assert_called_once_with("jane@example.com")
     world.discard_branch.assert_called_once_with(REPO, "CENG-1689", 287, close_pull_request=True)
@@ -183,7 +182,7 @@ def test_requests_of_an_earlier_merged_pull_request_on_the_ticket_do_not_keep_th
 
     world.discard_branch.assert_called_once_with(REPO, "CENG-1689", 287, close_pull_request=True)
     world.refresh.assert_not_called()
-    assert world.remove_rule.call_args.args[4] == []
+    assert world.remove_rule.call_args.args[3] == []
     assert "close pull request" in reply
 
 
@@ -295,27 +294,28 @@ def test_unusable_repository_settings_refuse_a_cancel_before_anything_is_read_fr
 def test_a_rule_that_another_approved_request_shares_is_left_in_place_and_the_pull_request_is_refreshed(world):
     twin = access_request(id=OTHER)
     world.on_ticket.return_value = [access_request(), twin]
+    world.granted.return_value = True
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
-    world.remove_rule.assert_not_called()
+    assert [v.user_email for v in world.granted.call_args.args[2]] == ["jane@example.com"]
+    world.remove_rule.assert_called_once()  # it only checks the branch: there is nothing to take off
     world.refresh.assert_called_once()
     assert "leave its rule in place" in reply
     world.mark_cancelled.assert_called_once_with(ID, "UREV")
 
 
-def test_a_rule_the_base_branch_already_has_is_never_removed(world):
-    world.rule_on_base.return_value = True
+def test_what_the_base_branch_already_grants_is_left_in_place(world):
+    world.granted.return_value = True
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
-    world.remove_rule.assert_not_called()
-    assert "already on the base branch" in reply
+    assert "also granted by the base branch" in reply
     world.mark_cancelled.assert_called_once_with(ID, "UREV")
 
 
 def test_the_preview_says_when_the_rule_stays(world):
-    world.rule_on_base.return_value = True
+    world.granted.return_value = True
 
     assert "leave its rule in place" in cancel.preview_cancel(BOT, "1.0", "UREV", ID)
 
@@ -371,7 +371,7 @@ def test_a_merge_after_the_rule_came_off_the_branch_deploys_nothing_of_it_so_the
 def test_the_merged_result_is_not_judged_by_the_base_branch_the_skill_names_now(world):
     world.pr_state.return_value = "merged"
     world.rule_in_merged.return_value = True
-    world.rule_on_base.return_value = False  # the skill's base branch changed, or the live rule was edited after the merge
+    world.granted.return_value = False  # the skill's base branch changed, or the live rule was edited after the merge
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
@@ -442,22 +442,21 @@ def test_the_pull_request_is_closed_before_its_state_is_read_for_the_last_time_a
 
 
 def test_a_merge_between_the_last_read_and_the_close_of_a_kept_rule_stops_the_cancel_before_the_principal_is_deactivated(world):
-    world.rule_on_base.return_value = True  # the rule stays, so a merge would deploy it
+    world.granted.return_value = True  # the rule stays, so a merge would deploy it
     world.pr_state.side_effect = ["open", "merged"]
     world.rule_in_merged.return_value = True
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
-    world.check_retained.assert_called_once()
-    world.remove_rule.assert_not_called()
+    world.remove_rule.assert_called_once()
     assert "already merged" in reply
     world.deactivate.assert_not_called()
     world.mark_cancelled.assert_not_called()
 
 
 def test_a_kept_rule_is_checked_on_the_branch_and_an_unexplained_rule_refuses_the_cancel_before_anything_changes(world):
-    world.rule_on_base.return_value = True
-    world.check_retained.side_effect = RuleNotRemovableError("edited")
+    world.granted.return_value = True
+    world.remove_rule.side_effect = RuleNotRemovableError("edited")
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
@@ -468,14 +467,15 @@ def test_a_kept_rule_is_checked_on_the_branch_and_an_unexplained_rule_refuses_th
     world.mark_cancelled.assert_not_called()
 
 
-def test_a_rule_shared_with_another_request_is_checked_against_that_requests_entry(world):
-    other = access_request(id="22222222-2222-4222-8222-222222222222", user_email="jane@example.com")
+def test_the_branch_is_checked_against_what_the_other_requests_on_the_pull_request_asked_for(world):
+    other = access_request(id="22222222-2222-4222-8222-222222222222", user_email="jane@example.com", tags=["extra"])
     world.on_ticket.return_value = [access_request(), other]
 
     cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
-    assert world.check_retained.call_args.args[:3] == (REPO, "CENG-1689", "jane@example.com")
-    assert len(world.check_retained.call_args.args[3]) == 1
+    assert world.remove_rule.call_args.args[:2] == (REPO, "CENG-1689")
+    assert world.remove_rule.call_args.args[2].user_email == "jane@example.com"
+    assert [v.tags for v in world.remove_rule.call_args.args[3]] == [["extra"]]
 
 
 def test_a_pull_request_of_another_repository_than_the_settings_names_is_refused_without_reading_it(world):

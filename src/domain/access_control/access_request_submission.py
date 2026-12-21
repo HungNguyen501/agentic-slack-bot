@@ -1,5 +1,17 @@
 """Data model for a verified data access request submission."""
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+
+from domain.access_control.configs import AccessControlConfigs
+
+
+def rule_key(values: Mapping[str, str]) -> tuple[str, ...]:
+    """The key of a rule from its fields by name: the values of `AccessControlConfigs.RULE_KEY_FIELDS` in that order, stripped, the email
+    lower-cased, a field that is missing as empty."""
+    return tuple(
+        str(values.get(name, "")).strip().lower() if name == "user_email" else str(values.get(name, "")).strip()
+        for name in AccessControlConfigs.RULE_KEY_FIELDS
+    )
 
 
 @dataclass
@@ -17,6 +29,11 @@ class VerifiedAccessRequest:
     principal_type: str
     groups: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+
+    def rule_key(self) -> tuple[str, ...]:
+        """What identifies this request's rule in rules_v2.yaml: every field but `groups` and `tags` (the email read ignoring case). Two requests
+        with the same key are one rule, and a later one adds its groups and tags to it."""
+        return rule_key(dict(self.field_items()))
 
     def field_items(self) -> list[tuple[str, str]]:
         """Ordered (key, value) pairs matching rules_v2.yaml's external schema exactly — the
