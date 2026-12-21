@@ -32,7 +32,7 @@ class _Field:
 class _Rule:
     """One rule of a rules file (a mapping with a `user_email`) as the YAML reads it, and where its text is.
 
-    `key` is None, and `groups` / `tags` are None, when a value is not what a rule holds (a mapping where a text is expected, a list that holds
+    `key` is None, and `groups` / `tags` are None, when a value is not what a rule holds (a mapping or a number where a text is expected, a list that holds
     more than texts or a null item): such a rule is never matched or edited, and counts as unexplained.
     """
 
@@ -108,7 +108,10 @@ def _rule_of(node: yaml.MappingNode, text: str, parent: int) -> _Rule | None:
 
 
 def _scalar(node: yaml.Node) -> str | None:
-    return node.value if isinstance(node, yaml.ScalarNode) else None
+    """The text of an identity field, None unless it is a text or a null: `allowed_value: 123` is a number, not the text a request names."""
+    if isinstance(node, yaml.ScalarNode) and node.tag in (AccessControlConfigs.YAML_STR_TAG, AccessControlConfigs.YAML_NULL_TAG):
+        return node.value
+    return None
 
 
 def _items(text: str, nodes: tuple[yaml.Node, yaml.Node] | None) -> Items | None:

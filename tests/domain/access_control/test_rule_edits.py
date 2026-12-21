@@ -623,3 +623,22 @@ def test_a_rule_written_for_a_value_yaml_would_misread_is_found_again_by_a_retry
     assert upsert(first, v) == first
     assert withdraw_rule(first, v, None) == "rules:\n"
     assert has_unexplained_rule(first, "jane@example.com", [first]) is False
+
+
+@pytest.mark.parametrize("typed", ["123", "true", "1.5", "2026-01-01"], ids=["int", "bool", "float", "date"])
+def test_a_rule_whose_identity_value_is_a_number_or_boolean_is_not_the_rule_of_a_request_naming_that_text(typed):
+    typed_rule = rule("    groups: [g0]\n    tags: [t0]\n", allowed_value=typed)
+    content = "rules:\n" + typed_rule
+
+    result = upsert(content, request(allowed_value=typed, groups=["g1"], tags=["t2"]))
+
+    assert result.startswith(content)  # the hand-written rule is left alone and the request is a rule of its own, with the value quoted
+    assert f'allowed_value: "{typed}"' in result[len(content):]
+
+
+def test_a_rule_edited_by_hand_to_a_number_is_not_explained_by_the_base_rule_with_that_text():
+    base = "rules:\n" + rule("    groups: [g1]\n    tags: [t2]\n", allowed_value='"123"')
+    branch = "rules:\n" + rule("    groups: [g1]\n    tags: [t2]\n", allowed_value="123")
+
+    assert has_unexplained_rule(branch, "jane@example.com", [base]) is True
+    assert has_unexplained_rule(base, "jane@example.com", [base]) is False

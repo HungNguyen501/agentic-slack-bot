@@ -180,8 +180,9 @@ def open_data_access_pr(
         github.update_pull_request(repo, number, pr_title, pr_body)
         return url
 
-    # GitHub refuses a pull request whose head has nothing the base lacks. A branch kept after an earlier request may still differ from it.
-    if not wrote and _branch_equals_base(repo, current_rules_content, service_principals_yaml):
+    # GitHub refuses a pull request whose head has no commit the base lacks. A branch kept after an earlier request may still have some (a rule or
+    # a snapshot written then), and one that has none may be behind a base that moved on since, which a comparison of file contents would miss.
+    if not wrote and github.commits_ahead(repo, repo.base_branch, branch) == 0:
         raise NothingToChangeError(ticket_id)
     return github.create_pull_request(repo, pr_title, branch, pr_body)
 
@@ -193,16 +194,6 @@ def _write_snapshot(repo: DataPlatformRepo, branch: str, content: str, message: 
         return False
     github.update_file(repo, repo.service_principals_path, branch, content, message)
     return True
-
-
-def _branch_equals_base(repo: DataPlatformRepo, rules_on_branch: str, snapshot_on_branch: str | None) -> bool:
-    """Whether the rules file (and the snapshot, when the approval carries one) on the ticket's branch equal the base branch's."""
-    if github.get_file(repo, repo.rules_path, repo.base_branch)[0] != rules_on_branch:
-        return False
-    if snapshot_on_branch is None:
-        return True
-    base_snapshot = github.try_get_file(repo, repo.service_principals_path, repo.base_branch)
-    return base_snapshot is not None and base_snapshot[0] == snapshot_on_branch
 
 
 def pull_request_state(repo: DataPlatformRepo, pr_number: int) -> str:

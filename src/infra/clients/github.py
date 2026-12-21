@@ -114,6 +114,13 @@ def ensure_branch(repo: DataPlatformRepo, branch: str) -> None:
     resp.raise_for_status()
 
 
+def commits_ahead(repo: DataPlatformRepo, base: str, head: str) -> int:
+    """How many commits `head` has that `base` lacks (0 when `head` is the same as `base` or an ancestor of it): a pull request needs at least one."""
+    resp = httpx.get(f"{_api(repo)}/compare/{base}...{head}", headers=_headers(repo), timeout=30.0)
+    resp.raise_for_status()
+    return int(resp.json()["ahead_by"])
+
+
 def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, message: str, expected_sha: str | None = None) -> None:
     """Create or overwrite a file on `branch` with `content` (a single commit on that branch).
 

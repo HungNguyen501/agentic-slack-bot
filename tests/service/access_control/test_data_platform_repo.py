@@ -331,6 +331,7 @@ def test_a_request_for_values_the_rules_already_hold_opens_no_pull_request_and_s
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
         gh.find_open_pull_request.return_value = None
+        gh.commits_ahead.return_value = 0
 
         with pytest.raises(NothingToChangeError):
             data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
@@ -339,16 +340,41 @@ def test_a_request_for_values_the_rules_already_hold_opens_no_pull_request_and_s
     gh.create_pull_request.assert_not_called()
 
 
-def test_a_kept_branch_that_differs_from_the_base_branch_still_gets_its_pull_request():
+def test_a_kept_branch_with_commits_the_base_branch_lacks_still_gets_its_pull_request():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        gh.get_file.side_effect = [("rules:\n" + JANE_RULE, "sha"), ("rules:\n", "base-sha")]
+        gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
         gh.find_open_pull_request.return_value = None
+        gh.commits_ahead.return_value = 2
         gh.create_pull_request.return_value = "https://github.com/o/r/pull/9"
 
         url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
 
     assert url == "https://github.com/o/r/pull/9"
-    gh.get_file.assert_called_with(REPO, REPO.rules_path, REPO.base_branch)
+    gh.commits_ahead.assert_called_once_with(REPO, REPO.base_branch, "govern/CENG-1")
+
+
+def test_a_branch_left_behind_by_an_earlier_no_op_is_still_a_no_op_after_the_base_branch_moved_on():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")  # the branch still holds the base as it was; the base has other changes now
+        gh.find_open_pull_request.return_value = None
+        gh.commits_ahead.return_value = 0
+
+        with pytest.raises(NothingToChangeError):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+
+    gh.create_pull_request.assert_not_called()
+
+
+def test_a_snapshot_left_on_the_branch_by_an_earlier_approval_counts_when_this_approval_writes_none():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
+        gh.find_open_pull_request.return_value = None
+        gh.commits_ahead.return_value = 1
+        gh.create_pull_request.return_value = "https://github.com/o/r/pull/9"
+
+        url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+
+    assert url == "https://github.com/o/r/pull/9"
 
 
 def test_approving_again_writes_nothing_when_the_rule_already_holds_every_value():
@@ -526,6 +552,7 @@ def _snapshot_world(gh, snapshot_on_branch, snapshot_on_base):
     gh.get_file.return_value = (rules, "sha")
     gh.find_open_pull_request.return_value = None
     gh.create_pull_request.return_value = "https://github.com/o/r/pull/9"
+    gh.commits_ahead.return_value = 0 if snapshot_on_branch == snapshot_on_base else 1
     files = {"branch": snapshot_on_branch, "base": snapshot_on_base}
 
     def try_get_file(repo, path, ref):

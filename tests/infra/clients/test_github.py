@@ -100,6 +100,29 @@ def test_branch_exists_raises_on_another_error():
         github.branch_exists(REPO, "govern/CENG-1")
 
 
+def test_commits_ahead_compares_the_base_with_the_head_and_returns_how_many_commits_the_head_has_more():
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"ahead_by": 3, "behind_by": 5}
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=response) as get,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        assert github.commits_ahead(REPO, "main", "govern/CENG-1") == 3
+
+    assert get.call_args.args[0].endswith("/compare/main...govern/CENG-1")
+
+
+def test_commits_ahead_raises_when_github_refuses():
+    response = MagicMock(status_code=404)
+    response.raise_for_status.side_effect = httpx.HTTPStatusError("404", request=MagicMock(), response=response)
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=response),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        github.commits_ahead(REPO, "main", "govern/CENG-1")
+
+
 def test_update_file_writes_against_the_sha_the_caller_read_and_does_not_look_the_file_up():
     with (
         patch("infra.clients.github.httpx.put", autospec=True) as put,
