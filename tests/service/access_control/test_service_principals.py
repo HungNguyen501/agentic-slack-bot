@@ -151,17 +151,18 @@ def test_a_pointer_to_a_principal_with_another_name_is_dropped(pointer):
     pointer.delete.assert_called_once_with("jane@example.com")
 
 
-def test_a_pointer_to_a_principal_with_a_doubled_prefix_is_kept(pointer):
+def test_a_pointer_to_a_principal_with_an_older_name_is_not_trusted_alone_and_the_listing_decides(pointer):
     legacy = {**SP, "displayName": "svc-svc-jane@example.com"}
+    canonical = {**SP, "id": "sp-2", "applicationId": "app-2"}
     pointer.get.return_value = CachedServicePrincipal("svc-jane@example.com", "svc-svc-jane@example.com", "app-1", "sp-1", True, None)
     pointer.by_id.return_value = legacy
 
-    with find(None) as listing:
+    with find(canonical) as listing:
         sp = service_principals.find_or_create_service_principal("svc-jane@example.com", MagicMock())
 
-    assert sp == legacy
+    assert sp == canonical
+    listing.assert_called_once()
     pointer.delete.assert_not_called()
-    listing.assert_not_called()
 
 
 def test_an_unreadable_pointer_falls_back_to_the_listing(pointer):
@@ -253,3 +254,13 @@ def test_a_principal_is_found_by_the_name_its_email_gives(email, display_name, m
     found = _match_service_principal(email, [{"displayName": display_name, "id": "sp-9"}])
 
     assert (found is not None) is matches
+
+
+def test_with_the_canonical_and_an_older_principal_both_listed_the_canonical_one_wins_whatever_the_order():
+    legacy = {"id": "sp-1", "displayName": "svc-svc-jane@example.com"}
+    canonical = {"id": "sp-2", "displayName": "svc-jane@example.com"}
+
+    assert _match_service_principal("svc-jane@example.com", [legacy, canonical]) == canonical
+    assert _match_service_principal("svc-jane@example.com", [canonical, legacy]) == canonical
+    assert _match_service_principal("svc-jane@example.com", [legacy]) == legacy
+    assert _match_service_principal("jane@example.com", [{"id": "sp-3", "displayName": "jane@example.com"}, canonical]) == canonical

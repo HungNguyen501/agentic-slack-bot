@@ -744,12 +744,43 @@ def test_an_approval_that_would_change_nothing_is_refused_and_the_request_stays_
     world.set_status.assert_not_called()
 
 
-def test_the_refusal_to_open_an_empty_pull_request_says_the_principal_stays_when_one_was_set_up(world):
+def test_the_refusal_to_open_an_empty_pull_request_says_the_principal_stays_when_one_was_already_set_up(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    assert "service principal and its groups are set up" in reply
+    world.deactivate.assert_not_called()
+
+
+def test_the_refusal_to_open_an_empty_pull_request_deactivates_a_principal_this_attempt_reactivated(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
     world.open_pr.side_effect = NothingToChangeError("CENG-1")
 
     reply = review._approve(BOT, access_request(status="pending"), "UREV")
 
-    assert "service principal and its groups are set up" in reply
+    world.deactivate.assert_called_once_with("sp-1")
+    world.set_status.assert_not_called()
+    assert "deactivated again" in reply
+    assert "service principal and its groups are set up" not in reply
+
+
+def test_the_refusal_to_open_an_empty_pull_request_warns_when_the_reactivated_principal_could_not_be_deactivated(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.deactivate.side_effect = httpx.ReadTimeout("databricks slow")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "may still be active" in reply
 
 
 def test_a_request_for_a_user_among_the_approved_ones_does_not_stop_the_deactivation(world):

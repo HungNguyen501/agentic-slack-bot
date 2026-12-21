@@ -350,7 +350,36 @@ def test_a_kept_branch_with_commits_the_base_branch_lacks_still_gets_its_pull_re
         url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
 
     assert url == "https://github.com/o/r/pull/9"
-    gh.commits_ahead.assert_called_once_with(REPO, REPO.base_branch, "govern/CENG-1")
+    gh.commits_ahead.assert_called_with(REPO, REPO.base_branch, "govern/CENG-1")
+    gh.delete_branch.assert_not_called()
+
+
+def test_a_kept_branch_with_nothing_the_base_branch_lacks_is_made_again_from_the_base_branch_before_the_rules_are_read():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        order = []
+        gh.find_open_pull_request.return_value = None
+        gh.branch_exists.return_value = True
+        gh.commits_ahead.return_value = 0
+        gh.delete_branch.side_effect = lambda *a: order.append("delete")
+        gh.ensure_branch.side_effect = lambda *a: order.append("ensure")
+        gh.get_file.side_effect = lambda *a, **k: order.append("read") or ("rules:\n", "sha")
+        gh.create_pull_request.return_value = "https://github.com/o/r/pull/9"
+
+        data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+
+    assert order[:3] == ["delete", "ensure", "read"]  # a tag the base removed since the branch was made is not read as granted
+    assert gh.update_file.call_count == 1
+
+
+def test_a_branch_behind_the_base_branch_is_kept_while_a_pull_request_is_open():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/9", 9, "trunk")
+        gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
+        gh.commits_ahead.return_value = 0
+
+        data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+
+    gh.delete_branch.assert_not_called()
 
 
 def test_a_branch_left_behind_by_an_earlier_no_op_is_still_a_no_op_after_the_base_branch_moved_on():

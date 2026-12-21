@@ -642,3 +642,25 @@ def test_a_rule_edited_by_hand_to_a_number_is_not_explained_by_the_base_rule_wit
 
     assert has_unexplained_rule(branch, "jane@example.com", [base]) is True
     assert has_unexplained_rule(base, "jane@example.com", [base]) is False
+
+
+@pytest.mark.parametrize("spelling", ["null", "NULL", "Null", "~", ""], ids=["null", "NULL", "Null", "tilde", "empty"])
+def test_a_rule_with_a_null_identity_value_is_not_the_rule_of_a_request_naming_the_text_null(spelling):
+    null_rule = rule("    groups: [g0]\n    tags: [t0]\n", allowed_value=spelling)
+    content = "rules:\n" + null_rule
+
+    for text in ("null", "NULL", "Null", "~"):
+        result = upsert(content, request(allowed_value=text, groups=["g1"], tags=["t2"]))
+
+        assert result.startswith(content)  # the null rule is left alone; the request is a rule of its own with the text quoted
+        assert f'allowed_value: "{text}"' in result[len(content):]
+
+
+@pytest.mark.parametrize("spelling", ["null", "~", ""], ids=["null", "tilde", "empty"])
+def test_a_rule_with_a_null_value_is_explained_by_a_copy_of_itself_and_not_by_the_rule_with_the_text(spelling):
+    base = "rules:\n" + rule("    groups: [g1]\n    tags: [t2]\n", allowed_value=spelling)
+    text_rule = "rules:\n" + rule("    groups: [g1]\n    tags: [t2]\n", allowed_value='"null"')
+
+    assert has_unexplained_rule(base, "jane@example.com", [base]) is False
+    assert has_unexplained_rule(base, "jane@example.com", [text_rule]) is True
+    assert has_unexplained_rule(text_rule, "jane@example.com", [base]) is True

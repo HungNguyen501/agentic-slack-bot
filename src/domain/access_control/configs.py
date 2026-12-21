@@ -147,6 +147,9 @@ class AccessControlConfigs:
         "Cannot approve `{id}`: the credentials of the service principal could not be stored in the Databricks secret scope `{scope}` ({detail}). "
         "The request is still pending and no pull request was opened. Check that the scope exists and the bot may write to it, then approve again."
     )
+    APPROVE_NOTHING_TO_CHANGE_DEACTIVATED = (
+        "\nThe service principal this request had created or reactivated was deactivated again, so nothing stays usable while it is pending."
+    )
     APPROVE_STILL_ACTIVE = (
         "\n:warning: `{name}` may still be active: the bot could not deactivate it after this failure. Deactivate it in Databricks if it should "
         "not be used yet."
@@ -255,6 +258,9 @@ class AccessControlConfigs:
     RULE_VALUE_FIELDS = ("groups", "tags")
     YAML_NULL_TAG = "tag:yaml.org,2002:null"
     YAML_STR_TAG = "tag:yaml.org,2002:str"
+    # What an identity field that is a YAML null (`null`, `NULL`, `~`, or nothing) counts as in a rule's key: not a text any request names, so a
+    # request for the text "null" is never the rule of a null, while two null rules (a base rule and its copy on a branch) still match each other.
+    NULL_IDENTITY = "\x00null"
     RULE_PARSE_CACHE_SIZE = 4  # parsed rules texts kept (positions only, about 25 MB per MB of file): one cancel reads the same texts several times
     RULES_MAX_NESTING = 200  # a rules file is a flat list of rules; far deeper than this is not one
 

@@ -97,7 +97,7 @@ def _rule_of(node: yaml.MappingNode, text: str, parent: int) -> _Rule | None:
         column=node.start_mark.column,
         flow=bool(node.flow_style),
         last=max(field.value_end for field in fields.values()),
-        email=email.strip().lower() if email is not None else "",
+        email=email.strip().lower() if email not in (None, AccessControlConfigs.NULL_IDENTITY) else "",
         key=None if None in values.values() else rule_key(values),
         groups=_items(text, nodes.get("groups")),
         tags=_items(text, nodes.get("tags")),
@@ -108,9 +108,12 @@ def _rule_of(node: yaml.MappingNode, text: str, parent: int) -> _Rule | None:
 
 
 def _scalar(node: yaml.Node) -> str | None:
-    """The text of an identity field, None unless it is a text or a null: `allowed_value: 123` is a number, not the text a request names."""
-    if isinstance(node, yaml.ScalarNode) and node.tag in (AccessControlConfigs.YAML_STR_TAG, AccessControlConfigs.YAML_NULL_TAG):
+    """The text of an identity field: a text as it is, a null as `NULL_IDENTITY` (whatever its spelling), None for anything else, since
+    `allowed_value: 123` is a number and not the text a request names."""
+    if isinstance(node, yaml.ScalarNode) and node.tag == AccessControlConfigs.YAML_STR_TAG:
         return node.value
+    if isinstance(node, yaml.ScalarNode) and node.tag == AccessControlConfigs.YAML_NULL_TAG:
+        return AccessControlConfigs.NULL_IDENTITY
     return None
 
 

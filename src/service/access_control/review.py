@@ -215,7 +215,9 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     try:
         pr_url = _publish(preflight, row, resolved)
     except NothingToChangeError:
-        return _nothing_to_change_reply(row, resolved, preflight.repo.base_branch)
+        # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
+        undone = _deactivate_again(row, resolved) if resolved.owned else None
+        return _nothing_to_change_reply(row, resolved, preflight.repo.base_branch, undone)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
@@ -297,10 +299,16 @@ def _channel_refusal(bot: BotConfig, row: AccessRequest) -> str | None:
     )
 
 
-def _nothing_to_change_reply(row: AccessRequest, resolved: _Resolved, base: str) -> str:
-    """The refusal for a request that adds nothing; a service principal request also says the principal and its groups stay set up."""
-    message = AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_PRINCIPAL if resolved.service_principal else AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE
-    return message.format(id=row.id, base=base)
+def _nothing_to_change_reply(row: AccessRequest, resolved: _Resolved, base: str, undone: bool | None) -> str:
+    """The refusal for a request that adds nothing. `undone` is None when no principal was made usable by this request, else whether it was
+    deactivated again. Otherwise a service principal request says the principal and its groups stay set up."""
+    if undone is None:
+        message = AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_PRINCIPAL if resolved.service_principal else AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE
+        return message.format(id=row.id, base=base)
+    reply = AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE.format(id=row.id, base=base)
+    if undone:
+        return reply + AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_DEACTIVATED
+    return reply + AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
 
 
 def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:

@@ -132,7 +132,8 @@ def open_data_access_pr(
     never from `main`. A freshly created branch is itself an exact copy of main, so this is
     never missing the file. Retry-safety for re-approving the *same* request comes from the upsert itself: a rule that already holds
     every value of the request is left as it is, so RQ retrying this call, or a reviewer re-sending "approve", changes nothing.
-    Branch creation and PR creation are both check-then-create.
+    Branch creation and PR creation are both check-then-create. With no pull request open, a kept branch that has no commit the base branch
+    lacks is first made again from the base branch's current commit, so the rules are read as the base has them now.
 
     Args:
         repo: The repository, base branch and files (`repo_settings()`).
@@ -155,6 +156,8 @@ def open_data_access_pr(
     """
     branch = _branch_name(ticket_id)
     existing = check_open_pull_request(repo, ticket_id)
+    if existing is None:
+        _drop_branch_behind_base(repo, branch)
     github.ensure_branch(repo, branch)
 
     user_email = verified.user_email
@@ -185,6 +188,14 @@ def open_data_access_pr(
     if not wrote and github.commits_ahead(repo, repo.base_branch, branch) == 0:
         raise NothingToChangeError(ticket_id)
     return github.create_pull_request(repo, pr_title, branch, pr_body)
+
+
+def _drop_branch_behind_base(repo: DataPlatformRepo, branch: str) -> None:
+    """Delete a kept branch that has nothing the base branch lacks, so it is made again from the base branch's current commit. Left as it is,
+    the rules read from it would be those of the day it was made: a tag the base removed since would look granted, and a request for it
+    would find nothing to change. A branch with commits of its own (an earlier request's rule or snapshot) is kept."""
+    if github.branch_exists(repo, branch) and github.commits_ahead(repo, repo.base_branch, branch) == 0:
+        github.delete_branch(repo, branch)
 
 
 def _write_snapshot(repo: DataPlatformRepo, branch: str, content: str, message: str) -> bool:

@@ -59,8 +59,12 @@ def _find_via_pointer(email: str) -> dict | None:
         sp = get_service_principal(cached.databricks_id)
     except ServicePrincipalNotFoundError:
         sp = None
-    if sp is not None and str(sp.get("displayName", "")).lower() in service_principal_names(email.lower()):
+    name = str(sp.get("displayName", "")).lower() if sp is not None else ""
+    if name == service_principal_name(email.lower()):
         return sp
+    if name in service_principal_names(email.lower()):
+        # An older name (`svc-svc-a@x`, the bare email) may sit next to the canonical principal: the listing decides which one the email means.
+        return None
     try:
         principal_cache.delete(email)
     except PrincipalCacheError:
