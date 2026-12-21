@@ -454,3 +454,23 @@ def test_a_removal_that_changes_only_the_rule_is_accepted():
     before = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n") + BOB
 
     assert rule_edits._checked_removal(before, "rules:\n" + BOB, request().rule_key(), 1) == "rules:\n" + BOB
+
+
+@pytest.mark.parametrize("name", ["true", "123", "null", "1.5", "2026-01-01", "yes"], ids=["bool", "int", "null", "float", "date", "yes"])
+def test_a_requested_name_that_yaml_would_read_as_another_type_is_written_as_a_text(name):
+    content = "rules:\n" + rule("    groups: [g0]\n    tags: [t1]\n")
+
+    loaded = yaml.safe_load(upsert(content, request(groups=[name], tags=[name])))["rules"][0]
+
+    assert loaded["groups"] == ["g0", name]
+    assert loaded["tags"] == ["t1", name]
+
+
+@pytest.mark.parametrize("item", ["true", "123", "null"])
+def test_a_list_with_an_item_yaml_reads_as_another_type_is_not_edited_and_the_request_is_appended(item):
+    content = "rules:\n" + rule(f"    groups: [{item}]\n    tags: [t1]\n")
+
+    result = upsert_rule(content, request())
+
+    assert result.duplicated is True
+    assert result.text == content + format_rules_entry(request())

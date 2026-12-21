@@ -240,6 +240,7 @@ class AccessControlConfigs:
     RULE_KEY_FIELDS = ("display_name", "user_email", "principal", "filter_column", "allowed_value", "scope_column", "scope_value", "principal_type")
     RULE_VALUE_FIELDS = ("groups", "tags")
     YAML_NULL_TAG = "tag:yaml.org,2002:null"
+    YAML_STR_TAG = "tag:yaml.org,2002:str"
     RULE_PARSE_CACHE_SIZE = 4  # parsed rules texts kept (positions only, about 25 MB per MB of file): one cancel reads the same texts several times
     RULES_MAX_NESTING = 200  # a rules file is a flat list of rules; far deeper than this is not one
 

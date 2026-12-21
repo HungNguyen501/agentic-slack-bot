@@ -21,7 +21,7 @@ def world_fixture():
     names = {
         "get_request": "get_access_request",
         "on_ticket": "list_approved_access_requests",
-        "same_email": "list_approved_by_email",
+        "same_email": "list_approved_for_principal",
         "other_provisioned": "other_request_provisioned",
         "lock": "decision_lock",
         "mark_cancelled": "cancel_access_request",
@@ -504,6 +504,20 @@ def test_an_approved_request_that_does_not_use_this_principal_does_not_keep_it_a
     world.deactivate.assert_called_once_with("sp-1")
 
 
+def test_a_request_for_another_email_that_names_the_same_principal_keeps_it_active(world):
+    # `jane@example.com` and `svc-jane@example.com` are both the principal `svc-jane@example.com`.
+    world.get_request.return_value = access_request(user_email="jane@example.com", service_principal_id="sp-1", service_principal_provisioned=True)
+    world.same_email.return_value = [
+        access_request(id=OTHER, ticket_id="CENG-1", user_email="svc-jane@example.com", service_principal_id="sp-1", service_principal_provisioned=False)
+    ]
+
+    reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
+
+    world.same_email.assert_called_with("jane@example.com", ID, "sp-1")
+    world.deactivate.assert_not_called()
+    assert OTHER in reply
+
+
 def test_an_approved_service_principal_request_with_no_recorded_id_is_kept_as_a_dependent(world):
     world.same_email.return_value = [access_request(id=OTHER, ticket_id="CENG-1", service_principal_id=None)]
 
@@ -519,7 +533,7 @@ def test_a_principal_another_request_for_the_same_email_created_is_deactivated_w
 
     reply = cancel.confirm_cancel(BOT, "1.0", "UREV", ID)
 
-    world.other_provisioned.assert_called_once_with("jane@example.com", ID, "sp-1")
+    world.other_provisioned.assert_called_once_with(ID, "sp-1")
     world.deactivate.assert_called_once_with("sp-1")
     assert "created or reactivated it for a request for this email" in reply
 

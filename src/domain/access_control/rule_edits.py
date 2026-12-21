@@ -111,13 +111,14 @@ def _scalar(node: yaml.Node) -> str | None:
 
 
 def _items(text: str, nodes: tuple[yaml.Node, yaml.Node] | None) -> Items | None:
-    """The (value, written text) pairs of a `groups` / `tags` list; [] when the key is absent or empty, None when it is not a list of texts."""
+    """The (value, written text) pairs of a `groups` / `tags` list; [] when the key is absent or empty, None when it is not a list of texts (an
+    item YAML reads as a number, a boolean or a null is not one: `true` is a text only when quoted)."""
     if nodes is None:
         return []
     value = nodes[1]
     if isinstance(value, yaml.ScalarNode) and value.tag == AccessControlConfigs.YAML_NULL_TAG:
         return []
-    if isinstance(value, yaml.SequenceNode) and all(isinstance(i, yaml.ScalarNode) and i.tag != AccessControlConfigs.YAML_NULL_TAG for i in value.value):
+    if isinstance(value, yaml.SequenceNode) and all(isinstance(i, yaml.ScalarNode) and i.tag == AccessControlConfigs.YAML_STR_TAG for i in value.value):
         return [(item.value, text[item.start_mark.index:item.end_mark.index]) for item in value.value]
     return None
 
@@ -159,13 +160,15 @@ def _merged_items(existing: Items, added: list[str]) -> Items:
 
 def _flow_item(value: str, written: str) -> str:
     """How an item is spelled in a flow list: as it was written when it reads there as the same text (a plain `sales,west` in a block list
-    would be three items in `[...]`), else as a double-quoted string."""
+    would be three items in `[...]`, and a plain `true` or `123` is not a text at all), else as a double-quoted string."""
     try:
         node = yaml.compose(f"[{written}]", Loader=yaml.SafeLoader)
     except yaml.YAMLError:
         node = None
-    if isinstance(node, yaml.SequenceNode) and len(node.value) == 1 and isinstance(node.value[0], yaml.ScalarNode) and node.value[0].value == value:
-        return written
+    if isinstance(node, yaml.SequenceNode) and len(node.value) == 1:
+        item = node.value[0]
+        if isinstance(item, yaml.ScalarNode) and item.tag == AccessControlConfigs.YAML_STR_TAG and item.value == value:
+            return written
     return json.dumps(value, ensure_ascii=False)
 
 

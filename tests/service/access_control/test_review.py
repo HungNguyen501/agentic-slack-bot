@@ -27,7 +27,7 @@ def world_fixture():
         "store_credentials": "service_principal_credentials.store_credentials",
         "deactivate": "service_principals.deactivate_service_principal",
         "remember_inactive": "service_principals.remember_inactive",
-        "approved_by_email": "list_approved_by_email",
+        "approved_by_email": "list_approved_for_principal",
         "list_principals": "service_principals.list_service_principals",
         "base_emails": "data_platform_repo.base_rule_emails",
         "open_pr": "data_platform_repo.open_data_access_pr",
@@ -709,6 +709,16 @@ def test_a_principal_another_approved_request_uses_is_not_deactivated_after_a_fa
 
     world.deactivate.assert_not_called()
     assert "may still be active" not in reply
+
+
+def test_the_approved_requests_of_other_emails_are_looked_up_by_the_principal_the_failed_approval_made(world):
+    reactivating(world)
+    world.approved_by_email.return_value = [access_request(id="other", status="approved", user_email="svc-jane@example.com", service_principal_id="sp-1")]
+
+    review._approve(BOT, access_request(status="pending", user_email="jane@example.com"), "UREV")
+
+    world.approved_by_email.assert_called_with("jane@example.com", "11111111-1111-4111-8111-111111111111", "sp-1")
+    world.deactivate.assert_not_called()
 
 
 def test_a_request_for_a_user_among_the_approved_ones_does_not_stop_the_deactivation(world):

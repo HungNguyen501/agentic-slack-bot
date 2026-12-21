@@ -30,17 +30,17 @@ def test_a_cancelled_row_maps_who_and_when():
     assert (mapped.status, mapped.cancelled_by, mapped.service_principal_provisioned) == ("cancelled", "UREV", True)
 
 
-def test_list_approved_by_email_is_case_insensitive_workspace_wide_and_leaves_the_request_out():
+def test_list_approved_for_principal_finds_the_requests_of_the_email_and_those_that_recorded_the_principal_whatever_their_email():
     with fake_connect(fetchall=[row(id=UUID("22222222-2222-4222-8222-222222222222"))]) as cur:
-        found = access_requests.list_approved_by_email("Jane@Example.com", "11111111-1111-4111-8111-111111111111")
+        found = access_requests.list_approved_for_principal("Jane@Example.com", "11111111-1111-4111-8111-111111111111", "sp-1")
 
     sql, params = cur.execute.call_args.args
-    assert "lower(user_email) = lower(%s)" in sql
+    assert "(lower(user_email) = lower(%s) OR service_principal_id = %s)" in sql
     assert "status = 'approved'" in sql
     assert "id <> %s" in sql
     assert "bot_id =" not in sql
     assert "SELECT *" not in sql
-    assert params == ("Jane@Example.com", "11111111-1111-4111-8111-111111111111")
+    assert params == ("Jane@Example.com", "sp-1", "11111111-1111-4111-8111-111111111111")
     assert [r.id for r in found] == ["22222222-2222-4222-8222-222222222222"]
 
 
@@ -80,17 +80,17 @@ def test_replace_ticket_pr_urls_repoints_only_the_approved_requests_that_name_on
     assert params == ("https://github.com/o/r/pull/9", "CENG-1", ["https://github.com/o/r/pull/3"])
 
 
-def test_other_request_provisioned_looks_at_requests_that_made_this_very_principal_whatever_their_status():
+def test_other_request_provisioned_looks_at_requests_that_made_this_very_principal_whatever_their_email_or_status():
     with fake_connect(fetchone={"provisioned": True}) as cur:
-        assert access_requests.other_request_provisioned("Jane@Example.com", "11111111-1111-4111-8111-111111111111", "sp-1") is True
+        assert access_requests.other_request_provisioned("11111111-1111-4111-8111-111111111111", "sp-1") is True
 
     sql, params = cur.execute.call_args.args
-    assert "lower(user_email) = lower(%s)" in sql
+    assert "user_email" not in sql
     assert "service_principal_provisioned" in sql
     assert "service_principal_id = %s" in sql
     assert "status" not in sql
     assert "id <> %s" in sql
-    assert params == ("Jane@Example.com", "11111111-1111-4111-8111-111111111111", "sp-1")
+    assert params == ("11111111-1111-4111-8111-111111111111", "sp-1")
 
 
 def test_update_access_request_status_stores_the_repository_settings_the_approval_used():
@@ -129,19 +129,27 @@ def test_record_principal_id_sets_the_id_of_that_request():
     assert params == ("sp-1", "r1")
 
 
-def test_decision_lock_takes_a_lock_per_ticket_and_per_email_and_holds_them_for_the_block():
+def test_decision_lock_takes_a_lock_per_ticket_and_per_principal_name_and_holds_them_for_the_block():
     with fake_connect(fetchone={"locked": True}) as cur, access_requests.decision_lock("CENG-1", "Jane@Example.com"):
         assert cur.execute.call_count == 2
 
     keys = [call.args[1] for call in cur.execute.call_args_list]
-    assert keys == [("access_ticket:CENG-1",), ("access_principal:jane@example.com",)]
+    assert keys == [("access_ticket:CENG-1",), ("access_principal:svc-jane@example.com",)]
     assert all("pg_try_advisory_xact_lock" in call.args[0] for call in cur.execute.call_args_list)
 
 
-@pytest.mark.parametrize(("answers", "busy"), [([False], "access_ticket:CENG-1"), ([True, False], "access_principal:jane@example.com")])
+@pytest.mark.parametrize(("answers", "busy"), [([False], "access_ticket:CENG-1"), ([True, False], "access_principal:svc-jane@example.com")])
 def test_decision_lock_refuses_instead_of_waiting_when_either_lock_is_held(answers, busy):
     with fake_connect() as cur:
         cur.fetchone.side_effect = [{"locked": a} for a in answers]
 
         with pytest.raises(DecisionBusyError, match=busy), access_requests.decision_lock("CENG-1", "jane@example.com"):
             pytest.fail("the block must not run")
+
+
+@pytest.mark.parametrize("email", ["jane@example.com", "svc-jane@example.com"])
+def test_two_emails_that_name_one_service_principal_take_the_same_principal_lock(email):
+    with fake_connect(fetchone={"locked": True}) as cur, access_requests.decision_lock("CENG-1", email):
+        pass
+
+    assert cur.execute.call_args_list[1].args[1] == ("access_principal:svc-jane@example.com",)

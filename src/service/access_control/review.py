@@ -23,7 +23,7 @@ from infra.db.access_requests import (
     decision_lock,
     get_access_request,
     list_approved_access_requests,
-    list_approved_by_email,
+    list_approved_for_principal,
     mark_provisioned,
     record_principal_id,
     replace_ticket_pr_urls,
@@ -388,12 +388,12 @@ def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str
 
 def _deactivate_again(row: AccessRequest, resolved: _Resolved) -> bool:
     """Undo what the failed attempt may have made usable: deactivate a principal the request owns (see `_Resolved.owned`), unless another
-    approved request for the same email uses it. Returns False when the principal may still be active because the undo itself failed: the
+    approved request uses it. Returns False when the principal may still be active because the undo itself failed: the
     caller's own error is the one to report, so a failure here is logged and not raised."""
     if not resolved.owned:
         return True
     try:
-        others = list_approved_by_email(row.user_email, row.id)
+        others = list_approved_for_principal(row.user_email, row.id, resolved.service_principal_id)
         if any(r.principal_type == "Service principals" and r.service_principal_id in (None, resolved.service_principal_id) for r in others):
             log.info("Not deactivating %s after a failed approval of %s: another approved request uses it", resolved.display_name, row.id)
             return True

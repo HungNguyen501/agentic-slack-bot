@@ -17,7 +17,7 @@ from infra.db.access_requests import (
     decision_lock,
     get_access_request,
     list_approved_access_requests,
-    list_approved_by_email,
+    list_approved_for_principal,
     other_request_provisioned,
 )
 from service.access_control import data_platform_repo, service_principals
@@ -181,13 +181,14 @@ def _pull_request_mates(row: AccessRequest) -> list[AccessRequest]:
 
 
 def _principal_dependents(row: AccessRequest) -> list[AccessRequest]:
-    """The other approved requests that need this request's service principal: those for a service principal with the same email whose recorded
-    principal is this one. A request for a user is about another Databricks identity, and one that recorded another principal is about a
-    replacement of this one (the principal was deleted and made again). A request with no recorded id is kept as a dependent: it can't be told
-    from one that needs this principal, and deactivating a principal somebody uses is the harm to avoid."""
+    """The other approved requests that need this request's service principal: those for a service principal whose recorded principal is this
+    one, whatever their email (`a@x` and `svc-a@x` name one principal), and those with the same email that recorded none. A request for a user
+    is about another Databricks identity, and one that recorded another principal is about a replacement of this one (the principal was
+    deleted and made again). A request with no recorded id is kept as a dependent: it can't be told from one that needs this principal, and
+    deactivating a principal somebody uses is the harm to avoid."""
     return [
         r
-        for r in list_approved_by_email(row.user_email, row.id)
+        for r in list_approved_for_principal(row.user_email, row.id, row.service_principal_id)
         if r.principal_type == "Service principals" and r.service_principal_id in (None, row.service_principal_id)
     ]
 
@@ -196,7 +197,7 @@ def _provisioned(row: AccessRequest) -> bool:
     """Whether the bot made the principal this request records: this request's approval did, or another request's did for the same principal."""
     if row.service_principal_provisioned:
         return True
-    return bool(row.service_principal_id) and other_request_provisioned(row.user_email, row.id, row.service_principal_id)
+    return bool(row.service_principal_id) and other_request_provisioned(row.id, row.service_principal_id)
 
 
 def _entry(row: AccessRequest) -> str:

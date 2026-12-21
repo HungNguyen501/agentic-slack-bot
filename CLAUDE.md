@@ -55,7 +55,7 @@ reviewer replies "approve <id>" / "reject <id>" in the thread
     `data-platform-repo` skill's config block, read on every use), updates status
 reviewer replies "cancel <id>" (preview) then "confirm cancel <id>" in the thread (only while the PR is not merged)
   → service/access_control/cancel.py takes off the ticket's branch only what the request added (its groups and tags that the base branch or another request on the PR do not also grant; the whole rule when it is new; closes the PR when it was the last one),
-    deactivates the service principal only if the bot created or reactivated it for a request for that email and no other approved request needs it,
+    deactivates the service principal only if the bot created or reactivated it for a request that recorded that principal and no other approved request needs it (found by the recorded principal id, whatever its email: `a@x` and `svc-a@x` name one principal),
     marks the request cancelled (approve, reject and confirm cancel run under a per-ticket and per-email advisory lock)
 ```
 
