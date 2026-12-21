@@ -150,6 +150,9 @@ class AccessControlConfigs:
     APPROVE_NOTHING_TO_CHANGE_DEACTIVATED = (
         "\nThe service principal this request had created or reactivated was deactivated again, so nothing stays usable while it is pending."
     )
+    APPROVE_NOTHING_TO_CHANGE_KEPT = (
+        "\n`{name}` stays active: another approved request uses the same service principal."
+    )
     APPROVE_STILL_ACTIVE = (
         "\n:warning: `{name}` may still be active: the bot could not deactivate it after this failure. Deactivate it in Databricks if it should "
         "not be used yet."

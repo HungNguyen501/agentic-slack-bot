@@ -664,3 +664,31 @@ def test_a_rule_with_a_null_value_is_explained_by_a_copy_of_itself_and_not_by_th
     assert has_unexplained_rule(base, "jane@example.com", [base]) is False
     assert has_unexplained_rule(base, "jane@example.com", [text_rule]) is True
     assert has_unexplained_rule(text_rule, "jane@example.com", [base]) is True
+
+
+def test_an_unchanged_base_rule_with_a_number_as_identity_is_explained_by_the_base_but_not_once_edited():
+    base = "rules:\n" + rule("    groups: [g1]\n    tags: [t2]\n", allowed_value="123")
+    edited = "rules:\n" + rule("    groups: [g1]\n    tags: [t2]\n", allowed_value="456")
+    quoted = "rules:\n" + rule("    groups: [g1]\n    tags: [t2]\n", allowed_value='"123"')
+
+    assert has_unexplained_rule(base, "jane@example.com", [base]) is False
+    assert has_unexplained_rule(edited, "jane@example.com", [base]) is True
+    assert has_unexplained_rule(quoted, "jane@example.com", [base]) is True  # the text "123" is not the number 123
+
+
+def test_approving_and_cancelling_next_to_a_base_rule_with_a_numeric_identity_leaves_that_rule_explained():
+    base = "rules:\n" + rule("    groups: [g0]\n    tags: [t0]\n", allowed_value="123")
+    entry_request = request(allowed_value="MN", groups=["g1"], tags=["t2"])
+
+    approved = upsert(base, entry_request)
+    cancelled = withdraw_rule(approved, entry_request, None)
+
+    assert cancelled == base
+    assert has_unexplained_rule(cancelled, "jane@example.com", [base]) is False
+
+
+def test_an_edit_to_a_rule_with_a_numeric_identity_is_seen_as_a_change_of_another_rule():
+    before = "rules:\n" + rule("    groups: [g0]\n    tags: [t0]\n", allowed_value="123")
+    after = "rules:\n" + rule("    groups: [g0]\n    tags: [t0]\n", allowed_value="456")
+
+    assert rule_edits._others_read_the_same(before, after, request().rule_key()) is False

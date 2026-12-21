@@ -31,6 +31,7 @@ def world_fixture():
         "list_principals": "service_principals.list_service_principals",
         "base_emails": "data_platform_repo.base_rule_emails",
         "base_unreadable": "data_platform_repo.rules_have_unreadable_rule",
+        "refresh_branch": "data_platform_repo.refresh_stale_branch",
         "open_pr": "data_platform_repo.open_data_access_pr",
         "approved_on_ticket": "list_approved_access_requests",
         "mark_provisioned": "mark_provisioned",
@@ -807,3 +808,39 @@ def test_a_group_update_that_fails_after_the_credentials_are_stored_deactivates_
     world.deactivate.assert_called_once_with("sp-1")
     world.open_pr.assert_not_called()
     world.set_status.assert_not_called()
+
+
+def test_a_kept_branch_is_brought_up_to_the_base_branch_before_its_rules_are_checked_when_no_pull_request_is_open(world):
+    order = []
+    world.check_open_pr.return_value = None
+    world.refresh_branch.side_effect = lambda *a: order.append("refresh")
+    world.base_unreadable.side_effect = lambda *a: order.append("check") or False
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert order == ["refresh", "check"]
+    assert world.refresh_branch.call_args.args[1] == access_request().ticket_id
+
+
+def test_the_branch_is_left_alone_while_a_pull_request_is_open(world):
+    world.check_open_pr.return_value = ("https://github.com/o/r/pull/9", 9)
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.refresh_branch.assert_not_called()
+
+
+def test_the_refusal_to_open_an_empty_pull_request_says_when_another_request_keeps_the_reactivated_principal_active(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.approved_by_email.return_value = [access_request(status="approved", id="22222222-2222-4222-8222-222222222222")]
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
+    assert "stays active" in reply
+    assert "deactivated again" not in reply

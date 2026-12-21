@@ -354,56 +354,35 @@ def test_a_kept_branch_with_commits_the_base_branch_lacks_still_gets_its_pull_re
     gh.delete_branch.assert_not_called()
 
 
-def test_a_kept_branch_with_nothing_the_base_branch_lacks_is_made_again_from_the_base_branch_before_the_rules_are_read():
+def test_a_branch_with_nothing_the_base_branch_lacks_is_fast_forwarded_to_it():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        order = []
-        gh.find_open_pull_request.return_value = None
         gh.branch_exists.return_value = True
         gh.commits_ahead.return_value = 0
-        gh.delete_branch.side_effect = lambda *a: order.append("delete")
-        gh.ensure_branch.side_effect = lambda *a: order.append("ensure")
-        gh.get_file.side_effect = lambda *a, **k: order.append("read") or ("rules:\n", "sha")
-        gh.create_pull_request.return_value = "https://github.com/o/r/pull/9"
 
-        data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+        data_platform_repo.refresh_stale_branch(REPO, "CENG-1")
 
-    assert order[:3] == ["delete", "ensure", "read"]  # a tag the base removed since the branch was made is not read as granted
-    assert gh.update_file.call_count == 1
-
-
-def test_a_branch_behind_the_base_branch_is_kept_while_a_pull_request_is_open():
-    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/9", 9, "trunk")
-        gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
-        gh.commits_ahead.return_value = 0
-
-        data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
-
+    gh.fast_forward_branch.assert_called_once_with(REPO, "govern/CENG-1")
     gh.delete_branch.assert_not_called()
 
 
-def test_a_branch_left_behind_by_an_earlier_no_op_is_still_a_no_op_after_the_base_branch_moved_on():
+def test_a_branch_with_commits_of_its_own_is_left_as_it_is():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")  # the branch still holds the base as it was; the base has other changes now
-        gh.find_open_pull_request.return_value = None
-        gh.commits_ahead.return_value = 0
+        gh.branch_exists.return_value = True
+        gh.commits_ahead.return_value = 2
 
-        with pytest.raises(NothingToChangeError):
-            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+        data_platform_repo.refresh_stale_branch(REPO, "CENG-1")
 
-    gh.create_pull_request.assert_not_called()
+    gh.fast_forward_branch.assert_not_called()
 
 
-def test_a_snapshot_left_on_the_branch_by_an_earlier_approval_counts_when_this_approval_writes_none():
+def test_a_ticket_without_a_branch_has_nothing_to_refresh():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
-        gh.find_open_pull_request.return_value = None
-        gh.commits_ahead.return_value = 1
-        gh.create_pull_request.return_value = "https://github.com/o/r/pull/9"
+        gh.branch_exists.return_value = False
 
-        url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+        data_platform_repo.refresh_stale_branch(REPO, "CENG-1")
 
-    assert url == "https://github.com/o/r/pull/9"
+    gh.commits_ahead.assert_not_called()
+    gh.fast_forward_branch.assert_not_called()
 
 
 def test_approving_again_writes_nothing_when_the_rule_already_holds_every_value():

@@ -6,6 +6,7 @@ control flow rather than another agent tool.
 """
 import logging
 from dataclasses import asdict, dataclass
+from enum import Enum
 from datetime import UTC, datetime
 from typing import NamedTuple
 
@@ -216,8 +217,7 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
         pr_url = _publish(preflight, row, resolved)
     except NothingToChangeError:
         # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
-        undone = _deactivate_again(row, resolved) if resolved.owned else None
-        return _nothing_to_change_reply(row, resolved, preflight.repo.base_branch, undone)
+        return _nothing_to_change_reply(row, resolved, preflight.repo.base_branch, _deactivate_again(row, resolved))
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
@@ -299,22 +299,24 @@ def _channel_refusal(bot: BotConfig, row: AccessRequest) -> str | None:
     )
 
 
-def _nothing_to_change_reply(row: AccessRequest, resolved: _Resolved, base: str, undone: bool | None) -> str:
-    """The refusal for a request that adds nothing. `undone` is None when no principal was made usable by this request, else whether it was
-    deactivated again. Otherwise a service principal request says the principal and its groups stay set up."""
-    if undone is None:
+def _nothing_to_change_reply(row: AccessRequest, resolved: _Resolved, base: str, undo: "_Undo") -> str:
+    """The refusal for a request that adds nothing, and what became of a principal this request made usable (`_deactivate_again`; none: a service
+    principal request says the principal and its groups stay set up)."""
+    if undo is _Undo.NOT_OWNED:
         message = AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_PRINCIPAL if resolved.service_principal else AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE
         return message.format(id=row.id, base=base)
     reply = AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE.format(id=row.id, base=base)
-    if undone:
+    if undo is _Undo.DEACTIVATED:
         return reply + AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_DEACTIVATED
+    if undo is _Undo.KEPT:
+        return reply + AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_KEPT.format(name=resolved.display_name)
     return reply + AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
 
 
 def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
-    """What the approval needs, or the reply that refuses it. Every read of GitHub the approval needs is made here: nothing is created or
-    written before this returns, so a refusal, or a repository that can't be read, leaves nothing to clean up and no published pull request
-    without its record."""
+    """What the approval needs, or the reply that refuses it. Every read of GitHub the approval needs is made here: nothing is created before
+    this returns (a kept ticket branch with nothing of its own is only brought up to the base branch), so a refusal, or a repository that can't
+    be read, leaves nothing to clean up and no published pull request without its record."""
     refusal = _channel_refusal(bot, row)
     if refusal:
         return refusal
@@ -332,6 +334,10 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     # The base branch's rules file is read here too, so a wrong path in the skill fails the approval while there is nothing to clean up
     # (opening the pull request reads it again later only to classify entries).
     emails = data_platform_repo.base_rule_emails(repo)
+    # With no pull request open, a kept branch that has nothing of its own is brought up to the base branch first, so the rules checked here are the
+    # ones the publication will edit.
+    if check.open_pull_request is None:
+        data_platform_repo.refresh_stale_branch(repo, row.ticket_id)
     # Refused here, before a service principal is created: with such a rule publishing the pull request would fail after the principal exists.
     if data_platform_repo.rules_have_unreadable_rule(repo, row.ticket_id, row.user_email):
         return AccessControlConfigs.APPROVE_RULES_UNREADABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
@@ -397,7 +403,7 @@ def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str
     except CredentialStoreError as exc:
         log.warning("Credentials of %s not stored for request %s: %s", resolved.display_name, row.id, exc)
         reply = AccessControlConfigs.APPROVE_CREDENTIALS_NOT_STORED.format(id=row.id, scope=AccessControlConfigs.CREDENTIAL_SCOPE, detail=exc)
-        if not _deactivate_again(row, resolved):
+        if _deactivate_again(row, resolved) is _Undo.FAILED:
             reply += AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
         return reply
     except Exception:
@@ -406,23 +412,32 @@ def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str
     return None
 
 
-def _deactivate_again(row: AccessRequest, resolved: _Resolved) -> bool:
+class _Undo(Enum):
+    """What `_deactivate_again` did: nothing to undo (the request does not own the principal), deactivated it, left it because another approved
+    request uses it, or failed and may have left it active."""
+
+    NOT_OWNED = "not owned"
+    DEACTIVATED = "deactivated"
+    KEPT = "kept"
+    FAILED = "failed"
+
+
+def _deactivate_again(row: AccessRequest, resolved: _Resolved) -> _Undo:
     """Undo what the failed attempt may have made usable: deactivate a principal the request owns (see `_Resolved.owned`), unless another
-    approved request uses it. Returns False when the principal may still be active because the undo itself failed: the
-    caller's own error is the one to report, so a failure here is logged and not raised."""
+    approved request uses it. A failure of the undo itself is logged and not raised: the caller's own error is the one to report."""
     if not resolved.owned:
-        return True
+        return _Undo.NOT_OWNED
     try:
         others = list_approved_for_principal(row.user_email, row.id, resolved.service_principal_id)
         if any(r.principal_type == "Service principals" and r.service_principal_id in (None, resolved.service_principal_id) for r in others):
             log.info("Not deactivating %s after a failed approval of %s: another approved request uses it", resolved.display_name, row.id)
-            return True
+            return _Undo.KEPT
         service_principals.deactivate_service_principal(resolved.service_principal_id)
     except Exception:
         log.exception("Could not deactivate %s after a failed approval of %s", resolved.display_name, row.id)
-        return False
+        return _Undo.FAILED
     service_principals.remember_inactive(row.user_email)
-    return True
+    return _Undo.DEACTIVATED
 
 
 def _resolve_principal(row: AccessRequest) -> _Resolved | str:

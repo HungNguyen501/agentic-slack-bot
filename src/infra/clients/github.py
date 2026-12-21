@@ -121,6 +121,23 @@ def commits_ahead(repo: DataPlatformRepo, base: str, head: str) -> int:
     return int(resp.json()["ahead_by"])
 
 
+def fast_forward_branch(repo: DataPlatformRepo, branch: str) -> bool:
+    """Move `branch` to the base branch's current commit, only as a fast-forward: False when GitHub refuses because the branch has a commit the
+    base lacks (someone pushed to it), in which case it is left as it is."""
+    base = httpx.get(f"{_api(repo)}/git/ref/heads/{repo.base_branch}", headers=_headers(repo), timeout=30.0)
+    base.raise_for_status()
+    resp = httpx.patch(
+        f"{_api(repo)}/git/refs/heads/{branch}",
+        headers=_headers(repo),
+        json={"sha": base.json()["object"]["sha"], "force": False},
+        timeout=30.0,
+    )
+    if resp.status_code == 422:
+        return False
+    resp.raise_for_status()
+    return True
+
+
 def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, message: str, expected_sha: str | None = None) -> None:
     """Create or overwrite a file on `branch` with `content` (a single commit on that branch).
 

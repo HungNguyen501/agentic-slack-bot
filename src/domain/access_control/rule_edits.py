@@ -45,6 +45,7 @@ class _Rule:
     groups: Items | None
     tags: Items | None
     extras: frozenset[tuple[str, str, str]]  # every other key with its YAML type (tag) and value: `false` and `"false"` differ
+    identity: tuple[tuple[str, str], ...]  # each key field as (YAML type, value): what tells two rules without a `key` apart
     parent: int  # offset of the list the rule is an item of, -1 when it is not an item
     fields: dict[str, _Field]
 
@@ -91,6 +92,7 @@ def _rule_of(node: yaml.MappingNode, text: str, parent: int) -> _Rule | None:
         for name, (_, value) in nodes.items()
         if name not in known
     )
+    identity = tuple(_typed(nodes[name][1], text, fields[name]) if name in nodes else ("", "") for name in names)
     email = values["user_email"]
     return _Rule(
         start=node.start_mark.index,
@@ -102,9 +104,15 @@ def _rule_of(node: yaml.MappingNode, text: str, parent: int) -> _Rule | None:
         groups=_items(text, nodes.get("groups")),
         tags=_items(text, nodes.get("tags")),
         extras=extras,
+        identity=identity,
         parent=parent,
         fields=fields,
     )
+
+
+def _typed(node: yaml.Node, text: str, field: _Field) -> tuple[str, str]:
+    """A value as (YAML type, value), a collection by its text."""
+    return (node.tag, node.value) if isinstance(node, yaml.ScalarNode) else ("", text[node.start_mark.index:field.value_end])
 
 
 def _scalar(node: yaml.Node) -> str | None:
@@ -365,7 +373,7 @@ def withdraw_rule(content: str, v: VerifiedAccessRequest, kept: tuple[list[str],
 def _signature(rule: _Rule) -> tuple:
     groups = None if rule.groups is None else [value for value, _ in rule.groups]
     tags = None if rule.tags is None else [value for value, _ in rule.tags]
-    return rule.key, rule.email, rule.extras, groups, tags
+    return rule.key, rule.identity if rule.key is None else None, rule.email, rule.extras, groups, tags
 
 
 def _others_read_the_same(before: str, after: str, key: tuple[str, ...]) -> bool:
@@ -423,11 +431,17 @@ def has_unexplained_rule(content: str, email: str, explained_texts: list[str]) -
         sources = [rule for text in explained_texts for rule in _parse_rules(text) if rule.email == wanted]
     except CheckUnavailableError:
         return True
-    return any(not _explained(rule, [source for source in sources if source.key == rule.key]) for rule in found)
+    return any(not _explained(rule, [source for source in sources if _same_rule(source, rule)]) for rule in found)
+
+
+def _same_rule(a: _Rule, b: _Rule) -> bool:
+    """Whether two rules have one identity. One whose key fields are not all texts or nulls has no key, so it is the same as another such rule only
+    when its fields read the same with their types: an unchanged rule like that on the base branch stays accounted for, and is never a request's."""
+    return a.key == b.key if a.key is not None else b.key is None and a.identity == b.identity
 
 
 def _explained(rule: _Rule, sources: list[_Rule]) -> bool:
-    if rule.key is None or rule.groups is None or rule.tags is None or not sources or any(s.groups is None or s.tags is None for s in sources):
+    if rule.groups is None or rule.tags is None or not sources or any(s.groups is None or s.tags is None for s in sources):
         return False
     groups = {value for source in sources for value, _ in source.groups}
     tags = {value for source in sources for value, _ in source.tags}
