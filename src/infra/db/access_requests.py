@@ -8,7 +8,7 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
-from domain.access_control.emails import service_principal_name
+from domain.access_control.emails import service_principal_names
 from domain.access_control.errors import DecisionBusyError
 from infra.db.connection import connect
 
@@ -302,8 +302,8 @@ def cancel_access_request(id: str, cancelled_by: str) -> bool:
 
 @contextmanager
 def decision_lock(ticket_id: str, email: str) -> Iterator[None]:
-    """Hold database locks on a ticket and on an email for the whole block, so approvals and cancels that touch the same pull request or
-    the same service principal never overlap, across workers.
+    """Hold database locks on a ticket and on the names of the email's service principal for the whole block, so approvals and cancels that
+    touch the same pull request or the same service principal never overlap, across workers.
 
     Without them a cancel could plan to close a pull request while an approval adds a request to it, or two requests could create and
     deactivate one principal at once. The locks are transaction-scoped (taken on a connection whose transaction stays open for the block,
@@ -314,8 +314,10 @@ def decision_lock(ticket_id: str, email: str) -> Iterator[None]:
         DecisionBusyError: another approval or cancel holds one of them.
     """
     with connect() as conn, conn.cursor() as cur:
-        # By the principal's name, not the email: two emails (`a@x`, `svc-a@x`) can name one service principal.
-        for key in (f"access_ticket:{ticket_id}", f"access_principal:{service_principal_name(email.lower())}"):
+        # By every name the email's principal can have, not by the email: two emails (`a@x`, `svc-a@x`, and `svc-svc-a@x` for a principal made
+        # before the prefix stopped being doubled) can name one service principal, and any two that can share at least one name.
+        names = sorted(service_principal_names(email.lower()))
+        for key in (f"access_ticket:{ticket_id}", *(f"access_principal:{name}" for name in names)):
             cur.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS locked", (key,))
             if not cur.fetchone()["locked"]:
                 raise DecisionBusyError(key)

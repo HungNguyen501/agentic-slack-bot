@@ -131,15 +131,18 @@ def test_record_principal_id_sets_the_id_of_that_request():
 
 def test_decision_lock_takes_a_lock_per_ticket_and_per_principal_name_and_holds_them_for_the_block():
     with fake_connect(fetchone={"locked": True}) as cur, access_requests.decision_lock("CENG-1", "Jane@Example.com"):
-        assert cur.execute.call_count == 2
+        assert cur.execute.call_count == 3
 
     keys = [call.args[1] for call in cur.execute.call_args_list]
-    assert keys == [("access_ticket:CENG-1",), ("access_principal:svc-jane@example.com",)]
+    assert keys == [("access_ticket:CENG-1",), ("access_principal:jane@example.com",), ("access_principal:svc-jane@example.com",)]
     assert all("pg_try_advisory_xact_lock" in call.args[0] for call in cur.execute.call_args_list)
 
 
-@pytest.mark.parametrize(("answers", "busy"), [([False], "access_ticket:CENG-1"), ([True, False], "access_principal:svc-jane@example.com")])
-def test_decision_lock_refuses_instead_of_waiting_when_either_lock_is_held(answers, busy):
+@pytest.mark.parametrize(
+    ("answers", "busy"),
+    [([False], "access_ticket:CENG-1"), ([True, False], "access_principal:jane@example.com"), ([True, True, False], "access_principal:svc-jane@example.com")],
+)
+def test_decision_lock_refuses_instead_of_waiting_when_any_lock_is_held(answers, busy):
     with fake_connect() as cur:
         cur.fetchone.side_effect = [{"locked": a} for a in answers]
 
@@ -147,9 +150,24 @@ def test_decision_lock_refuses_instead_of_waiting_when_either_lock_is_held(answe
             pytest.fail("the block must not run")
 
 
-@pytest.mark.parametrize("email", ["jane@example.com", "svc-jane@example.com"])
-def test_two_emails_that_name_one_service_principal_take_the_same_principal_lock(email):
+def lock_keys(email):
     with fake_connect(fetchone={"locked": True}) as cur, access_requests.decision_lock("CENG-1", email):
         pass
+    return {call.args[1][0] for call in cur.execute.call_args_list[1:]}
 
-    assert cur.execute.call_args_list[1].args[1] == ("access_principal:svc-jane@example.com",)
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("jane@example.com", "svc-jane@example.com"),
+        ("svc-jane@example.com", "svc-svc-jane@example.com"),
+        ("jane@example.com", "JANE@example.com"),
+    ],
+    ids=["prefixed-and-bare", "legacy-doubled-name", "letter-case"],
+)
+def test_two_emails_that_can_name_one_service_principal_share_a_principal_lock(first, second):
+    assert lock_keys(first) & lock_keys(second)
+
+
+def test_emails_of_different_principals_share_no_principal_lock():
+    assert not lock_keys("jane@example.com") & lock_keys("bob@example.com")

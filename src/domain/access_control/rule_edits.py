@@ -124,10 +124,13 @@ def _items(text: str, nodes: tuple[yaml.Node, yaml.Node] | None) -> Items | None
 
 
 def _value_end(text: str, key: yaml.Node | None, value: yaml.Node) -> int:
-    """The offset just past the text of a value (a block list ends at its last item: its own end mark runs over what follows). `key` is None for
-    a list item, whose end mark is its own."""
+    """The offset just past the text of a value (a block list or mapping ends at its last item or value: its own end mark runs over what
+    follows). `key` is None for a list item, whose end mark is its own."""
     if isinstance(value, yaml.SequenceNode) and value.value and not value.flow_style:
         return _value_end(text, None, value.value[-1])
+    if isinstance(value, yaml.MappingNode) and value.value and not value.flow_style:
+        last_key, last_value = value.value[-1]
+        return _value_end(text, last_key, last_value)
     if key is not None and isinstance(value, yaml.ScalarNode) and value.start_mark.index == value.end_mark.index:
         # An empty value (`tags:`) has no text of its own: it ends where the key's colon does.
         return text.index(":", key.end_mark.index) + 1
@@ -242,7 +245,7 @@ def upsert_rule(content: str, v: VerifiedAccessRequest) -> RuleUpsert:
             for edit in _list_edits(content, rule, {"groups": _merged_items(rule.groups, v.groups), "tags": _merged_items(rule.tags, v.tags)})
         ]
         result = _apply(content, edits)
-        if _holds_values(result, v):
+        if _holds_values(result, v) and _others_read_the_same(content, result, v.rule_key()):
             return RuleUpsert(result, duplicated=False)
     return RuleUpsert(content + ("\n" if content and not content.endswith("\n") else "") + format_rules_entry(v), duplicated=bool(existing))
 
@@ -324,16 +327,24 @@ def _signature(rule: _Rule) -> tuple:
     return rule.key, rule.email, rule.extras, groups, tags
 
 
+def _others_read_the_same(before: str, after: str, key: tuple[str, ...]) -> bool:
+    """Whether every rule without this key reads as it did: an edit that changed another rule did more than it meant to."""
+    try:
+        others_before = [_signature(rule) for rule in _parse_rules(before) if rule.key != key]
+        others_after = [_signature(rule) for rule in _parse_rules(after) if rule.key != key]
+    except CheckUnavailableError:
+        return False
+    return others_before == others_after
+
+
 def _checked_removal(before: str, after: str, key: tuple[str, ...], deleted: int) -> str:
     """`after`, if it is YAML, has exactly `deleted` rules fewer than `before`, and every rule without this key reads as it did: anything else
     means more than the rule was cut."""
     try:
-        rules_before, rules_after = _parse_rules(before), _parse_rules(after)
+        counts_fit = len(_parse_rules(before)) - len(_parse_rules(after)) == deleted
     except CheckUnavailableError as exc:
         raise RuleNotRemovableError("the file would not be valid YAML after the edit") from exc
-    others_before = [_signature(rule) for rule in rules_before if rule.key != key]
-    others_after = [_signature(rule) for rule in rules_after if rule.key != key]
-    if len(rules_before) - len(rules_after) == deleted and others_before == others_after:
+    if counts_fit and _others_read_the_same(before, after, key):
         return after
     raise RuleNotRemovableError("removing the rule would change more than the rule")
 

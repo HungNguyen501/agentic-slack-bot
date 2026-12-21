@@ -474,3 +474,29 @@ def test_a_list_with_an_item_yaml_reads_as_another_type_is_not_edited_and_the_re
 
     assert result.duplicated is True
     assert result.text == content + format_rules_entry(request())
+
+
+HEAD = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    filter_column: location\n    allowed_value: MN\n"
+
+
+def test_upsert_adds_a_missing_list_after_a_block_mapping_without_touching_the_next_rule():
+    first = HEAD + "    scope_column: company_key\n    scope_value: ex\n    principal_type: Service principals\n    note:\n      owner: team\n"
+    second = rule("    groups: [g1]\n    tags: [t2, t3]\n")
+    content = "rules:\n" + first + BOB + second
+
+    rules = yaml.safe_load(upsert(content, request()))["rules"]
+
+    assert rules[0]["groups"] == ["g1"]
+    assert rules[0]["note"] == {"owner": "team"}
+    assert rules[1] == {"display_name": "bob", "user_email": "bob@example.com"}
+
+
+def test_upsert_refuses_an_edit_that_changed_a_rule_with_another_key(monkeypatch):
+    content = "rules:\n" + rule("    groups: [g0]\n    tags: [t1]\n") + BOB
+    real = rule_edits._list_edits
+    monkeypatch.setattr(rule_edits, "_list_edits", lambda text, r, lists: [*real(text, r, lists), (len(text), len(text), "  - user_email: eve@example.com\n")])
+
+    result = upsert_rule(content, request())
+
+    assert result.duplicated is True
+    assert result.text == content + format_rules_entry(request())
