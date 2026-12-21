@@ -81,3 +81,17 @@ def flow_item(value: str, written: str | None = None) -> str:
         if isinstance(item, yaml.ScalarNode) and item.tag == AccessControlConfigs.YAML_STR_TAG and item.value == value:
             return spelling
     return json.dumps(value, ensure_ascii=False)
+
+
+def block_value(value: str) -> str:
+    """A text as the value of a `key: value` line of a block mapping: as it is when YAML reads it back as that same text, else double-quoted
+    (`Store #1` would lose `#1` as a comment, `ON` would be a boolean, `a: b` would not parse)."""
+    try:
+        node = yaml.compose(f"k: {value}", Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        node = None
+    if isinstance(node, yaml.MappingNode) and len(node.value) == 1:
+        item = node.value[0][1]
+        if isinstance(item, yaml.ScalarNode) and item.tag == AccessControlConfigs.YAML_STR_TAG and item.value == value:
+            return value
+    return json.dumps(value, ensure_ascii=False)

@@ -30,7 +30,7 @@ def world_fixture():
         "approved_by_email": "list_approved_for_principal",
         "list_principals": "service_principals.list_service_principals",
         "base_emails": "data_platform_repo.base_rule_emails",
-        "base_unreadable": "data_platform_repo.base_has_unreadable_rule",
+        "base_unreadable": "data_platform_repo.rules_have_unreadable_rule",
         "open_pr": "data_platform_repo.open_data_access_pr",
         "approved_on_ticket": "list_approved_access_requests",
         "mark_provisioned": "mark_provisioned",
@@ -742,6 +742,14 @@ def test_an_approval_that_would_change_nothing_is_refused_and_the_request_stays_
     assert "nothing to put in a pull request" in reply
     assert "still pending" in reply
     world.set_status.assert_not_called()
+
+
+def test_the_refusal_to_open_an_empty_pull_request_says_the_principal_stays_when_one_was_set_up(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "service principal and its groups are set up" in reply
 
 
 def test_a_request_for_a_user_among_the_approved_ones_does_not_stop_the_deactivation(world):

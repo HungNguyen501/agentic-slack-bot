@@ -202,7 +202,13 @@ def test_upsert_refuses_a_rule_with_the_identity_whose_list_is_not_a_list_of_tex
 def test_upsert_appends_instead_of_editing_a_rule_written_as_a_flow_mapping():
     content = "rules:\n" + FLOW_RULE
 
-    assert upsert(content, request()) == content + format_rules_entry(request())
+    assert upsert(content, request(tags=["t9"])) == content + format_rules_entry(request(tags=["t9"]))
+
+
+def test_upsert_leaves_the_text_alone_when_a_flow_rule_already_holds_everything_asked_for():
+    content = "rules:\n" + FLOW_RULE
+
+    assert upsert_rule(content, request()) == RuleUpsert(content, duplicated=False)
 
 
 def test_upsert_refuses_a_file_that_is_not_yaml():
@@ -345,7 +351,7 @@ def test_upsert_says_nothing_was_duplicated_when_it_edited_or_appended_a_new_rul
 def test_upsert_says_so_when_it_had_to_add_a_second_rule_for_the_same_identity():
     content = "rules:\n" + FLOW_RULE
 
-    assert upsert_rule(content, request()) == RuleUpsert(content + format_rules_entry(request()), duplicated=True)
+    assert upsert_rule(content, request(tags=["t9"])) == RuleUpsert(content + format_rules_entry(request(tags=["t9"])), duplicated=True)
 
 
 @pytest.mark.parametrize("lists", ["    tags:\n      -\n      - t1\n", "    groups: [null-in-flow, ~]\n"], ids=["null-item-in-a-block-list", "null-item-in-a-flow-list"])
@@ -417,10 +423,10 @@ def test_upsert_keeps_every_existing_item_a_flow_list_would_read_differently(ite
 
 def test_upsert_repeated_after_the_fallback_appended_leaves_the_text_unchanged():
     content = "rules:\n" + FLOW_RULE
-    appended = upsert_rule(content, request())
+    appended = upsert_rule(content, request(tags=["t9"]))
 
     assert appended.duplicated is True
-    assert upsert_rule(appended.text, request()).text == appended.text
+    assert upsert_rule(appended.text, request(tags=["t9"])).text == appended.text
 
 
 FLOW_RULE = (
@@ -496,7 +502,7 @@ def test_upsert_adds_a_missing_list_after_a_block_mapping_without_touching_the_n
     second = rule("    groups: [g1]\n    tags: [t2, t3]\n")
     content = "rules:\n" + first + BOB + second
 
-    rules = yaml.safe_load(upsert(content, request()))["rules"]
+    rules = yaml.safe_load(upsert(content, request(tags=["t2", "t3", "t9"])))["rules"]
 
     assert rules[0]["groups"] == ["g1"]
     assert rules[0]["note"] == {"owner": "team"}
@@ -605,3 +611,15 @@ def test_a_rule_for_the_email_with_lists_that_are_not_texts_is_unreadable(lists,
 
     assert has_unreadable_rule(content, "Jane@Example.com") is unreadable
     assert has_unreadable_rule(content, "bob@example.com") is False
+
+
+@pytest.mark.parametrize("value", ["Store #1", "ON", "NO", "a: b", "O'Hare", "null", "123", "x,y", "[z]"])
+def test_a_rule_written_for_a_value_yaml_would_misread_is_found_again_by_a_retry_and_a_cancel(value):
+    v = request(allowed_value=value, scope_value=value)
+    first = upsert("rules:\n", v)
+
+    loaded = yaml.safe_load(first)["rules"][0]
+    assert (loaded["allowed_value"], loaded["scope_value"]) == (value, value)
+    assert upsert(first, v) == first
+    assert withdraw_rule(first, v, None) == "rules:\n"
+    assert has_unexplained_rule(first, "jane@example.com", [first]) is False

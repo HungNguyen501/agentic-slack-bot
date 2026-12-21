@@ -66,9 +66,11 @@ def base_rule_emails(repo: DataPlatformRepo) -> set[str]:
     return rule_emails(content)
 
 
-def base_has_unreadable_rule(repo: DataPlatformRepo, email: str) -> bool:
-    """Whether the base branch's rules file holds a rule for this email whose groups or tags can't be read as lists of texts."""
-    content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
+def rules_have_unreadable_rule(repo: DataPlatformRepo, ticket_id: str, email: str) -> bool:
+    """Whether the rules file an approval edits holds a rule for this email whose groups or tags can't be read as lists of texts: the ticket's
+    branch when it exists (an approval upserts into the branch, which may have been edited since it was made), else the base branch."""
+    found = github.try_get_file(repo, repo.rules_path, _branch_name(ticket_id))
+    content = found[0] if found else github.get_file(repo, repo.rules_path, repo.base_branch)[0]
     return has_unreadable_rule(content, email)
 
 
@@ -160,27 +162,18 @@ def open_data_access_pr(
     upserted = upsert_rule(current_rules_content, verified)
     if upserted.duplicated:
         log.warning("Ticket %s: %s has a rule with this request's identity that can't be edited; the request was added as another rule", ticket_id, repo.rules_path)
-    updated_rules_content = upserted.text
-    wrote = updated_rules_content != current_rules_content
+    wrote = upserted.text != current_rules_content
     if wrote:
         github.update_file(
             repo,
             repo.rules_path,
             branch,
-            updated_rules_content,
+            upserted.text,
             f"govern: {ticket_id} Add/ update row filter access rule for {user_email}",
             expected_sha=rules_sha,
         )
-
     if service_principals_yaml is not None:
-        github.update_file(
-            repo,
-            repo.service_principals_path,
-            branch,
-            service_principals_yaml,
-            f"govern: {ticket_id} Update service principals audit snapshot for {user_email}",
-        )
-        wrote = True
+        wrote |= _write_snapshot(repo, branch, service_principals_yaml, f"govern: {ticket_id} Update service principals audit snapshot for {user_email}")
 
     if existing:
         url, number = existing
@@ -188,9 +181,28 @@ def open_data_access_pr(
         return url
 
     # GitHub refuses a pull request whose head has nothing the base lacks. A branch kept after an earlier request may still differ from it.
-    if not wrote and github.get_file(repo, repo.rules_path, repo.base_branch)[0] == current_rules_content:
+    if not wrote and _branch_equals_base(repo, current_rules_content, service_principals_yaml):
         raise NothingToChangeError(ticket_id)
     return github.create_pull_request(repo, pr_title, branch, pr_body)
+
+
+def _write_snapshot(repo: DataPlatformRepo, branch: str, content: str, message: str) -> bool:
+    """Replace the principals snapshot on the branch unless it already holds `content`; whether it wrote."""
+    current = github.try_get_file(repo, repo.service_principals_path, branch)
+    if current is not None and current[0] == content:
+        return False
+    github.update_file(repo, repo.service_principals_path, branch, content, message)
+    return True
+
+
+def _branch_equals_base(repo: DataPlatformRepo, rules_on_branch: str, snapshot_on_branch: str | None) -> bool:
+    """Whether the rules file (and the snapshot, when the approval carries one) on the ticket's branch equal the base branch's."""
+    if github.get_file(repo, repo.rules_path, repo.base_branch)[0] != rules_on_branch:
+        return False
+    if snapshot_on_branch is None:
+        return True
+    base_snapshot = github.try_get_file(repo, repo.service_principals_path, repo.base_branch)
+    return base_snapshot is not None and base_snapshot[0] == snapshot_on_branch
 
 
 def pull_request_state(repo: DataPlatformRepo, pr_number: int) -> str:

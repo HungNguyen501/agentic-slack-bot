@@ -307,8 +307,8 @@ def decision_lock(ticket_id: str, email: str) -> Iterator[None]:
 
     Without them a cancel could plan to close a pull request while an approval adds a request to it, or two requests could create and
     deactivate one principal at once. The locks are transaction-scoped (taken on a connection whose transaction stays open for the block,
-    which also works behind a transaction pooler) and non-blocking: the second caller is refused, not queued. Both are tried in the same
-    order every time, so two callers can't each wait for the other's.
+    which also works behind a transaction pooler) and non-blocking: the second caller is refused, not queued. The ticket's lock is taken
+    first, then one per name the email's principal can have, in sorted order, so two callers can't each wait for the other's.
 
     Raises:
         DecisionBusyError: another approval or cancel holds one of them.

@@ -308,7 +308,7 @@ def test_the_pull_request_upserts_into_the_rules_of_the_branch():
 
 FLOW_JANE = (
     "  - {display_name: svc-jane@example.com, user_email: jane@example.com, principal: app-1, filter_column: location_market, allowed_value: MN, "
-    "scope_column: company_key, scope_value: example_com, principal_type: Service principals, groups: [gpt-users], tags: [cdp]}\n"
+    "scope_column: company_key, scope_value: example_com, principal_type: Service principals, groups: [gpt-users], tags: [other]}\n"
 )
 
 
@@ -500,11 +500,66 @@ def test_granted_by_others_asks_whether_the_base_branch_and_the_other_requests_h
     get_file.assert_called_once_with(REPO, REPO.rules_path, REPO.base_branch)
 
 
-def test_the_base_branch_is_read_for_a_rule_of_the_email_whose_lists_are_not_texts():
+def test_the_ticket_branch_is_read_for_a_rule_of_the_email_whose_lists_are_not_texts():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = ("rules:\n" + JANE_RULE.replace("[cdp]", "plain"), "sha")
+
+        assert data_platform_repo.rules_have_unreadable_rule(REPO, "CENG-1", "jane@example.com") is True
+        assert data_platform_repo.rules_have_unreadable_rule(REPO, "CENG-1", "bob@example.com") is False
+
+    gh.try_get_file.assert_called_with(REPO, REPO.rules_path, "govern/CENG-1")
+    gh.get_file.assert_not_called()
+
+
+def test_the_base_branch_is_read_instead_when_the_ticket_has_no_branch_yet():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = None
         gh.get_file.return_value = ("rules:\n" + JANE_RULE.replace("[cdp]", "plain"), "sha")
 
-        assert data_platform_repo.base_has_unreadable_rule(REPO, "jane@example.com") is True
-        assert data_platform_repo.base_has_unreadable_rule(REPO, "bob@example.com") is False
+        assert data_platform_repo.rules_have_unreadable_rule(REPO, "CENG-1", "jane@example.com") is True
 
-    gh.get_file.assert_called_with(REPO, REPO.rules_path, REPO.base_branch)
+    gh.get_file.assert_called_once_with(REPO, REPO.rules_path, REPO.base_branch)
+
+
+def _snapshot_world(gh, snapshot_on_branch, snapshot_on_base):
+    rules = "rules:\n" + JANE_RULE
+    gh.get_file.return_value = (rules, "sha")
+    gh.find_open_pull_request.return_value = None
+    gh.create_pull_request.return_value = "https://github.com/o/r/pull/9"
+    files = {"branch": snapshot_on_branch, "base": snapshot_on_base}
+
+    def try_get_file(repo, path, ref):
+        text = files["base" if ref == repo.base_branch else "branch"] if path == repo.service_principals_path else None
+        return None if text is None else (text, "s")
+
+    gh.try_get_file.side_effect = try_get_file
+
+
+def test_a_service_principal_request_whose_rules_and_snapshot_are_already_in_the_base_branch_opens_no_pull_request():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _snapshot_world(gh, "snapshot", "snapshot")
+
+        with pytest.raises(NothingToChangeError):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    gh.update_file.assert_not_called()
+    gh.create_pull_request.assert_not_called()
+
+
+def test_an_unchanged_snapshot_on_the_branch_is_not_written_again_but_one_the_base_lacks_still_gets_its_pull_request():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _snapshot_world(gh, "snapshot", "older snapshot")
+
+        url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    gh.update_file.assert_not_called()
+    assert url == "https://github.com/o/r/pull/9"
+
+
+def test_a_changed_snapshot_is_written():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _snapshot_world(gh, "older snapshot", "older snapshot")
+
+        data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    assert [c.args[1] for c in gh.update_file.call_args_list] == [REPO.service_principals_path]

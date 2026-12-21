@@ -215,7 +215,7 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     try:
         pr_url = _publish(preflight, row, resolved)
     except NothingToChangeError:
-        return AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE.format(id=row.id, base=preflight.repo.base_branch)
+        return _nothing_to_change_reply(row, resolved, preflight.repo.base_branch)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
@@ -297,6 +297,12 @@ def _channel_refusal(bot: BotConfig, row: AccessRequest) -> str | None:
     )
 
 
+def _nothing_to_change_reply(row: AccessRequest, resolved: _Resolved, base: str) -> str:
+    """The refusal for a request that adds nothing; a service principal request also says the principal and its groups stay set up."""
+    message = AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_PRINCIPAL if resolved.service_principal else AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE
+    return message.format(id=row.id, base=base)
+
+
 def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     """What the approval needs, or the reply that refuses it. Every read of GitHub the approval needs is made here: nothing is created or
     written before this returns, so a refusal, or a repository that can't be read, leaves nothing to clean up and no published pull request
@@ -319,7 +325,7 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     # (opening the pull request reads it again later only to classify entries).
     emails = data_platform_repo.base_rule_emails(repo)
     # Refused here, before a service principal is created: with such a rule publishing the pull request would fail after the principal exists.
-    if data_platform_repo.base_has_unreadable_rule(repo, row.user_email):
+    if data_platform_repo.rules_have_unreadable_rule(repo, row.ticket_id, row.user_email):
         return AccessControlConfigs.APPROVE_RULES_UNREADABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
     # A pull request closed by hand is replaced by a new one on the same branch, so the earlier requests that name one found closed without
     # merging are repointed at the new one after it is opened (a merged pull request's requests keep theirs, since their access is live).

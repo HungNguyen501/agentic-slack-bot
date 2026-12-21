@@ -109,8 +109,14 @@ class AccessControlConfigs:
         "put in a pull request. Nothing was changed and the request is still pending. Reject it, or ask for something the rules do not hold yet."
     )
     APPROVE_RULES_UNREADABLE = (
-        "Cannot approve `{id}`: the rules file `{path}` on `{base}` has a rule for `{email}` whose `groups` or `tags` are not a list of texts, so an "
+        "Cannot approve `{id}`: the rules file `{path}` (on the ticket's branch, or on `{base}` when the ticket has none) has a rule for `{email}` "
+        "whose `groups` or `tags` are not a list of texts, so an "
         "approval could not be taken back by a cancel. Fix that rule in the data-platform repository, then approve again. Nothing was changed."
+    )
+    APPROVE_NOTHING_TO_CHANGE_PRINCIPAL = (
+        "Cannot approve `{id}`: everything it asks for is already in the rules file and the principals snapshot of `{base}` (or on the ticket's branch), "
+        "so there is nothing to put in a pull request. Nothing was written to GitHub and the request is still pending; the service principal and "
+        "its groups are set up and stay as they are. Reject the request, or ask for something the rules do not hold yet."
     )
     APPROVE_BRANCH_GONE = (
         "Cannot approve `{id}`: request(s) {others} of ticket `{ticket}` were approved on a pull request that was closed without merging, and the "

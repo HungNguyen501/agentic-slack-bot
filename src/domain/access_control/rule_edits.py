@@ -228,6 +228,8 @@ def upsert_rule(content: str, v: VerifiedAccessRequest) -> RuleUpsert:
     if any(rule.groups is None or rule.tags is None for rule in existing):
         # Appended next to it, the request could never be taken back (a cancel can't read the rule's lists), so nothing is written.
         raise CheckUnavailableError("a rule of the rules file with this request's identity holds its groups or tags in a form that can't be read")
+    if existing and _covers(existing, v):
+        return RuleUpsert(content, duplicated=False)
     editable = [rule for rule in existing if _editable(rule)]
     if editable:
         edits = [
@@ -239,6 +241,11 @@ def upsert_rule(content: str, v: VerifiedAccessRequest) -> RuleUpsert:
         if _holds_values(result, v) and _others_read_the_same(content, result, v.rule_key()):
             return RuleUpsert(result, duplicated=False)
     return RuleUpsert(_appended(content, v), duplicated=bool(existing))
+
+
+def _covers(rules: list[_Rule], v: VerifiedAccessRequest) -> bool:
+    """Whether the rules, flow mappings included, already hold every group and tag of the request (their lists are readable: see `upsert_rule`)."""
+    return set(v.groups) <= set(_union(rule.groups for rule in rules)) and set(v.tags) <= set(_union(rule.tags for rule in rules))
 
 
 def _appended(content: str, v: VerifiedAccessRequest) -> str:
@@ -255,6 +262,9 @@ def _appended(content: str, v: VerifiedAccessRequest) -> str:
     # no rule to compare with, the text must have exactly one empty place for a list to go, or where the rule lands is a guess.
     if len(after) != len(before) + 1 or (listed and after[-1].parent != listed[-1].parent) or (not listed and _empty_places(content) != 1):
         raise CheckUnavailableError("the rules file has no list a rule can be added to at its end")
+    written = after[-1]
+    if written.key != v.rule_key() or written.groups is None or written.tags is None or not _covers([written], v):
+        raise CheckUnavailableError("the rule written for the request does not read back as the request")
     return appended
 
 

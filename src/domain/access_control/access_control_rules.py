@@ -76,7 +76,7 @@ def _flow_list(values: list[str]) -> str:
 
 
 def format_rules_entry(v: VerifiedAccessRequest) -> str:
-    """Build one rules_v2.yaml list entry as plain text, matching the file's existing style.
+    """Build one rules_v2.yaml list entry as plain text, matching the file's existing style (a value YAML would misread is double-quoted).
 
     Built with plain string formatting rather than a YAML dump so appending it produces a
     minimal diff — the rest of the (very large) file is never re-serialized.
@@ -88,7 +88,7 @@ def format_rules_entry(v: VerifiedAccessRequest) -> str:
         A text block (with a trailing newline) ready to append to the file's list of rules.
     """
     lists = {"groups": v.groups, "tags": v.tags}
-    items = [(key, _flow_list(lists[key]) if key in lists else value) for key, value in v.field_items()]
+    items = [(key, _flow_list(lists[key]) if key in lists else rules_yaml.block_value(value)) for key, value in v.field_items()]
     lines = [f"  - {items[0][0]}: {items[0][1]}"] + [f"    {key}: {value}" for key, value in items[1:]]
     return "\n".join(lines) + "\n"
 
