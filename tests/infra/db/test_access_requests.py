@@ -35,12 +35,12 @@ def test_list_approved_for_principal_finds_the_requests_of_the_email_and_those_t
         found = access_requests.list_approved_for_principal("Jane@Example.com", "11111111-1111-4111-8111-111111111111", "sp-1")
 
     sql, params = cur.execute.call_args.args
-    assert "(lower(user_email) = lower(%s) OR service_principal_id = %s)" in sql
+    assert "(lower(user_email) = ANY(%s) OR service_principal_id = %s)" in sql
     assert "status = 'approved'" in sql
     assert "id <> %s" in sql
     assert "bot_id =" not in sql
     assert "SELECT *" not in sql
-    assert params == ("Jane@Example.com", "sp-1", "11111111-1111-4111-8111-111111111111")
+    assert params == (["svc-jane@example.com", "jane@example.com"], "sp-1", "11111111-1111-4111-8111-111111111111")
     assert [r.id for r in found] == ["22222222-2222-4222-8222-222222222222"]
 
 
@@ -171,3 +171,11 @@ def test_two_emails_that_can_name_one_service_principal_share_a_principal_lock(f
 
 def test_emails_of_different_principals_share_no_principal_lock():
     assert not lock_keys("jane@example.com") & lock_keys("bob@example.com")
+
+
+def test_a_request_that_recorded_no_principal_is_found_under_every_email_that_can_name_the_same_principal():
+    with fake_connect(fetchall=[]) as cur:
+        access_requests.list_approved_for_principal("svc-jane@example.com", "11111111-1111-4111-8111-111111111111", None)
+
+    emails = cur.execute.call_args.args[1][0]
+    assert {"jane@example.com", "svc-jane@example.com", "svc-svc-jane@example.com"} <= set(emails)

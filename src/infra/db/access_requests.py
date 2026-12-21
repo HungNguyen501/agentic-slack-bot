@@ -8,7 +8,7 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
-from domain.access_control.emails import service_principal_names
+from domain.access_control.emails import service_principal_emails, service_principal_names
 from domain.access_control.errors import DecisionBusyError
 from infra.db.connection import connect
 
@@ -224,7 +224,7 @@ def list_approved_for_principal(email: str, exclude_id: str, service_principal_i
     service principal is workspace-wide).
 
     Two emails can name one principal (`a@x` and `svc-a@x` are both `svc-a@x`), so the principal's recorded id finds the requests of other
-    emails that use it, as the email finds the requests that recorded no id yet.
+    emails that use it, and the emails that can name the same principal (`service_principal_emails`) find the requests that recorded no id yet.
 
     Args:
         email: The requested person's email; compared ignoring letter case.
@@ -233,9 +233,9 @@ def list_approved_for_principal(email: str, exclude_id: str, service_principal_i
     """
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            f"SELECT {_columns()} FROM access_requests WHERE (lower(user_email) = lower(%s) OR service_principal_id = %s) "
+            f"SELECT {_columns()} FROM access_requests WHERE (lower(user_email) = ANY(%s) OR service_principal_id = %s) "
             "AND status = 'approved' AND id <> %s ORDER BY created_at",
-            (email, service_principal_id, exclude_id),
+            (list(service_principal_emails(email)), service_principal_id, exclude_id),
         )
         return [_row_to_access_request(row) for row in cur.fetchall()]
 

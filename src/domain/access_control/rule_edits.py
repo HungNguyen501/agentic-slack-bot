@@ -380,5 +380,5 @@ def _explained(rule: _Rule, sources: list[_Rule]) -> bool:
     return (
         all(value in groups for value, _ in rule.groups)
         and all(value in tags for value, _ in rule.tags)
-        and (not rule.extras or any(rule.extras == source.extras for source in sources))
+        and any(rule.extras == source.extras for source in sources)
     )

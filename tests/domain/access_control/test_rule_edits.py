@@ -531,3 +531,18 @@ def test_cancelling_one_of_two_requests_is_not_refused_because_the_other_holds_a
     after = withdraw_rule(branch, b, (["g0"], ["t0", "true"]))
 
     assert has_unexplained_rule(after, "jane@example.com", [base, format_rules_entry(a)]) is False
+
+
+def test_a_rule_that_lost_its_last_extra_key_is_not_explained_by_the_base_rule_that_has_it():
+    base = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n    expires: 2027-01-01\n")
+    branch = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n")
+
+    assert has_unexplained_rule(branch, "jane@example.com", [base]) is True
+
+
+def test_a_rule_with_no_extra_keys_is_explained_by_a_request_that_has_none_even_next_to_a_base_rule_that_has_some():
+    base = "rules:\n" + rule("    groups: [g1]\n    tags: [t2]\n    expires: 2027-01-01\n")
+    entry = format_rules_entry(request())
+    branch = "rules:\n" + entry
+
+    assert has_unexplained_rule(branch, "jane@example.com", [base, entry]) is False
