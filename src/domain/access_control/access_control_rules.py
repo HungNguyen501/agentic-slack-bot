@@ -70,6 +70,11 @@ def _rules_of(node: object, email: str) -> list[dict]:
     return [m for m in _mappings(node) if str(m.get("user_email", "")).strip().lower() == email.strip().lower()]
 
 
+def _flow_list(values: list[str]) -> str:
+    """A list of texts as `[a, b]`, a text YAML would read as something else (`true`, `123`) or split (`a,b`) double-quoted."""
+    return "[" + ", ".join(rules_yaml.flow_item(value) for value in values) + "]"
+
+
 def format_rules_entry(v: VerifiedAccessRequest) -> str:
     """Build one rules_v2.yaml list entry as plain text, matching the file's existing style.
 
@@ -82,7 +87,8 @@ def format_rules_entry(v: VerifiedAccessRequest) -> str:
     Returns:
         A text block (with a trailing newline) ready to append to the file's list of rules.
     """
-    items = v.field_items()
+    lists = {"groups": v.groups, "tags": v.tags}
+    items = [(key, _flow_list(lists[key]) if key in lists else value) for key, value in v.field_items()]
     lines = [f"  - {items[0][0]}: {items[0][1]}"] + [f"    {key}: {value}" for key, value in items[1:]]
     return "\n".join(lines) + "\n"
 

@@ -71,7 +71,7 @@ def test_the_pull_request_opens_on_the_branch_files_and_base_of_the_settings():
     with (
         patch("service.access_control.data_platform_repo.github", autospec=True) as gh,
     ):
-        gh.get_file.return_value = ("existing\n", "sha")
+        gh.get_file.return_value = ("rules:\n", "sha")
         gh.find_open_pull_request.return_value = None
         gh.create_pull_request.return_value = "https://github.com/o/r/pull/9"
 

@@ -3,7 +3,6 @@
 lines. Nothing here writes a file or calls a service.
 """
 import functools
-import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -161,22 +160,8 @@ def _merged_items(existing: Items, added: list[str]) -> Items:
     return list(merged.items())
 
 
-def _flow_item(value: str, written: str) -> str:
-    """How an item is spelled in a flow list: as it was written when it reads there as the same text (a plain `sales,west` in a block list
-    would be three items in `[...]`, and a plain `true` or `123` is not a text at all), else as a double-quoted string."""
-    try:
-        node = yaml.compose(f"[{written}]", Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
-        node = None
-    if isinstance(node, yaml.SequenceNode) and len(node.value) == 1:
-        item = node.value[0]
-        if isinstance(item, yaml.ScalarNode) and item.tag == AccessControlConfigs.YAML_STR_TAG and item.value == value:
-            return written
-    return json.dumps(value, ensure_ascii=False)
-
-
 def _flow_list(items: Items) -> str:
-    return "[" + ", ".join(_flow_item(value, written) for value, written in items) + "]"
+    return "[" + ", ".join(rules_yaml.flow_item(value, written) for value, written in items) + "]"
 
 
 def _list_edits(text: str, rule: _Rule, lists: dict[str, Items]) -> list[tuple[int, int, str]]:
@@ -247,7 +232,20 @@ def upsert_rule(content: str, v: VerifiedAccessRequest) -> RuleUpsert:
         result = _apply(content, edits)
         if _holds_values(result, v) and _others_read_the_same(content, result, v.rule_key()):
             return RuleUpsert(result, duplicated=False)
-    return RuleUpsert(content + ("\n" if content and not content.endswith("\n") else "") + format_rules_entry(v), duplicated=bool(existing))
+    return RuleUpsert(_appended(content, v), duplicated=bool(existing))
+
+
+def _appended(content: str, v: VerifiedAccessRequest) -> str:
+    """The text with the request's rule added as a list item at the end, which is where the rules list of a generated file ends.
+
+    Raises:
+        CheckUnavailableError: The result would not be a rules text with one rule more (a file whose rules are a flow list such as `rules: []`, or
+            that ends with a document marker, has no block list to add an item to): nothing is written rather than a file that doesn't parse.
+    """
+    appended = content + ("\n" if content and not content.endswith("\n") else "") + format_rules_entry(v)
+    if len(_parse_rules(appended)) != len(_parse_rules(content)) + 1:
+        raise CheckUnavailableError("the rules file has no list a rule can be added to at its end")
+    return appended
 
 
 def _holds_values(content: str, v: VerifiedAccessRequest) -> bool:

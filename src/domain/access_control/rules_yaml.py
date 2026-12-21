@@ -1,4 +1,6 @@
 """Reading a rules_v2.yaml text safely: the one place that parses it, so every reader refuses the same files."""
+import json
+
 import yaml
 
 from domain.access_control.configs import AccessControlConfigs
@@ -64,3 +66,18 @@ def compose(text: str) -> yaml.Node | None:
     except (yaml.YAMLError, RecursionError, ValueError, OverflowError) as exc:
         raise CheckUnavailableError("the rules file is not valid YAML") from exc
     return root
+
+
+def flow_item(value: str, written: str | None = None) -> str:
+    """How a text is spelled inside a flow list (`[a, b]`): as `written` (default: the text itself) when it reads there as that same text, else as
+    a double-quoted string. A plain `sales,west` would be three items, and a plain `true` or `123` is not a text at all."""
+    spelling = value if written is None else written
+    try:
+        node = yaml.compose(f"[{spelling}]", Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        node = None
+    if isinstance(node, yaml.SequenceNode) and len(node.value) == 1:
+        item = node.value[0]
+        if isinstance(item, yaml.ScalarNode) and item.tag == AccessControlConfigs.YAML_STR_TAG and item.value == value:
+            return spelling
+    return json.dumps(value, ensure_ascii=False)

@@ -95,7 +95,19 @@ def test_upsert_appends_the_rule_when_no_rule_has_its_key():
 
 
 def test_upsert_appends_after_a_file_without_a_trailing_newline():
-    assert upsert("rules: []", request()) == "rules: []\n" + format_rules_entry(request())
+    base = "rules:\n" + BOB.rstrip("\n")
+
+    assert upsert(base, request()) == base + "\n" + format_rules_entry(request())
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["rules: []\n", "rules: [{user_email: bob@example.com}]\n", "rules:\n" + BOB + "...\n"],
+    ids=["empty-flow", "flow-list", "document-end"],
+)
+def test_upsert_refuses_a_file_it_cannot_add_a_rule_to_the_end_of_instead_of_writing_text_that_does_not_parse(content):
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request())
 
 
 def test_upsert_adds_groups_and_tags_to_the_rule_with_the_same_key_and_keeps_its_formatting():
@@ -187,9 +199,9 @@ def test_upsert_appends_instead_of_editing_a_list_that_is_not_a_list_of_texts(li
 
 
 def test_upsert_appends_instead_of_editing_a_rule_written_as_a_flow_mapping():
-    content = "rules: [{display_name: svc-jane, user_email: jane@example.com, principal: app-1}]\n"
+    content = "rules:\n" + FLOW_RULE
 
-    assert upsert(content, request(display_name="svc-jane")) == content + format_rules_entry(request(display_name="svc-jane"))
+    assert upsert(content, request()) == content + format_rules_entry(request())
 
 
 def test_upsert_refuses_a_file_that_is_not_yaml():
@@ -500,3 +512,22 @@ def test_upsert_refuses_an_edit_that_changed_a_rule_with_another_key(monkeypatch
 
     assert result.duplicated is True
     assert result.text == content + format_rules_entry(request())
+
+
+@pytest.mark.parametrize("name", ["true", "123", "null", "a,b"])
+def test_a_rule_written_for_a_name_yaml_would_misread_holds_it_as_a_text(name):
+    entry = format_rules_entry(request(groups=[name], tags=[name]))
+
+    assert yaml.safe_load("rules:\n" + entry)["rules"][0]["tags"] == [name]
+    assert rule_values("rules:\n" + entry, request(groups=[name], tags=[name])) == ([name], [name])
+
+
+def test_cancelling_one_of_two_requests_is_not_refused_because_the_other_holds_a_name_yaml_would_misread():
+    base = "rules:\n" + rule("    groups: [g0]\n    tags: [t0]\n")
+    a = request(ticket_id="CENG-1", groups=[], tags=["true"])
+    b = request(ticket_id="CENG-1", groups=[], tags=["normal"])
+    branch = upsert(upsert(base, a), b)
+
+    after = withdraw_rule(branch, b, (["g0"], ["t0", "true"]))
+
+    assert has_unexplained_rule(after, "jane@example.com", [base, format_rules_entry(a)]) is False
