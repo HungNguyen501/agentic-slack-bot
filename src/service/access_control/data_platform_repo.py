@@ -9,7 +9,7 @@ from domain.access_control.cancel_plan import pull_request_in_repo, pull_request
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import CheckUnavailableError, NothingToChangeError, PullRequestBaseError, RepoSettingsError, RuleNotRemovableError
 from domain.access_control.repo_settings import DataPlatformRepo, parse_repo_settings
-from domain.access_control.rule_edits import has_unexplained_rule, rule_values, upsert_rule, withdraw_rule
+from domain.access_control.rule_edits import has_unexplained_rule, has_unreadable_rule, rule_values, upsert_rule, withdraw_rule
 from infra.clients import github
 from infra.db import agent_skills
 from shared.configs import GithubConfigs
@@ -64,6 +64,12 @@ def base_rule_emails(repo: DataPlatformRepo) -> set[str]:
     """Return every user_email (lower case) already present in the rules file on the base branch (i.e. existing users)."""
     content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
     return rule_emails(content)
+
+
+def base_has_unreadable_rule(repo: DataPlatformRepo, email: str) -> bool:
+    """Whether the base branch's rules file holds a rule for this email whose groups or tags can't be read as lists of texts."""
+    content, _ = github.get_file(repo, repo.rules_path, repo.base_branch)
+    return has_unreadable_rule(content, email)
 
 
 def check_open_pull_request(repo: DataPlatformRepo, ticket_id: str) -> tuple[str, int] | None:

@@ -30,6 +30,7 @@ def world_fixture():
         "approved_by_email": "list_approved_for_principal",
         "list_principals": "service_principals.list_service_principals",
         "base_emails": "data_platform_repo.base_rule_emails",
+        "base_unreadable": "data_platform_repo.base_has_unreadable_rule",
         "open_pr": "data_platform_repo.open_data_access_pr",
         "approved_on_ticket": "list_approved_access_requests",
         "mark_provisioned": "mark_provisioned",
@@ -53,6 +54,7 @@ def world_fixture():
         w.find_or_create.return_value = {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1"}
         w.list_principals.return_value = []
         w.base_emails.return_value = set()
+        w.base_unreadable.return_value = False
         w.approved_on_ticket.return_value = []
         w.approved_by_email.return_value = []
         w.closed_urls.return_value = []
@@ -719,6 +721,17 @@ def test_the_approved_requests_of_other_emails_are_looked_up_by_the_principal_th
 
     world.approved_by_email.assert_called_with("jane@example.com", "11111111-1111-4111-8111-111111111111", "sp-1")
     world.deactivate.assert_not_called()
+
+
+def test_a_base_rule_the_bot_cannot_read_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.base_unreadable.return_value = True
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "not a list of texts" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
 
 
 def test_an_approval_that_would_change_nothing_is_refused_and_the_request_stays_pending(world):

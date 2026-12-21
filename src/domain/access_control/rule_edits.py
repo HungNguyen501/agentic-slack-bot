@@ -51,7 +51,7 @@ class _Rule:
 
 class RuleUpsert(NamedTuple):
     """The rules text after an upsert, and whether a second rule with the request's identity had to be added because the first could not be edited
-    (a flow mapping, a `groups` / `tags` that is not a list of texts)."""
+    (a flow mapping)."""
 
     text: str
     duplicated: bool
@@ -217,13 +217,17 @@ def upsert_rule(content: str, v: VerifiedAccessRequest) -> RuleUpsert:
 
     The rule is edited in place, as text: existing values keep their order and their spelling, new ones follow, a value is listed once, and a
     block list or an empty value becomes `[a, b]`. Nothing is changed when the rule already holds everything, so repeating an approval changes
-    nothing. A rule that can't be edited (see `RuleUpsert`), or an edit that does not read back with the request's values, leaves the request
+    nothing. A rule that can't be edited (a flow mapping), or an edit that does not read back with the request's values, leaves the request
     appended as a rule of its own, as an approval did before upserting, and says so in `duplicated`.
 
     Raises:
-        CheckUnavailableError: The text is not YAML a rules file may be.
+        CheckUnavailableError: The text is not YAML a rules file may be, a rule with the request's identity holds its groups or tags in a form
+            that is not a list of texts (a cancel could not take the request off it), or the request can't be added at the end of the rules.
     """
     existing = _matching(content, v)
+    if any(rule.groups is None or rule.tags is None for rule in existing):
+        # Appended next to it, the request could never be taken back (a cancel can't read the rule's lists), so nothing is written.
+        raise CheckUnavailableError("a rule of the rules file with this request's identity holds its groups or tags in a form that can't be read")
     editable = [rule for rule in existing if _editable(rule)]
     if editable:
         edits = [
@@ -247,10 +251,28 @@ def _appended(content: str, v: VerifiedAccessRequest) -> str:
     appended = content + ("\n" if content and not content.endswith("\n") else "") + format_rules_entry(v)
     before, after = _parse_rules(content), _parse_rules(appended)
     listed = [rule for rule in before if rule.parent != -1]
-    # The new item must join the list the other rules are in, not a list that merely ends the text (`rules: []` followed by `metadata:`).
-    if len(after) != len(before) + 1 or (listed and after[-1].parent != listed[-1].parent):
+    # The new item must join the list the other rules are in, not a list that merely ends the text (`rules: []` followed by `metadata:`). With
+    # no rule to compare with, the text must have exactly one empty place for a list to go, or where the rule lands is a guess.
+    if len(after) != len(before) + 1 or (listed and after[-1].parent != listed[-1].parent) or (not listed and _empty_places(content) != 1):
         raise CheckUnavailableError("the rules file has no list a rule can be added to at its end")
     return appended
+
+
+def _empty_places(text: str) -> int:
+    """How many keys of a rules text hold nothing (null, or an empty list or mapping): the places a first rule could go."""
+    count = 0
+    pending = [rules_yaml.compose(text)]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, yaml.SequenceNode):
+            pending.extend(node.value)
+        elif isinstance(node, yaml.MappingNode):
+            for _, value in node.value:
+                empty_collection = isinstance(value, yaml.SequenceNode | yaml.MappingNode) and not value.value
+                if empty_collection or (isinstance(value, yaml.ScalarNode) and value.tag == AccessControlConfigs.YAML_NULL_TAG):
+                    count += 1
+                pending.append(value)
+    return count
 
 
 def _holds_values(content: str, v: VerifiedAccessRequest) -> bool:
@@ -350,6 +372,17 @@ def _checked_removal(before: str, after: str, key: tuple[str, ...], deleted: int
     if counts_fit and _others_read_the_same(before, after, key):
         return after
     raise RuleNotRemovableError("removing the rule would change more than the rule")
+
+
+def has_unreadable_rule(content: str, email: str) -> bool:
+    """Whether a rules text holds a rule for this email whose groups or tags are not a list of texts: an approval for it is refused
+    (`upsert_rule`), since a cancel could not take it back.
+
+    Raises:
+        CheckUnavailableError: The text is not YAML a rules file may be.
+    """
+    wanted = email.strip().lower()
+    return any(rule.email == wanted and (rule.groups is None or rule.tags is None) for rule in _parse_rules(content))
 
 
 def has_unexplained_rule(content: str, email: str, explained_texts: list[str]) -> bool:

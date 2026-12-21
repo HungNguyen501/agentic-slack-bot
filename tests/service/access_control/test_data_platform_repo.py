@@ -306,8 +306,14 @@ def test_the_pull_request_upserts_into_the_rules_of_the_branch():
     assert gh.update_file.call_args.kwargs["expected_sha"] == "sha"
 
 
+FLOW_JANE = (
+    "  - {display_name: svc-jane@example.com, user_email: jane@example.com, principal: app-1, filter_column: location_market, allowed_value: MN, "
+    "scope_column: company_key, scope_value: example_com, principal_type: Service principals, groups: [gpt-users], tags: [cdp]}\n"
+)
+
+
 def test_a_rule_that_cannot_be_edited_is_added_as_another_rule_and_the_ticket_is_logged(caplog):
-    existing = "rules:\n" + JANE_RULE.replace("[cdp]", "{a: b}")
+    existing = "rules:\n" + FLOW_JANE
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.get_file.return_value = (existing, "sha")
         gh.find_open_pull_request.return_value = None
@@ -492,3 +498,13 @@ def test_granted_by_others_asks_whether_the_base_branch_and_the_other_requests_h
         assert data_platform_repo.granted_by_others(REPO, JANE, others) is granted
 
     get_file.assert_called_once_with(REPO, REPO.rules_path, REPO.base_branch)
+
+
+def test_the_base_branch_is_read_for_a_rule_of_the_email_whose_lists_are_not_texts():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.get_file.return_value = ("rules:\n" + JANE_RULE.replace("[cdp]", "plain"), "sha")
+
+        assert data_platform_repo.base_has_unreadable_rule(REPO, "jane@example.com") is True
+        assert data_platform_repo.base_has_unreadable_rule(REPO, "bob@example.com") is False
+
+    gh.get_file.assert_called_with(REPO, REPO.rules_path, REPO.base_branch)

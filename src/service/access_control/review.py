@@ -318,6 +318,9 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     # The base branch's rules file is read here too, so a wrong path in the skill fails the approval while there is nothing to clean up
     # (opening the pull request reads it again later only to classify entries).
     emails = data_platform_repo.base_rule_emails(repo)
+    # Refused here, before a service principal is created: with such a rule publishing the pull request would fail after the principal exists.
+    if data_platform_repo.base_has_unreadable_rule(repo, row.user_email):
+        return AccessControlConfigs.APPROVE_RULES_UNREADABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
     # A pull request closed by hand is replaced by a new one on the same branch, so the earlier requests that name one found closed without
     # merging are repointed at the new one after it is opened (a merged pull request's requests keep theirs, since their access is live).
     closed = data_platform_repo.closed_pull_request_urls(repo, {r.pr_url for r in earlier if r.pr_url})

@@ -7,7 +7,7 @@ from domain.access_control.access_request_submission import VerifiedAccessReques
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import CheckUnavailableError, RuleNotRemovableError
 from domain.access_control import rule_edits
-from domain.access_control.rule_edits import RuleUpsert, has_unexplained_rule, rule_values, upsert_rule, withdraw_rule
+from domain.access_control.rule_edits import RuleUpsert, has_unexplained_rule, has_unreadable_rule, rule_values, upsert_rule, withdraw_rule
 
 ENTRY = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n"
 
@@ -192,10 +192,11 @@ def test_upsert_edits_with_the_pure_python_loader_too(monkeypatch):
     ["    tags: {a: b}\n", "    groups: [[x]]\n", "    tags: plain\n"],
     ids=["mapping", "nested-list", "text"],
 )
-def test_upsert_appends_instead_of_editing_a_list_that_is_not_a_list_of_texts(lists):
+def test_upsert_refuses_a_rule_with_the_identity_whose_list_is_not_a_list_of_texts(lists):
     content = "rules:\n" + rule(lists)
 
-    assert upsert(content, request()) == content + format_rules_entry(request())
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request())
 
 
 def test_upsert_appends_instead_of_editing_a_rule_written_as_a_flow_mapping():
@@ -341,15 +342,16 @@ def test_upsert_says_nothing_was_duplicated_when_it_edited_or_appended_a_new_rul
     assert upsert_rule("rules:\n" + BOB, request()).duplicated is False
 
 
-@pytest.mark.parametrize(
-    "lists",
-    ["    tags:\n      -\n      - t1\n", "    tags: {a: b}\n", "    groups: [null-in-flow, ~]\n"],
-    ids=["null-item-in-a-block-list", "mapping", "null-item-in-a-flow-list"],
-)
-def test_upsert_says_so_when_it_had_to_add_a_second_rule_for_the_same_identity(lists):
-    content = "rules:\n" + rule(lists)
+def test_upsert_says_so_when_it_had_to_add_a_second_rule_for_the_same_identity():
+    content = "rules:\n" + FLOW_RULE
 
     assert upsert_rule(content, request()) == RuleUpsert(content + format_rules_entry(request()), duplicated=True)
+
+
+@pytest.mark.parametrize("lists", ["    tags:\n      -\n      - t1\n", "    groups: [null-in-flow, ~]\n"], ids=["null-item-in-a-block-list", "null-item-in-a-flow-list"])
+def test_upsert_refuses_a_rule_with_the_identity_that_holds_a_null_item(lists):
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule("rules:\n" + rule(lists), request())
 
 
 def test_upsert_rewrites_a_list_and_adds_a_missing_key_of_the_same_rule_in_one_pass():
@@ -414,7 +416,7 @@ def test_upsert_keeps_every_existing_item_a_flow_list_would_read_differently(ite
 
 
 def test_upsert_repeated_after_the_fallback_appended_leaves_the_text_unchanged():
-    content = "rules:\n" + rule("    groups: [g1]\n    tags: {a: b}\n")
+    content = "rules:\n" + FLOW_RULE
     appended = upsert_rule(content, request())
 
     assert appended.duplicated is True
@@ -479,13 +481,11 @@ def test_a_requested_name_that_yaml_would_read_as_another_type_is_written_as_a_t
 
 
 @pytest.mark.parametrize("item", ["true", "123", "null"])
-def test_a_list_with_an_item_yaml_reads_as_another_type_is_not_edited_and_the_request_is_appended(item):
+def test_a_list_with_an_item_yaml_reads_as_another_type_is_refused_not_edited(item):
     content = "rules:\n" + rule(f"    groups: [{item}]\n    tags: [t1]\n")
 
-    result = upsert_rule(content, request())
-
-    assert result.duplicated is True
-    assert result.text == content + format_rules_entry(request())
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request())
 
 
 HEAD = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    filter_column: location\n    allowed_value: MN\n"
@@ -574,3 +574,34 @@ def test_a_rule_whose_extra_key_changed_type_is_not_explained_by_the_original(ba
 
     assert has_unexplained_rule(branch, "jane@example.com", [base]) is True
     assert has_unexplained_rule(base, "jane@example.com", [base]) is False
+
+
+@pytest.mark.parametrize("content", ["rules: []\nmetadata:\n", "rules: {}\nmetadata:\n", "rules:\nmetadata:\n"], ids=["empty-list", "empty-mapping", "two-null-keys"])
+def test_upsert_refuses_to_guess_where_the_first_rule_goes_when_the_text_has_several_empty_places(content):
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request())
+
+
+def test_upsert_puts_the_first_rule_in_the_only_empty_place():
+    content = "metadata: {a: 1}\ntables:\n  t:\n"
+
+    assert yaml.safe_load(upsert(content, request()))["tables"]["t"][0]["user_email"] == "jane@example.com"
+
+
+def test_a_request_next_to_an_unreadable_base_rule_is_refused_so_it_is_never_published_without_a_way_back():
+    base = "rules:\n" + rule("    groups: [g1]\n    tags: plain\n")
+
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(base, request())
+
+
+@pytest.mark.parametrize(
+    ("lists", "unreadable"),
+    [("    tags: plain\n", True), ("    groups: [true]\n", True), ("    tags: [t1]\n", False)],
+    ids=["text", "bool-item", "readable"],
+)
+def test_a_rule_for_the_email_with_lists_that_are_not_texts_is_unreadable(lists, unreadable):
+    content = "rules:\n" + rule(lists) + BOB
+
+    assert has_unreadable_rule(content, "Jane@Example.com") is unreadable
+    assert has_unreadable_rule(content, "bob@example.com") is False
