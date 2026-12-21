@@ -41,6 +41,12 @@ def test_the_principal_note_names_the_principal_without_doubling_the_prefix():
     assert _principal_note("a@b.com", {"active": True}) == "service principal `svc-a@b.com` already exists"
 
 
+def test_the_principal_note_names_the_principal_an_approval_will_change_even_when_it_has_a_legacy_name():
+    legacy = {"active": False, "displayName": "svc-svc-a@b.com"}
+
+    assert _principal_note("svc-a@b.com", legacy) == AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_INACTIVE.format(name="svc-svc-a@b.com")
+
+
 def test_resolve_principal_user_not_found_is_flagged_missing():
     assert _resolve_principal("a@b.com", "Users", None) == ("a@b.com", "(does not exist)", True)
 

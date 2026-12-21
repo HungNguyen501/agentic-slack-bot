@@ -234,7 +234,8 @@ def _principal_note(user_email: str, principal: dict | None) -> str:
         template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_INACTIVE
     else:
         template = AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_EXISTS
-    return template.format(name=service_principal_name(user_email))
+    name = (principal or {}).get("displayName") or service_principal_name(user_email)
+    return template.format(name=name)
 
 
 def _review_lines(findings: list[str] | None) -> list[str]:

@@ -373,3 +373,84 @@ def test_the_same_text_is_parsed_once_however_often_it_is_read(monkeypatch):
     has_unexplained_rule(content, "jane@example.com", [content])
 
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("indicator", ["|-", "|", "|+", ">"], ids=["strip", "clip", "keep", "folded"])
+def test_withdraw_deletes_a_rule_whose_last_field_is_a_block_scalar_without_taking_the_next_rules_first_line(indicator):
+    first = (
+        "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    filter_column: location\n    allowed_value: MN\n"
+        f"    scope_column: company_key\n    scope_value: ex\n    groups: [g1]\n    tags: [t2, t3]\n    principal_type: {indicator}\n      Service principals\n"
+    )
+    content = "rules:\n" + first + BOB
+
+    assert withdraw_rule(content, request(), None) == "rules:\n" + BOB
+
+
+def test_upsert_keeps_a_block_list_item_that_a_flow_list_would_split():
+    content = "rules:\n" + rule("    groups:\n      - sales,west\n    tags: [t2, t3]\n")
+
+    rules = yaml.safe_load(upsert(content, request()))["rules"]
+
+    assert rules[0]["groups"] == ["sales,west", "g1"]
+
+
+@pytest.mark.parametrize("item", ["a,b", "x]y", "x}y"], ids=["comma", "bracket", "brace"])
+def test_upsert_keeps_every_existing_item_a_flow_list_would_read_differently(item):
+    content = "rules:\n" + rule(f"    groups:\n      - {item}\n    tags: [t2, t3]\n")
+
+    assert yaml.safe_load(upsert(content, request()))["rules"][0]["groups"] == [item, "g1"]
+
+
+def test_upsert_repeated_after_the_fallback_appended_leaves_the_text_unchanged():
+    content = "rules:\n" + rule("    groups: [g1]\n    tags: {a: b}\n")
+    appended = upsert_rule(content, request())
+
+    assert appended.duplicated is True
+    assert upsert_rule(appended.text, request()).text == appended.text
+
+
+FLOW_RULE = (
+    "  - {display_name: svc-jane, user_email: jane@example.com, principal: app-1, filter_column: location, allowed_value: MN, "
+    "scope_column: company_key, scope_value: ex, principal_type: Service principals, groups: [g1], tags: [t2, t3]}\n"
+)
+
+
+def test_withdraw_leaves_a_flow_rule_of_the_base_branch_alone_when_it_holds_nothing_to_take_off():
+    base = "rules:\n" + FLOW_RULE
+    approved = upsert(base, request())
+
+    result = withdraw_rule(approved, request(), (["g1"], ["t2", "t3"]))
+
+    assert result.startswith(base)
+    assert yaml.safe_load(result)["rules"][0]["tags"] == ["t2", "t3"]
+
+
+def test_withdraw_refuses_a_flow_rule_that_holds_something_to_take_off():
+    with pytest.raises(RuleNotRemovableError):
+        withdraw_rule("rules:\n" + FLOW_RULE, request(), ([], []))
+
+
+def test_upsert_adds_a_missing_list_after_a_block_scalar_without_touching_the_next_rule():
+    first = (
+        "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    filter_column: location\n    allowed_value: MN\n"
+        "    scope_column: company_key\n    scope_value: ex\n    principal_type: |-\n      Service principals\n"
+    )
+
+    rules = yaml.safe_load(upsert("rules:\n" + first + BOB, request()))["rules"]
+
+    assert rules[0]["groups"] == ["g1"]
+    assert rules[1] == {"display_name": "bob", "user_email": "bob@example.com"}
+
+
+def test_a_removal_that_changes_another_rule_is_refused_even_when_the_rule_count_fits():
+    before = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n") + BOB
+    after = "rules:\n    user_email: bob@example.com\n"
+
+    with pytest.raises(RuleNotRemovableError):
+        rule_edits._checked_removal(before, after, request().rule_key(), 1)
+
+
+def test_a_removal_that_changes_only_the_rule_is_accepted():
+    before = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n") + BOB
+
+    assert rule_edits._checked_removal(before, "rules:\n" + BOB, request().rule_key(), 1) == "rules:\n" + BOB

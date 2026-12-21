@@ -3,6 +3,7 @@
 lines. Nothing here writes a file or calls a service.
 """
 import functools
+import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -129,7 +130,13 @@ def _value_end(text: str, key: yaml.Node | None, value: yaml.Node) -> int:
     if key is not None and isinstance(value, yaml.ScalarNode) and value.start_mark.index == value.end_mark.index:
         # An empty value (`tags:`) has no text of its own: it ends where the key's colon does.
         return text.index(":", key.end_mark.index) + 1
-    return value.end_mark.index
+    end = value.end_mark.index
+    if isinstance(value, yaml.ScalarNode) and value.style in ("|", ">"):
+        # A block scalar's end mark is the start of the line after it, which is not part of its text: a rule's last line must be searched from
+        # inside the rule, or the line break found would be the next rule's.
+        while text[end - 1] in "\r\n":
+            end -= 1
+    return end
 
 
 def _matching(text: str, v: VerifiedAccessRequest) -> list[_Rule]:
@@ -150,8 +157,20 @@ def _merged_items(existing: Items, added: list[str]) -> Items:
     return list(merged.items())
 
 
+def _flow_item(value: str, written: str) -> str:
+    """How an item is spelled in a flow list: as it was written when it reads there as the same text (a plain `sales,west` in a block list
+    would be three items in `[...]`), else as a double-quoted string."""
+    try:
+        node = yaml.compose(f"[{written}]", Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        node = None
+    if isinstance(node, yaml.SequenceNode) and len(node.value) == 1 and isinstance(node.value[0], yaml.ScalarNode) and node.value[0].value == value:
+        return written
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _flow_list(items: Items) -> str:
-    return "[" + ", ".join(written for _, written in items) + "]"
+    return "[" + ", ".join(_flow_item(value, written) for value, written in items) + "]"
 
 
 def _list_edits(text: str, rule: _Rule, lists: dict[str, Items]) -> list[tuple[int, int, str]]:
@@ -226,12 +245,14 @@ def upsert_rule(content: str, v: VerifiedAccessRequest) -> RuleUpsert:
 
 
 def _holds_values(content: str, v: VerifiedAccessRequest) -> bool:
-    """Whether the edited text still reads as YAML and the rules of the request hold all its groups and tags (a check on the edit itself)."""
+    """Whether the edited text still reads as YAML and the rules of the request that can be read hold all its groups and tags (a check on the
+    edit itself). A rule with the identity whose lists can't be read is left out, not counted as holding anything: with one in the file, the
+    request appended as a rule of its own on the first approval is found again on the next, which then changes nothing."""
     try:
-        values = rule_values(content, v)
+        rules = [rule for rule in _matching(content, v) if _editable(rule)]
     except CheckUnavailableError:
         return False
-    return values is not None and set(v.groups) <= set(values[0]) and set(v.tags) <= set(values[1])
+    return set(v.groups) <= set(_union(rule.groups for rule in rules)) and set(v.tags) <= set(_union(rule.tags for rule in rules))
 
 
 def rule_values(content: str, v: VerifiedAccessRequest) -> tuple[list[str], list[str]] | None:
@@ -277,25 +298,40 @@ def withdraw_rule(content: str, v: VerifiedAccessRequest, kept: tuple[list[str],
     edits = []
     deleted = 0
     for rule in _matching(content, v):
-        if not _editable(rule):
-            raise RuleNotRemovableError("a rule of the rules file can't be edited in the form it is written in")
+        if rule.groups is None or rule.tags is None:
+            raise RuleNotRemovableError("a rule of the rules file holds its groups or tags in a form that can't be read")
         groups = [item for item in rule.groups if item[0] not in drop_groups]
         tags = [item for item in rule.tags if item[0] not in drop_tags]
+        if not _editable(rule):
+            # A flow mapping (a rule of the base branch, say) is left alone when it holds nothing to take off.
+            if len(groups) != len(rule.groups) or len(tags) != len(rule.tags):
+                raise RuleNotRemovableError("a rule of the rules file can't be edited in the form it is written in")
+            continue
         if kept is None and not groups and not tags:
             edits.append(_delete(content, rule))
             deleted += 1
         else:
             edits.extend(_list_edits(content, rule, {"groups": groups, "tags": tags}))
-    return _checked_removal(content, _apply(content, edits), deleted)
+    return _checked_removal(content, _apply(content, edits), v.rule_key(), deleted)
 
 
-def _checked_removal(before: str, after: str, deleted: int) -> str:
-    """`after`, if it is YAML and has exactly `deleted` rules fewer than `before`: a count of anything else means more than the rules was cut."""
+def _signature(rule: _Rule) -> tuple:
+    groups = None if rule.groups is None else [value for value, _ in rule.groups]
+    tags = None if rule.tags is None else [value for value, _ in rule.tags]
+    return rule.key, rule.email, rule.extras, groups, tags
+
+
+def _checked_removal(before: str, after: str, key: tuple[str, ...], deleted: int) -> str:
+    """`after`, if it is YAML, has exactly `deleted` rules fewer than `before`, and every rule without this key reads as it did: anything else
+    means more than the rule was cut."""
     try:
-        if len(_parse_rules(before)) - len(_parse_rules(after)) == deleted:
-            return after
+        rules_before, rules_after = _parse_rules(before), _parse_rules(after)
     except CheckUnavailableError as exc:
         raise RuleNotRemovableError("the file would not be valid YAML after the edit") from exc
+    others_before = [_signature(rule) for rule in rules_before if rule.key != key]
+    others_after = [_signature(rule) for rule in rules_after if rule.key != key]
+    if len(rules_before) - len(rules_after) == deleted and others_before == others_after:
+        return after
     raise RuleNotRemovableError("removing the rule would change more than the rule")
 
 
