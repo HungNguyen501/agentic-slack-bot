@@ -870,3 +870,46 @@ def test_a_rules_file_that_cannot_be_edited_at_publication_deactivates_the_princ
     world.set_status.assert_not_called()
     assert "not in a shape a rule can be added to" in reply
     assert "deactivated again" in reply
+
+
+def _principal_with_another_identity(world, made_now=True):
+    def find(email, before_change):
+        if made_now:
+            before_change()
+        return {"displayName": "svc-legacy", "applicationId": "app-9", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = find
+
+
+def test_the_rule_is_checked_again_under_the_identity_the_principal_resolved_to_before_credentials_and_groups(world):
+    _principal_with_another_identity(world)
+    world.base_unreadable.side_effect = [False, AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE]
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    checked = [call.args[1] for call in world.base_unreadable.call_args_list]
+    assert [(v.display_name, v.principal) for v in checked] == [("svc-jane@example.com", "app-1"), ("svc-legacy", "app-9")]
+    assert "not in a shape a rule can be added to" in reply
+    assert "deactivated again" in reply
+    world.deactivate.assert_called_once_with("sp-1")
+    world.store_credentials.assert_not_called()
+    world.add_to_groups.assert_not_called()
+    world.open_pr.assert_not_called()
+
+
+def test_a_principal_that_was_already_set_up_keeps_its_state_when_the_resolved_identity_cannot_be_written(world):
+    _principal_with_another_identity(world, made_now=False)
+    world.base_unreadable.side_effect = [False, AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE]
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    assert "not in a shape a rule can be added to" in reply
+    world.deactivate.assert_not_called()
+    world.store_credentials.assert_not_called()
+    world.add_to_groups.assert_not_called()
+
+
+def test_the_rule_is_checked_once_when_the_principal_resolved_to_the_identity_the_form_stored(world):
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert world.base_unreadable.call_count == 1
