@@ -88,16 +88,79 @@ def test_add_to_groups_adds_only_the_groups_the_principal_is_not_in_and_skips_un
     assert added == {"gpt-schwazze-users": "g-sch"}
 
 
-def test_remove_from_groups_takes_off_every_group_it_can_and_names_the_ones_it_could_not():
+def _live(*group_ids):
+    return {**SP, "groups": [{"value": g} for g in group_ids]}
+
+
+def test_remove_from_groups_takes_off_every_group_it_can_and_names_the_ones_still_there(pointer):
     def remove(group_id, member_id):
         if group_id == "g-1":
             raise httpx.ReadTimeout("slow")
 
+    pointer.by_id.return_value = _live("g-1")
     with patch("service.access_control.service_principals.remove_group_member", autospec=True, side_effect=remove) as gone:
         failed = service_principals.remove_from_groups("sp-1", {"a": "g-1", "b": "g-2"})
 
     assert failed == ["a"]
     assert [c.args for c in gone.call_args_list] == [("g-1", "sp-1"), ("g-2", "sp-1")]
+
+
+def test_a_removal_that_failed_for_a_group_the_principal_is_not_in_is_not_reported(pointer):
+    pointer.by_id.return_value = _live()
+    with patch("service.access_control.service_principals.remove_group_member", autospec=True, side_effect=httpx.HTTPError("not a member")):
+        assert service_principals.remove_from_groups("sp-1", {"a": "g-1"}) == []
+
+
+def test_a_removal_that_failed_is_reported_when_the_groups_cannot_be_read_to_check(pointer):
+    pointer.by_id.side_effect = httpx.ReadTimeout("slow")
+    with patch("service.access_control.service_principals.remove_group_member", autospec=True, side_effect=[None, httpx.HTTPError("no")]):
+        assert service_principals.remove_from_groups("sp-1", {"a": "g-1", "b": "g-2"}) == ["b"]
+
+
+def _grant_failing_at_the_second_group(remove_side_effect=None):
+    workspace = [{"displayName": "a", "id": "g-1"}, {"displayName": "b", "id": "g-2"}]
+
+    def add(group_id, member_id):
+        if group_id == "g-2":
+            raise httpx.ReadTimeout("the reply was lost")
+
+    return (
+        patch("service.access_control.service_principals.list_scim_resources", autospec=True, return_value=workspace),
+        patch("service.access_control.service_principals.add_group_member", autospec=True, side_effect=add),
+        patch("service.access_control.service_principals.remove_group_member", autospec=True, side_effect=remove_side_effect),
+    )
+
+
+def test_add_to_groups_takes_back_the_groups_it_added_and_the_one_that_failed_and_still_raises(pointer):
+    pointer.by_id.return_value = _live()
+    listing, add, remove = _grant_failing_at_the_second_group()
+
+    with listing, add, remove as gone, pytest.raises(httpx.ReadTimeout):
+        service_principals.add_to_groups(SP, ["a", "b"])
+
+    assert [c.args for c in gone.call_args_list] == [("g-1", "sp-1"), ("g-2", "sp-1")]
+
+
+def test_a_membership_still_there_when_read_after_the_rollback_is_named_even_if_an_earlier_read_showed_it_absent(pointer):
+    """A timed-out add can finish after the rollback: the check is made after it, and what it still finds is reported."""
+    pointer.by_id.return_value = _live("g-2")
+    listing, add, remove = _grant_failing_at_the_second_group()
+
+    with listing, add, remove, pytest.raises(GroupRollbackError) as raised:
+        service_principals.add_to_groups(SP, ["a", "b"])
+
+    assert raised.value.groups == ["b"]
+    assert isinstance(raised.value.__cause__, httpx.ReadTimeout)
+
+
+def test_a_failed_rollback_that_cannot_be_checked_names_the_groups_it_failed_for(pointer):
+    pointer.by_id.side_effect = httpx.ReadTimeout("slow")
+    listing, add, remove = _grant_failing_at_the_second_group(remove_side_effect=httpx.ReadTimeout("slow"))
+
+    with listing, add, remove, pytest.raises(GroupRollbackError) as raised:
+        service_principals.add_to_groups(SP, ["a", "b"])
+
+    assert raised.value.groups == ["a", "b"]
 
 
 def test_deactivating_a_principal_an_administrator_deleted_is_not_an_error():
@@ -278,74 +341,3 @@ def test_with_the_canonical_and_an_older_principal_both_listed_the_canonical_one
     assert _match_service_principal("svc-jane@example.com", [canonical, legacy]) == canonical
     assert _match_service_principal("svc-jane@example.com", [legacy]) == legacy
     assert _match_service_principal("jane@example.com", [{"id": "sp-3", "displayName": "jane@example.com"}, canonical]) == canonical
-
-
-def test_add_to_groups_takes_back_the_groups_it_added_when_a_later_one_fails_and_still_raises():
-    workspace = [{"displayName": "a", "id": "g-1"}, {"displayName": "b", "id": "g-2"}]
-
-    def add(group_id, member_id):
-        if group_id == "g-2":
-            raise httpx.ReadTimeout("slow")
-
-    with (
-        patch("service.access_control.service_principals.list_scim_resources", autospec=True, return_value=workspace),
-        patch("service.access_control.service_principals.add_group_member", autospec=True, side_effect=add),
-        patch("service.access_control.service_principals.remove_group_member", autospec=True) as remove,
-        pytest.raises(httpx.ReadTimeout),
-    ):
-        service_principals.add_to_groups(SP, ["a", "b"])
-
-    remove.assert_called_once_with("g-1", "sp-1")
-
-
-def test_add_to_groups_names_the_groups_it_could_not_take_back_when_the_rollback_fails_too():
-    workspace = [{"displayName": "a", "id": "g-1"}, {"displayName": "b", "id": "g-2"}]
-
-    def add(group_id, member_id):
-        if group_id == "g-2":
-            raise httpx.ReadTimeout("slow")
-
-    with (
-        patch("service.access_control.service_principals.list_scim_resources", autospec=True, return_value=workspace),
-        patch("service.access_control.service_principals.add_group_member", autospec=True, side_effect=add),
-        patch("service.access_control.service_principals.remove_group_member", autospec=True, side_effect=httpx.ReadTimeout("slow")),
-        pytest.raises(GroupRollbackError) as raised,
-    ):
-        service_principals.add_to_groups(SP, ["a", "b"])
-
-    assert raised.value.groups == ["a"]
-    assert isinstance(raised.value.__cause__, httpx.ReadTimeout)
-
-
-def _grant_failing_at_the_second_group(remove_side_effect=None):
-    workspace = [{"displayName": "a", "id": "g-1"}, {"displayName": "b", "id": "g-2"}]
-
-    def add(group_id, member_id):
-        if group_id == "g-2":
-            raise httpx.ReadTimeout("the reply was lost")
-
-    return (
-        patch("service.access_control.service_principals.list_scim_resources", autospec=True, return_value=workspace),
-        patch("service.access_control.service_principals.add_group_member", autospec=True, side_effect=add),
-        patch("service.access_control.service_principals.remove_group_member", autospec=True, side_effect=remove_side_effect),
-    )
-
-
-def test_a_group_whose_add_was_applied_but_whose_reply_was_lost_is_taken_back_too(pointer):
-    pointer.by_id.return_value = {**SP, "groups": [{"value": "g-1"}, {"value": "g-2"}]}
-    listing, add, remove = _grant_failing_at_the_second_group()
-
-    with listing, add, remove as gone, pytest.raises(httpx.ReadTimeout):
-        service_principals.add_to_groups(SP, ["a", "b"])
-
-    assert [c.args for c in gone.call_args_list] == [("g-1", "sp-1"), ("g-2", "sp-1")]
-
-
-def test_a_group_that_cannot_be_shown_absent_is_rolled_back_and_named_when_that_fails_too(pointer):
-    pointer.by_id.side_effect = httpx.ReadTimeout("slow")
-    listing, add, remove = _grant_failing_at_the_second_group(remove_side_effect=httpx.ReadTimeout("slow"))
-
-    with listing, add, remove, pytest.raises(GroupRollbackError) as raised:
-        service_principals.add_to_groups(SP, ["a", "b"])
-
-    assert raised.value.groups == ["a", "b"]

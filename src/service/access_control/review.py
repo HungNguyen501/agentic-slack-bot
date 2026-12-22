@@ -233,7 +233,7 @@ def _publish_and_reply(approval: "_Approval", row: AccessRequest, approver_id: s
     """Publish the approval and return the reply: the approval's, or the refusal of a request that adds nothing or whose rules file can't take
     its rule (what the failed attempt made usable is undone, the request stays pending)."""
     try:
-        pr_url = _publish(approval, row, resolved)
+        pr_url = _open_pull_request(approval, row, resolved)
     except NothingToChangeError:
         # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
         undo = _deactivate_again(row, resolved)
@@ -246,6 +246,14 @@ def _publish_and_reply(approval: "_Approval", row: AccessRequest, approver_id: s
         repo = approval.repo
         refusal = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch)
         return refusal + _groups_suffix(row, resolved, added_groups) + _undo_suffix(_deactivate_again(row, resolved), resolved)
+    except Exception:
+        # Any other failure before the pull request is known to be open (the principals listing for the snapshot, GitHub): the request stays
+        # pending and has no cancel, so what this attempt made usable is taken back, as for a refusal, and the failure goes on to RQ. A failure of
+        # the records below is not handled this way: the pull request is open by then.
+        _groups_suffix(row, resolved, added_groups)
+        _deactivate_again(row, resolved)
+        raise
+    _record_approval(approval, row, resolved, pr_url)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
@@ -418,8 +426,8 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     return _Approval(repo, emails, closed, on_pull_request)
 
 
-def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> str:
-    """Open (or update) the ticket's pull request with this request's rule, then record the approval; returns the pull request's url."""
+def _open_pull_request(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> str:
+    """Open (or update) the ticket's pull request with this request's rule; returns its url. Nothing of the approval is recorded yet."""
     repo = approval.repo
     verified = to_verified(row, resolved.display_name, resolved.principal)
     sp_snapshot = (
@@ -428,8 +436,11 @@ def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> st
         else None
     )
     pr_title, pr_body = _pull_request_text(row, verified, approval)
+    return data_platform_repo.open_data_access_pr(repo, row.ticket_id, verified, sp_snapshot, pr_title, pr_body)
 
-    pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, verified, sp_snapshot, pr_title, pr_body)
+
+def _record_approval(approval: _Approval, row: AccessRequest, resolved: _Resolved, pr_url: str) -> None:
+    """Record the approval once its pull request is open."""
     # Repointed before the approval is recorded: the database writes are the only steps left, and a failure of either leaves a request that
     # can be approved again (the repoint is repeated, finding nothing left to do), where the reverse order could leave an approved request
     # naming a closed pull request, whose cancel would then take the ticket's branch away from the new one.
@@ -444,9 +455,8 @@ def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> st
         service_principal_id=resolved.service_principal_id,
         principal=resolved.principal,
         display_name=resolved.display_name,
-        repo_settings=asdict(repo),
+        repo_settings=asdict(approval.repo),
     )
-    return pr_url
 
 
 def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> tuple[str | None, dict[str, str]]:

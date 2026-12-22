@@ -1009,3 +1009,39 @@ def test_groups_that_could_not_be_taken_off_after_a_failed_grant_refuse_the_appr
     assert "could not take it out of `a`" in reply
     world.open_pr.assert_not_called()
     world.set_status.assert_not_called()
+
+
+def test_a_failure_before_the_pull_request_is_open_takes_back_what_this_attempt_made_usable_and_still_propagates(world):
+    _principal_with_another_identity(world)
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.list_principals.side_effect = httpx.ReadTimeout("databricks slow")
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    world.deactivate.assert_called_once_with("sp-1")
+    world.set_status.assert_not_called()
+
+
+def test_a_github_failure_leaves_the_groups_of_a_principal_the_request_does_not_own_taken_back_but_its_state_alone(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.open_pr.side_effect = httpx.ConnectError("github down")
+
+    with pytest.raises(httpx.ConnectError):
+        review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    world.deactivate.assert_not_called()
+
+
+def test_a_failure_to_record_the_approval_after_the_pull_request_is_open_does_not_roll_anything_back(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.set_status.side_effect = RuntimeError("database down")
+
+    with pytest.raises(RuntimeError):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.open_pr.assert_called_once()
+    world.remove_from_groups.assert_not_called()
+    world.deactivate.assert_not_called()

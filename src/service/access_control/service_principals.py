@@ -133,13 +133,13 @@ def find_or_create_service_principal(email: str, before_change: Callable[[], Non
 
 def add_to_groups(sp: dict, groups: list[str]) -> dict[str, str]:
     """Add a service principal to the requested groups it is not in yet (a name the workspace lacks is skipped with a warning). All or none: when
-    one group fails, the ones this call had added are taken off again before the error propagates.
+    one group fails, the ones this call had added, and that one (its add may have been applied), are taken off again before the error propagates.
 
     Returns:
         The memberships this call added, {group name: group id}, so a later failed approval can take back those and no others.
 
     Raises:
-        GroupRollbackError: A group failed and some of the ones already added could not be taken off again (chained from the failure).
+        GroupRollbackError: A group failed and some of the memberships could not be taken off again, or are still there when read (chained from the failure).
     """
     current_group_ids = {g.get("value") for g in sp.get("groups", [])}
     added: dict[str, str] = {}
@@ -149,10 +149,9 @@ def add_to_groups(sp: dict, groups: list[str]) -> dict[str, str]:
         try:
             add_group_member(group_id, sp["id"])
         except Exception as exc:
-            # The failing add may have been applied with its reply lost (a timeout), so that group is rolled back too when it can't be shown
-            # absent: a membership read tells, and a read that fails leaves it in the rollback, where a failure to take it off is reported.
-            rollback = {**added, **({} if _is_absent(sp["id"], group_id) else {name: group_id})}
-            failed = remove_from_groups(sp["id"], rollback)
+            # The failing add may have been applied with its reply lost, or may still complete after a timeout, so that group is rolled back
+            # with the others whatever a read of it says now: `remove_from_groups` then checks the live groups and names what is still granted.
+            failed = remove_from_groups(sp["id"], {**added, name: group_id})
             if failed:
                 raise GroupRollbackError(failed) from exc
             raise
@@ -161,33 +160,31 @@ def add_to_groups(sp: dict, groups: list[str]) -> dict[str, str]:
     return added
 
 
-def _is_absent(service_principal_id: str, group_id: str) -> bool:
-    """Whether a live read shows the principal is not in the group; False when it is, or when the read fails (it is not known to be absent)."""
-    try:
-        live = get_service_principal(service_principal_id)
-    except Exception:
-        log.warning("Could not read the groups of service principal id=%s to check group %s", service_principal_id, group_id)
-        return False
-    return group_id not in {g.get("value") for g in live.get("groups", [])}
-
-
 def remove_from_groups(service_principal_id: str, memberships: dict[str, str]) -> list[str]:
-    """Take a service principal out of the groups `add_to_groups` added it to ({group name: group id}); the ones it was in before are not in
-    `memberships`. A failure is logged and does not stop the others.
+    """Take a service principal out of the given groups ({group name: group id}: the ones `add_to_groups` added it to, and the one whose add
+    failed without telling whether it was applied; the groups it was in before are not in it), then read its live groups to see what is left. A
+    failure of one removal is logged and does not stop the others.
 
     Returns:
-        The names of the groups it could not be taken out of.
+        The names of the groups it is still in, or may still be in: one that shows in the live read, or whose removal failed when the read
+        failed too. A removal that failed but that the read shows had no effect to undo (the principal was never in that group) is not named.
+        A membership whose add is still in flight at the time of the read can't be seen: the reply to the reviewer says what is known.
     """
-    failed = []
+    errored = []
     for name, group_id in memberships.items():
         try:
             remove_group_member(group_id, service_principal_id)
-        except Exception:  # whatever the Databricks client raises (the service layer holds no HTTP library): the others are still tried
+        except Exception:
             log.exception("Could not remove service principal id=%s from group %s", service_principal_id, name)
-            failed.append(name)
+            errored.append(name)
         else:
             log.info("Removed service principal id=%s from group %s", service_principal_id, name)
-    return failed
+    try:
+        live = {g.get("value") for g in get_service_principal(service_principal_id).get("groups", [])}
+    except Exception:
+        log.warning("Could not read the groups of service principal id=%s to confirm the removals", service_principal_id)
+        return errored
+    return [name for name, group_id in memberships.items() if group_id in live]
 
 
 def deactivate_service_principal(service_principal_id: str) -> None:

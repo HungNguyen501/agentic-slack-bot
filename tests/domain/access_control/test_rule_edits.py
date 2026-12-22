@@ -786,3 +786,10 @@ def test_the_first_rule_goes_to_the_rules_key_when_it_is_empty_and_another_key_i
     content = "metadata:\nrules:\n"
 
     assert yaml.safe_load(upsert(content, request()))["rules"][0]["user_email"] == "jane@example.com"
+
+
+def test_a_rule_is_not_appended_to_a_trailing_list_of_mappings_with_a_user_email_that_is_not_the_rules_list():
+    content = "rules:\n" + BOB + "metadata:\n  - user_email: audit@example.com\n"
+
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request())
