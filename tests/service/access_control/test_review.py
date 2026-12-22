@@ -913,3 +913,15 @@ def test_the_rule_is_checked_once_when_the_principal_resolved_to_the_identity_th
     review._approve(BOT, access_request(status="pending"), "UREV")
 
     assert world.base_unreadable.call_count == 1
+
+
+def test_a_github_failure_while_checking_the_resolved_identity_deactivates_the_principal_this_attempt_made_and_still_propagates(world):
+    _principal_with_another_identity(world)
+    world.base_unreadable.side_effect = [False, httpx.ConnectError("down")]
+
+    with pytest.raises(httpx.ConnectError):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")
+    world.store_credentials.assert_not_called()
+    world.add_to_groups.assert_not_called()

@@ -243,7 +243,12 @@ def _resolved_identity_refusal(repo: DataPlatformRepo, row: AccessRequest, resol
     attempt made or reactivated (`_deactivate_again`)."""
     if (resolved.display_name, resolved.principal) == (row.display_name, row.principal):
         return None
-    problem = data_platform_repo.rules_problem(repo, to_verified(row, resolved.display_name, resolved.principal))
+    try:
+        problem = data_platform_repo.rules_problem(repo, to_verified(row, resolved.display_name, resolved.principal))
+    except Exception:
+        # A GitHub read that fails here leaves the principal this attempt made or reactivated usable, with a request that stays pending.
+        _deactivate_again(row, resolved)
+        raise
     if not problem:
         return None
     reply = problem.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
