@@ -166,29 +166,41 @@ def open_data_access_pr(
     existing = check_open_pull_request(repo, ticket_id)
     github.ensure_branch(repo, branch)
 
-    user_email = verified.user_email
-    current_rules_content, rules_sha = github.get_file(repo, repo.rules_path, branch)
-    upserted = upsert_rule(current_rules_content, verified)
+    wrote = _upsert_branch_rule(repo, branch, ticket_id, verified)
+    if service_principals_yaml is not None:
+        wrote |= _write_snapshot(
+            repo, branch, service_principals_yaml, f"govern: {ticket_id} Update service principals audit snapshot for {verified.user_email}"
+        )
+    return _ensure_pull_request(repo, branch, ticket_id, existing, wrote, pr_title, pr_body)
+
+
+def _upsert_branch_rule(repo: DataPlatformRepo, branch: str, ticket_id: str, verified: VerifiedAccessRequest) -> bool:
+    """Upsert the request's rule into the branch's rules file and commit it when the text changed; whether it wrote."""
+    current, sha = github.get_file(repo, repo.rules_path, branch)
+    upserted = upsert_rule(current, verified)
     if upserted.duplicated:
         log.warning("Ticket %s: %s has a rule with this request's identity that can't be edited; the request was added as another rule", ticket_id, repo.rules_path)
-    wrote = upserted.text != current_rules_content
-    if wrote:
-        github.update_file(
-            repo,
-            repo.rules_path,
-            branch,
-            upserted.text,
-            f"govern: {ticket_id} Add/ update row filter access rule for {user_email}",
-            expected_sha=rules_sha,
-        )
-    if service_principals_yaml is not None:
-        wrote |= _write_snapshot(repo, branch, service_principals_yaml, f"govern: {ticket_id} Update service principals audit snapshot for {user_email}")
+    if upserted.text == current:
+        return False
+    github.update_file(
+        repo,
+        repo.rules_path,
+        branch,
+        upserted.text,
+        f"govern: {ticket_id} Add/ update row filter access rule for {verified.user_email}",
+        expected_sha=sha,
+    )
+    return True
 
+
+def _ensure_pull_request(
+    repo: DataPlatformRepo, branch: str, ticket_id: str, existing: tuple[str, int] | None, wrote: bool, pr_title: str, pr_body: str
+) -> str:
+    """Refresh the ticket's open pull request, or open one; raises `NothingToChangeError` when there is nothing to open one for."""
     if existing:
         url, number = existing
         github.update_pull_request(repo, number, pr_title, pr_body)
         return url
-
     # GitHub refuses a pull request whose head has no commit the base lacks. A branch kept after an earlier request may still have some (a rule or
     # a snapshot written then), and one that has none may be behind a base that moved on since, which a comparison of file contents would miss.
     if not wrote and github.commits_ahead(repo, repo.base_branch, branch) == 0:

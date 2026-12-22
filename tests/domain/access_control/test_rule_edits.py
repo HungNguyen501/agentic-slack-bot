@@ -395,15 +395,19 @@ def test_the_same_text_is_parsed_once_however_often_it_is_read(monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("indicator", ["|-", "|", "|+", ">"], ids=["strip", "clip", "keep", "folded"])
-def test_withdraw_deletes_a_rule_whose_last_field_is_a_block_scalar_without_taking_the_next_rules_first_line(indicator):
+@pytest.mark.parametrize(
+    "indicator, value",
+    [("|-", "Service principals"), ("|", "Service principals\n"), ("|+", "Service principals\n"), (">", "Service principals\n")],
+    ids=["strip", "clip", "keep", "folded"],
+)
+def test_withdraw_deletes_a_rule_whose_last_field_is_a_block_scalar_without_taking_the_next_rules_first_line(indicator, value):
     first = (
         "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    filter_column: location\n    allowed_value: MN\n"
         f"    scope_column: company_key\n    scope_value: ex\n    groups: [g1]\n    tags: [t2, t3]\n    principal_type: {indicator}\n      Service principals\n"
     )
     content = "rules:\n" + first + BOB
 
-    assert withdraw_rule(content, request(), None) == "rules:\n" + BOB
+    assert withdraw_rule(content, request(principal_type=value), None) == "rules:\n" + BOB
 
 
 def test_upsert_keeps_a_block_list_item_that_a_flow_list_would_split():
@@ -692,3 +696,28 @@ def test_an_edit_to_a_rule_with_a_numeric_identity_is_seen_as_a_change_of_anothe
     after = "rules:\n" + rule("    groups: [g0]\n    tags: [t0]\n", allowed_value="456")
 
     assert rule_edits._others_read_the_same(before, after, request().rule_key()) is False
+
+
+def test_a_rule_whose_filter_value_differs_by_whitespace_is_a_rule_of_its_own():
+    spaced = rule("    groups: [g0]\n    tags: [t0]\n", allowed_value='" MN"', scope_value='"ex "')
+    content = "rules:\n" + spaced
+
+    result = upsert(content, request(groups=["g1"], tags=["t2"]))
+
+    assert result.startswith(content)  # the spaced rule keeps its lists; the request is appended as a rule of its own
+    assert result != content
+    assert withdraw_rule(result, request(groups=["g1"], tags=["t2"]), None) == content
+    assert request(allowed_value=" MN").rule_key() != request().rule_key()
+
+
+def test_an_upsert_of_a_rule_ending_in_a_keep_chomp_block_scalar_leaves_the_scalar_with_its_trailing_blank_lines():
+    base = "rules:\n" + rule("    note: |+\n      hello\n\n\n")
+    for tail in ("", BOB):
+        content = base + tail
+
+        result = upsert(content, request(groups=["g1"], tags=["t2"]))
+
+        before, after = yaml.safe_load(content)["rules"][0], yaml.safe_load(result)["rules"][0]
+        assert after["note"] == before["note"] == "hello\n\n\n"
+        assert after["groups"] == ["g1"] and after["tags"] == ["t2"]
+        assert yaml.safe_load(withdraw_rule(result, request(groups=["g1"], tags=["t2"]), ([], [])))["rules"][0]["note"] == "hello\n\n\n"

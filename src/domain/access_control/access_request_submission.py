@@ -6,10 +6,11 @@ from domain.access_control.configs import AccessControlConfigs
 
 
 def rule_key(values: Mapping[str, str]) -> tuple[str, ...]:
-    """The key of a rule from its fields by name: the values of `AccessControlConfigs.RULE_KEY_FIELDS` in that order, stripped, the email
-    lower-cased, a field that is missing as empty."""
+    """The key of a rule from its fields by name: the values of `AccessControlConfigs.RULE_KEY_FIELDS` in that order, exactly as they are (a
+    quoted `" MN"` is not `MN`: these values are equality predicates), except the email, which is stripped and lower-cased; a field that is
+    missing is empty."""
     return tuple(
-        str(values.get(name, "")).strip().lower() if name == "user_email" else str(values.get(name, "")).strip()
+        str(values.get(name, "")).strip().lower() if name == "user_email" else str(values.get(name, ""))
         for name in AccessControlConfigs.RULE_KEY_FIELDS
     )
 

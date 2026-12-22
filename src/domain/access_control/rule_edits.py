@@ -153,8 +153,14 @@ def _value_end(text: str, key: yaml.Node | None, value: yaml.Node) -> int:
     if isinstance(value, yaml.ScalarNode) and value.style in ("|", ">"):
         # A block scalar's end mark is the start of the line after it, which is not part of its text: a rule's last line must be searched from
         # inside the rule, or the line break found would be the next rule's.
+        # With keep chomping (`|+`) the blank lines after the text are part of the value, so the value runs to the last of them and the next key
+        # goes after those (before them, it would change the value).
+        header = text[value.start_mark.index:text.find("\n", value.start_mark.index)]
+        floor = end - 1 if "+" in header and text[end - 1] == "\n" else None
         while text[end - 1] in "\r\n":
             end -= 1
+        if floor is not None:
+            end = floor
     return end
 
 
@@ -252,7 +258,7 @@ def upsert_rule(content: str, v: VerifiedAccessRequest) -> RuleUpsert:
             for edit in _list_edits(content, rule, {"groups": _merged_items(rule.groups, v.groups), "tags": _merged_items(rule.tags, v.tags)})
         ]
         result = _apply(content, edits)
-        if _holds_values(result, v) and _others_read_the_same(content, result, v.rule_key()):
+        if _holds_values(result, v) and _others_read_the_same(content, result, v.rule_key()) and _matching_extras_kept(content, result, v):
             return RuleUpsert(result, duplicated=False)
     return RuleUpsert(_appended(content, v), duplicated=bool(existing))
 
@@ -384,6 +390,14 @@ def _others_read_the_same(before: str, after: str, key: tuple[str, ...]) -> bool
     except CheckUnavailableError:
         return False
     return others_before == others_after
+
+
+def _matching_extras_kept(before: str, after: str, v: VerifiedAccessRequest) -> bool:
+    """Whether the rules with the request's identity still have the other keys they had (an edit must change their lists only)."""
+    try:
+        return [rule.extras for rule in _matching(before, v)] == [rule.extras for rule in _matching(after, v)]
+    except CheckUnavailableError:
+        return False
 
 
 def _checked_removal(before: str, after: str, key: tuple[str, ...], deleted: int) -> str:
