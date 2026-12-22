@@ -351,7 +351,7 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
         data_platform_repo.refresh_stale_branch(repo, row.ticket_id)
     # Refused here, before a service principal is created: with such a rule, or a file no rule can be added to, publishing the pull request
     # would fail after the principal exists.
-    problem = data_platform_repo.rules_problem(repo, row.ticket_id, row.user_email)
+    problem = data_platform_repo.rules_problem(repo, verified_of(row))
     if problem:
         return problem.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
     # A pull request closed by hand is replaced by a new one on the same branch, so the earlier requests that name one found closed without

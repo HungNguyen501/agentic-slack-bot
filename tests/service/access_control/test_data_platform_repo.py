@@ -1,3 +1,5 @@
+import dataclasses
+import json
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -114,6 +116,8 @@ def test_pull_request_text_marks_each_request_existing_or_new_by_the_rules_on_th
 ENTRY = "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n"
 JANE = to_verified(access_request(), "svc-jane@example.com", "app-1")
 JANE_RULE = format_rules_entry(JANE)
+BOB = dataclasses.replace(JANE, display_name="bob", user_email="bob@example.com")
+NEW = dataclasses.replace(JANE, display_name="new", user_email="new@example.com")
 BOB_RULE = "  - display_name: bob\n    user_email: bob@example.com\n"
 
 
@@ -538,10 +542,10 @@ def test_the_ticket_branch_is_read_for_a_rule_of_the_email_whose_lists_are_not_t
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = ("rules:\n" + JANE_RULE.replace("[cdp]", "plain"), "sha")
 
-        assert data_platform_repo.rules_problem(REPO, "CENG-1", "jane@example.com") == AccessControlConfigs.APPROVE_RULES_UNREADABLE
-        assert data_platform_repo.rules_problem(REPO, "CENG-1", "bob@example.com") is None
+        assert data_platform_repo.rules_problem(REPO, JANE) == AccessControlConfigs.APPROVE_RULES_UNREADABLE
+        assert data_platform_repo.rules_problem(REPO, BOB) is None
 
-    gh.try_get_file.assert_called_with(REPO, REPO.rules_path, "govern/CENG-1")
+    gh.try_get_file.assert_called_with(REPO, REPO.rules_path, f"govern/{JANE.ticket_id}")
     gh.get_file.assert_not_called()
 
 
@@ -550,7 +554,7 @@ def test_the_base_branch_is_read_instead_when_the_ticket_has_no_branch_yet():
         gh.try_get_file.return_value = None
         gh.get_file.return_value = ("rules:\n" + JANE_RULE.replace("[cdp]", "plain"), "sha")
 
-        assert data_platform_repo.rules_problem(REPO, "CENG-1", "jane@example.com") == AccessControlConfigs.APPROVE_RULES_UNREADABLE
+        assert data_platform_repo.rules_problem(REPO, JANE) == AccessControlConfigs.APPROVE_RULES_UNREADABLE
 
     gh.get_file.assert_called_once_with(REPO, REPO.rules_path, REPO.base_branch)
 
@@ -560,15 +564,28 @@ def test_a_file_no_rule_can_be_appended_to_is_a_problem_for_an_email_with_no_rul
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = (content, "sha")
 
-        assert data_platform_repo.rules_problem(REPO, "CENG-1", "new@example.com") == AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+        assert data_platform_repo.rules_problem(REPO, NEW) == AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
 
 
-def test_a_file_a_rule_can_be_appended_to_is_no_problem_and_an_email_with_a_rule_is_not_probed():
+def test_a_file_a_rule_can_be_appended_to_is_no_problem_for_a_new_email_or_one_with_a_rule():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
 
-        assert data_platform_repo.rules_problem(REPO, "CENG-1", "new@example.com") is None
-        assert data_platform_repo.rules_problem(REPO, "CENG-1", "jane@example.com") is None
+        assert data_platform_repo.rules_problem(REPO, NEW) is None
+        assert data_platform_repo.rules_problem(REPO, JANE) is None
+
+
+def test_an_email_with_a_rule_in_a_flow_list_is_a_problem_when_its_request_needs_a_rule_of_its_own():
+    mapping = {
+        "display_name": JANE.display_name, "user_email": JANE.user_email, "principal": JANE.principal, "filter_column": JANE.filter_column,
+        "allowed_value": JANE.allowed_value, "scope_column": JANE.scope_column, "scope_value": JANE.scope_value, "groups": ["cdp"], "tags": [],
+        "principal_type": JANE.principal_type,
+    }
+    flow = f"rules: [{json.dumps(mapping)}]\n"
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = (flow, "sha")
+
+        assert data_platform_repo.rules_problem(REPO, dataclasses.replace(JANE, scope_value="other")) == AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
 
 
 def _snapshot_world(gh, snapshot_on_branch, snapshot_on_base):

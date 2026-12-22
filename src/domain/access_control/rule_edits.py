@@ -273,7 +273,8 @@ def _appended(content: str, v: VerifiedAccessRequest) -> str:
 
     Raises:
         CheckUnavailableError: The result would not be a rules text with one rule more (a file whose rules are a flow list such as `rules: []`, or
-            that ends with a document marker or another key, has no block list to add an item to): nothing is written rather than a file that doesn't parse.
+            that ends with a document marker or another key, has no block list to add an item to), or would read any other rule differently (a last
+            value that is a block scalar with no line break after it): nothing is written rather than a file that doesn't parse or grants more.
     """
     appended = content + ("\n" if content and not content.endswith("\n") else "") + format_rules_entry(v)
     before, after = _parse_rules(content), _parse_rules(appended)
@@ -282,6 +283,9 @@ def _appended(content: str, v: VerifiedAccessRequest) -> str:
     # no rule to compare with, the text must have exactly one empty place for a list to go, or where the rule lands is a guess.
     if len(after) != len(before) + 1 or (listed and after[-1].parent != listed[-1].parent) or (not listed and _empty_places(content) != 1):
         raise CheckUnavailableError("the rules file has no list a rule can be added to at its end")
+    # Adding the newline that ends the last line can change the last value of a file that lacks one (a clip block scalar `|` reads "MN", then "MN\n").
+    if [_signature(rule) for rule in before] != [_signature(rule) for rule in after[:-1]]:
+        raise CheckUnavailableError("adding a rule would change how a rule of the file reads")
     written = after[-1]
     if written.key != v.rule_key() or written.groups is None or written.tags is None or not _covers([written], v):
         raise CheckUnavailableError("the rule written for the request does not read back as the request")

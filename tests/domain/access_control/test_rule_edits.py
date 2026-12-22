@@ -746,3 +746,15 @@ def test_a_text_nested_too_deeply_for_the_yaml_reader_is_quoted_not_an_error(dep
     assert rules_yaml.flow_item(nested) == json.dumps(nested)
     assert rules_yaml.block_value(nested) == json.dumps(nested)
     assert yaml.safe_load(format_rules_entry(request(allowed_value=nested)))[0]["allowed_value"] == nested
+
+
+def test_appending_after_a_last_value_that_is_a_block_scalar_with_no_line_break_is_refused_rather_than_changing_it():
+    last_rule = (
+        "  - display_name: svc-jane\n    user_email: jane@example.com\n    principal: app-1\n    filter_column: location\n    allowed_value: MN\n"
+        "    scope_column: company_key\n    scope_value: ex\n    groups: [g1]\n    tags: [t2]\n    principal_type: |\n      Service principals"
+    )
+    content = "rules:\n" + last_rule
+
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request(user_email="bob@example.com", display_name="bob"))
+    assert upsert_rule(content + "\n", request(user_email="bob@example.com", display_name="bob")).text.startswith(content + "\n")
