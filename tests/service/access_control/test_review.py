@@ -31,7 +31,8 @@ def world_fixture():
         "approved_by_email": "list_approved_for_principal",
         "list_principals": "service_principals.list_service_principals",
         "base_emails": "data_platform_repo.base_rule_emails",
-        "base_unreadable": "data_platform_repo.rules_problem",
+        "preflight_rules_problem": "data_platform_repo.rules_problem_before_principal",
+        "resolved_problem": "data_platform_repo.rules_problem",
         "refresh_branch": "data_platform_repo.refresh_stale_branch",
         "open_pr": "data_platform_repo.open_data_access_pr",
         "approved_on_ticket": "list_approved_access_requests",
@@ -56,7 +57,8 @@ def world_fixture():
         w.find_or_create.return_value = {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1"}
         w.list_principals.return_value = []
         w.base_emails.return_value = set()
-        w.base_unreadable.return_value = False
+        w.preflight_rules_problem.return_value = False
+        w.resolved_problem.return_value = None
         w.approved_on_ticket.return_value = []
         w.approved_by_email.return_value = []
         w.closed_urls.return_value = []
@@ -726,7 +728,7 @@ def test_the_approved_requests_of_other_emails_are_looked_up_by_the_principal_th
 
 
 def test_a_base_rule_the_bot_cannot_read_refuses_the_approval_before_a_service_principal_is_created(world):
-    world.base_unreadable.return_value = AccessControlConfigs.APPROVE_RULES_UNREADABLE
+    world.preflight_rules_problem.return_value = AccessControlConfigs.APPROVE_RULES_UNREADABLE
 
     reply = review._approve(BOT, access_request(status="pending"), "UREV")
 
@@ -815,7 +817,7 @@ def test_a_kept_branch_is_brought_up_to_the_base_branch_before_its_rules_are_che
     order = []
     world.check_open_pr.return_value = None
     world.refresh_branch.side_effect = lambda *a: order.append("refresh")
-    world.base_unreadable.side_effect = lambda *a: order.append("check")
+    world.preflight_rules_problem.side_effect = lambda *a: order.append("check")
 
     review._approve(BOT, access_request(status="pending"), "UREV")
 
@@ -848,7 +850,7 @@ def test_the_refusal_to_open_an_empty_pull_request_says_when_another_request_kee
 
 
 def test_a_file_no_rule_can_be_added_to_refuses_the_approval_before_a_service_principal_is_created(world):
-    world.base_unreadable.return_value = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+    world.preflight_rules_problem.return_value = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
 
     reply = review._approve(BOT, access_request(status="pending"), "UREV")
 
@@ -883,12 +885,12 @@ def _principal_with_another_identity(world, made_now=True):
 
 def test_the_rule_is_checked_again_under_the_identity_the_principal_resolved_to_before_credentials_and_groups(world):
     _principal_with_another_identity(world)
-    world.base_unreadable.side_effect = [False, AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE]
+    world.resolved_problem.return_value = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
 
     reply = review._approve(BOT, access_request(status="pending"), "UREV")
 
-    checked = [call.args[1] for call in world.base_unreadable.call_args_list]
-    assert [(v.display_name, v.principal) for v in checked] == [("svc-jane@example.com", "app-1"), ("svc-legacy", "app-9")]
+    checked = world.resolved_problem.call_args.args[1]
+    assert (checked.display_name, checked.principal) == ("svc-legacy", "app-9")
     assert "not in a shape a rule can be added to" in reply
     assert "deactivated again" in reply
     world.deactivate.assert_called_once_with("sp-1")
@@ -899,7 +901,7 @@ def test_the_rule_is_checked_again_under_the_identity_the_principal_resolved_to_
 
 def test_a_principal_that_was_already_set_up_keeps_its_state_when_the_resolved_identity_cannot_be_written(world):
     _principal_with_another_identity(world, made_now=False)
-    world.base_unreadable.side_effect = [False, AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE]
+    world.resolved_problem.return_value = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
 
     reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
 
@@ -909,15 +911,16 @@ def test_a_principal_that_was_already_set_up_keeps_its_state_when_the_resolved_i
     world.add_to_groups.assert_not_called()
 
 
-def test_the_rule_is_checked_once_when_the_principal_resolved_to_the_identity_the_form_stored(world):
+def test_the_rule_is_checked_under_the_resolved_identity_even_when_it_is_the_one_the_form_stored(world):
     review._approve(BOT, access_request(status="pending"), "UREV")
 
-    assert world.base_unreadable.call_count == 1
+    assert world.preflight_rules_problem.call_count == 1
+    assert world.resolved_problem.call_count == 1
 
 
 def test_a_github_failure_while_checking_the_resolved_identity_deactivates_the_principal_this_attempt_made_and_still_propagates(world):
     _principal_with_another_identity(world)
-    world.base_unreadable.side_effect = [False, httpx.ConnectError("down")]
+    world.resolved_problem.side_effect = httpx.ConnectError("down")
 
     with pytest.raises(httpx.ConnectError):
         review._approve(BOT, access_request(status="pending"), "UREV")

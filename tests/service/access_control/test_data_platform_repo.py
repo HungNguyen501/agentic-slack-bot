@@ -542,6 +542,8 @@ def test_the_ticket_branch_is_read_for_a_rule_of_the_email_whose_lists_are_not_t
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = ("rules:\n" + JANE_RULE.replace("[cdp]", "plain"), "sha")
 
+        assert data_platform_repo.rules_problem_before_principal(REPO, "CENG-1", "jane@example.com") == AccessControlConfigs.APPROVE_RULES_UNREADABLE
+        assert data_platform_repo.rules_problem_before_principal(REPO, "CENG-1", "bob@example.com") is None
         assert data_platform_repo.rules_problem(REPO, JANE) == AccessControlConfigs.APPROVE_RULES_UNREADABLE
         assert data_platform_repo.rules_problem(REPO, BOB) is None
 
@@ -564,14 +566,38 @@ def test_a_file_no_rule_can_be_appended_to_is_a_problem_for_an_email_with_no_rul
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = (content, "sha")
 
+        assert data_platform_repo.rules_problem_before_principal(REPO, "CENG-1", "new@example.com") == AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
         assert data_platform_repo.rules_problem(REPO, NEW) == AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+
+
+@pytest.mark.parametrize("content", ["rules: [unclosed\n", "rules:\n  - user_email: a\nrules: []\n"], ids=["not-yaml", "repeated-key"])
+def test_a_file_that_is_not_readable_as_rules_is_a_refusal_not_an_error_whichever_branch_it_is_on(content):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = (content, "sha")
+
+        assert data_platform_repo.rules_problem_before_principal(REPO, "CENG-1", "jane@example.com") == AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+        assert data_platform_repo.rules_problem(REPO, JANE) == AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
 
 
 def test_a_file_a_rule_can_be_appended_to_is_no_problem_for_a_new_email_or_one_with_a_rule():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
 
+        assert data_platform_repo.rules_problem_before_principal(REPO, "CENG-1", "new@example.com") is None
+        assert data_platform_repo.rules_problem_before_principal(REPO, "CENG-1", "jane@example.com") is None
         assert data_platform_repo.rules_problem(REPO, NEW) is None
+        assert data_platform_repo.rules_problem(REPO, JANE) is None
+
+
+def test_the_pre_flight_leaves_an_email_with_a_rule_to_the_resolved_identity_when_the_file_ends_with_another_key():
+    """The stored identity has no rule here and would be appended (impossible), but the identity the principal resolves to has one to edit."""
+    content = "rules:\n" + JANE_RULE + "metadata:\n  a: b\n"
+    stale = dataclasses.replace(JANE, principal="app-stale")
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = (content, "sha")
+
+        assert data_platform_repo.rules_problem_before_principal(REPO, "CENG-1", "jane@example.com") is None
+        assert data_platform_repo.rules_problem(REPO, stale) == AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
         assert data_platform_repo.rules_problem(REPO, JANE) is None
 
 
@@ -580,7 +606,7 @@ def test_an_email_with_a_rule_in_a_flow_list_is_a_problem_when_its_request_needs
         "display_name": JANE.display_name, "user_email": JANE.user_email, "principal": JANE.principal, "filter_column": JANE.filter_column,
         "allowed_value": JANE.allowed_value, "scope_column": JANE.scope_column, "scope_value": JANE.scope_value, "groups": ["cdp"], "tags": [],
         "principal_type": JANE.principal_type,
-    }
+    }  # fmt: skip
     flow = f"rules: [{json.dumps(mapping)}]\n"
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = (flow, "sha")

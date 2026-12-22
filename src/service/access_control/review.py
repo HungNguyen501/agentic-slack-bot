@@ -201,7 +201,8 @@ class _Resolved:
 
 def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     """Resolve the principal, store a service principal's credentials, add its groups, open the data-platform PR, and mark the request approved.
-    Everything that can refuse runs first (`_preflight`), before the principal is touched."""
+    Everything that can refuse runs first (`_preflight`), before the principal is touched, except the rules file check that depends on the
+    principal's resolved name (`_resolved_identity_refusal`), which runs before credentials are stored or groups granted."""
     preflight = _preflight(bot, row)
     if isinstance(preflight, str):
         return preflight
@@ -238,11 +239,9 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
 
 def _resolved_identity_refusal(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> str | None:
     """The reply that refuses the approval because the rule under the identity the principal resolved to can't be written, or None. The
-    pre-flight tried the identity the form stored; when the principal's own name or id differ, a rule that could be edited under the first
-    may have to be appended under the second. Run before credentials are stored and groups granted, so what is left to undo is a principal this
-    attempt made or reactivated (`_deactivate_again`)."""
-    if (resolved.display_name, resolved.principal) == (row.display_name, row.principal):
-        return None
+    pre-flight can't know that identity (a principal is resolved by creating or reactivating it), so what depends on it is decided here: a rule
+    that is edited under one name may have to be appended under another (a flow list, a block list followed by another key). Run before
+    credentials are stored and groups granted, so what is left to undo is a principal this attempt made or reactivated (`_deactivate_again`)."""
     try:
         problem = data_platform_repo.rules_problem(repo, to_verified(row, resolved.display_name, resolved.principal))
     except Exception:
@@ -350,12 +349,13 @@ def _refresh_branch_and_check_rules(repo: DataPlatformRepo, row: AccessRequest, 
     """The reply that refuses the approval because of the rules file, or None. It may fast-forward the ticket's kept branch.
 
     With no pull request open, a kept branch that has nothing of its own is brought up to the base branch first, so the rules checked are the ones
-    the publication will edit. Refused here, before a service principal is created: with an unreadable rule, or a file the request's rule can't be
-    added to, publishing the pull request would fail after the principal exists.
+    the publication will edit. Refused here, before a service principal is created, only what the principal's name can't change: a file that is
+    not rules YAML, an unreadable rule of the email, a file a new email's rule can't be appended to. Whether the request's own rule can be written
+    depends on that name and is decided after the principal is resolved (`_resolved_identity_refusal`).
     """
     if not has_open_pull_request:
         data_platform_repo.refresh_stale_branch(repo, row.ticket_id)
-    problem = data_platform_repo.rules_problem(repo, verified_of(row))
+    problem = data_platform_repo.rules_problem_before_principal(repo, row.ticket_id, row.user_email)
     if problem:
         return problem.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
     return None

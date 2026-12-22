@@ -1,6 +1,7 @@
 """Access-control edits to the data-platform repo: rules_v2.yaml / service_principals.yaml on a per-ticket branch and PR."""
 import logging
 import re
+from collections.abc import Callable
 
 from domain.access_control.access_control_rules import format_rules_entry, has_rule_for_principal, rule_emails
 from domain.access_control.access_request_pr import PrEntry, build_pr
@@ -66,25 +67,59 @@ def base_rule_emails(repo: DataPlatformRepo) -> set[str]:
     return rule_emails(content)
 
 
-def rules_problem(repo: DataPlatformRepo, verified: VerifiedAccessRequest) -> str | None:
-    """Why an approval of this request would fail at the rules file, as the reply that refuses it (a template for `id`, `path`, `base`, `email`),
-    or None. Read from the file the approval edits: the ticket's branch when it exists (an approval upserts into the branch, which may have been
-    edited since it was made), else the base branch.
+def _rules_text(repo: DataPlatformRepo, ticket_id: str) -> str:
+    """The rules file the approval edits: the ticket's branch when it exists (an approval upserts into the branch, which may have been edited
+    since it was made), else the base branch."""
+    found = github.try_get_file(repo, repo.rules_path, _branch_name(ticket_id))
+    return found[0] if found else github.get_file(repo, repo.rules_path, repo.base_branch)[0]
 
-    The file may hold a rule for the email whose groups or tags can't be read as lists of texts (a cancel could not take an approval back), or
-    not take this request's rule (an edit that is refused falls back to appending, which a flow list or `rules: []` doesn't allow): the
-    publication would fail after a principal was made or given groups. The request is tried as the form stored it; the principal the approval
-    resolves to can differ in name only, which changes which rule is edited, not whether a rule can be added.
-    """
-    found = github.try_get_file(repo, repo.rules_path, _branch_name(verified.ticket_id))
-    content = found[0] if found else github.get_file(repo, repo.rules_path, repo.base_branch)[0]
-    if has_unreadable_rule(content, verified.user_email):
-        return AccessControlConfigs.APPROVE_RULES_UNREADABLE
+
+def _refusal(content: str, email: str, simulate: Callable[[str], object]) -> str | None:
+    """The reply that refuses an approval for this email because of the rules text, or None: a rule of the email with lists that are not
+    texts, else whatever makes `simulate(content)` raise (a text that is not rules YAML, one a rule can't be written into)."""
     try:
-        upsert_rule(content, verified)
+        if has_unreadable_rule(content, email):
+            return AccessControlConfigs.APPROVE_RULES_UNREADABLE
+        simulate(content)
     except CheckUnavailableError:
         return AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
     return None
+
+
+def rules_problem_before_principal(repo: DataPlatformRepo, ticket_id: str, email: str) -> str | None:
+    """Why an approval for this email would fail at the rules file whatever name the principal resolves to, as the reply that refuses it (a
+    template for `id`, `path`, `base`, `email`), or None. It is for the pre-flight, which runs before the principal is resolved, so it checks only
+    what the identity can't change: a file that is not YAML, a rule of the email whose groups or tags can't be read as lists of texts (a cancel
+    could not take an approval back), and, for an email with no rule at all, a file a rule can't be appended to (`rules: []`). An email that has a
+    rule may be edited under the resolved identity, so `rules_problem` decides that once it is known."""
+
+    def append_possible(content: str) -> None:
+        if email.strip().lower() not in rule_emails(content):
+            upsert_rule(content, _probe(ticket_id, email))
+
+    return _refusal(_rules_text(repo, ticket_id), email, append_possible)
+
+
+def rules_problem(repo: DataPlatformRepo, verified: VerifiedAccessRequest) -> str | None:
+    """Why an approval of this request, under the identity of the principal it resolved to, would fail at the rules file: the reply that refuses it
+    (as in `rules_problem_before_principal`), or None. The request is tried as the publication will write it: edited into the rule with its
+    identity, else appended, which a flow `rules:` list or a file ending with another key doesn't allow."""
+    return _refusal(_rules_text(repo, verified.ticket_id), verified.user_email, lambda content: upsert_rule(content, verified))
+
+
+def _probe(ticket_id: str, email: str) -> VerifiedAccessRequest:
+    """A request for this email with an identity no rule has, to see whether a rule can be appended to a file."""
+    return VerifiedAccessRequest(
+        ticket_id=ticket_id,
+        display_name="probe",
+        user_email=email,
+        principal="probe",
+        filter_column="probe",
+        allowed_value="probe",
+        scope_column="probe",
+        scope_value="probe",
+        principal_type="probe",
+    )
 
 
 def refresh_stale_branch(repo: DataPlatformRepo, ticket_id: str) -> None:
