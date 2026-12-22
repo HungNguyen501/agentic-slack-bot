@@ -758,3 +758,18 @@ def test_appending_after_a_last_value_that_is_a_block_scalar_with_no_line_break_
     with pytest.raises(CheckUnavailableError):
         upsert_rule(content, request(user_email="bob@example.com", display_name="bob"))
     assert upsert_rule(content + "\n", request(user_email="bob@example.com", display_name="bob")).text.startswith(content + "\n")
+
+
+def test_appending_after_a_last_value_outside_the_rules_that_is_a_block_scalar_with_no_line_break_is_refused():
+    content = "rules:\n" + BOB + "  - note: |\n      hello"
+
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request())
+
+
+@pytest.mark.parametrize("char", ["\u0085", "\u2028", "\u2029", "\x7f", "\x9f", "\ufffe"], ids=["nel", "line-sep", "paragraph-sep", "del", "c1", "noncharacter"])
+def test_a_text_with_a_character_yaml_reads_as_a_line_break_or_refuses_is_written_escaped_and_reads_back_the_same(char):
+    value = f"a{char}b"
+
+    assert yaml.safe_load(f"[{rules_yaml.flow_item(value)}]") == [value]
+    assert yaml.safe_load(f"k: {rules_yaml.block_value(value)}") == {"k": value}

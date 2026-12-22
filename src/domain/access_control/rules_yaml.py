@@ -1,5 +1,6 @@
 """Reading a rules_v2.yaml text safely: the one place that parses it, so every reader refuses the same files."""
 import json
+import re
 
 import yaml
 
@@ -79,6 +80,16 @@ def compose(text: str) -> yaml.Node | None:
     return root
 
 
+def _quoted(value: str) -> str:
+    """The text as a double-quoted YAML string. JSON leaves some characters as they are that YAML reads as a line break (U+0085, U+2028, U+2029,
+    which a quoted scalar folds into a space) or refuses (DEL, the C1 controls, U+FFFE, U+FFFF), so those are escaped."""
+    def escape(match: re.Match) -> str:
+        code = ord(match[0])
+        return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+    return re.sub(r"[\x7f-\x9f\u2028\u2029\ufffe\uffff]", escape, json.dumps(value, ensure_ascii=False))
+
+
 def flow_item(value: str, written: str | None = None) -> str:
     """How a text is spelled inside a flow list (`[a, b]`): as `written` (default: the text itself) when it reads there as that same text, else as
     a double-quoted string. A plain `sales,west` would be three items, and a plain `true` or `123` is not a text at all."""
@@ -91,7 +102,7 @@ def flow_item(value: str, written: str | None = None) -> str:
         item = node.value[0]
         if isinstance(item, yaml.ScalarNode) and item.tag == AccessControlConfigs.YAML_STR_TAG and item.value == value:
             return spelling
-    return json.dumps(value, ensure_ascii=False)
+    return _quoted(value)
 
 
 def block_value(value: str) -> str:
@@ -105,4 +116,4 @@ def block_value(value: str) -> str:
         item = node.value[0][1]
         if isinstance(item, yaml.ScalarNode) and item.tag == AccessControlConfigs.YAML_STR_TAG and item.value == value:
             return value
-    return json.dumps(value, ensure_ascii=False)
+    return _quoted(value)

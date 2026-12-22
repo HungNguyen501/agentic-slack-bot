@@ -276,14 +276,18 @@ def _appended(content: str, v: VerifiedAccessRequest) -> str:
             that ends with a document marker or another key, has no block list to add an item to), or would read any other rule differently (a last
             value that is a block scalar with no line break after it): nothing is written rather than a file that doesn't parse or grants more.
     """
-    appended = content + ("\n" if content and not content.endswith("\n") else "") + format_rules_entry(v)
+    terminated = content + ("\n" if content and not content.endswith("\n") else "")
+    appended = terminated + format_rules_entry(v)
     before, after = _parse_rules(content), _parse_rules(appended)
     listed = [rule for rule in before if rule.parent != -1]
     # The new item must join the list the other rules are in, not a list that merely ends the text (`rules: []` followed by `metadata:`). With
     # no rule to compare with, the text must have exactly one empty place for a list to go, or where the rule lands is a guess.
     if len(after) != len(before) + 1 or (listed and after[-1].parent != listed[-1].parent) or (not listed and _empty_places(content) != 1):
         raise CheckUnavailableError("the rules file has no list a rule can be added to at its end")
-    # Adding the newline that ends the last line can change the last value of a file that lacks one (a clip block scalar `|` reads "MN", then "MN\n").
+    # Adding the newline that ends the last line can change the last value of a file that lacks one (a clip block scalar `|` reads "MN", then "MN\n"),
+    # whether it is in a rule or in anything else the file holds.
+    if terminated != content and rules_yaml.load(content) != rules_yaml.load(terminated):
+        raise CheckUnavailableError("adding a rule would change how the file reads")
     if [_signature(rule) for rule in before] != [_signature(rule) for rule in after[:-1]]:
         raise CheckUnavailableError("adding a rule would change how a rule of the file reads")
     written = after[-1]

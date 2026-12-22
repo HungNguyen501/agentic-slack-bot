@@ -324,6 +324,21 @@ def _undo_suffix(undo: "_Undo", resolved: _Resolved) -> str:
     return ""
 
 
+def _refresh_branch_and_check_rules(repo: DataPlatformRepo, row: AccessRequest, has_open_pull_request: bool) -> str | None:
+    """The reply that refuses the approval because of the rules file, or None. It may fast-forward the ticket's kept branch.
+
+    With no pull request open, a kept branch that has nothing of its own is brought up to the base branch first, so the rules checked are the ones
+    the publication will edit. Refused here, before a service principal is created: with an unreadable rule, or a file the request's rule can't be
+    added to, publishing the pull request would fail after the principal exists.
+    """
+    if not has_open_pull_request:
+        data_platform_repo.refresh_stale_branch(repo, row.ticket_id)
+    problem = data_platform_repo.rules_problem(repo, verified_of(row))
+    if problem:
+        return problem.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
+    return None
+
+
 def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     """What the approval needs, or the reply that refuses it. Every read of GitHub the approval needs is made here: nothing is created before
     this returns (a kept ticket branch with nothing of its own is only brought up to the base branch), so a refusal, or a repository that can't
@@ -345,15 +360,9 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     # The base branch's rules file is read here too, so a wrong path in the skill fails the approval while there is nothing to clean up
     # (opening the pull request reads it again later only to classify entries).
     emails = data_platform_repo.base_rule_emails(repo)
-    # With no pull request open, a kept branch that has nothing of its own is brought up to the base branch first, so the rules checked here are the
-    # ones the publication will edit.
-    if check.open_pull_request is None:
-        data_platform_repo.refresh_stale_branch(repo, row.ticket_id)
-    # Refused here, before a service principal is created: with such a rule, or a file no rule can be added to, publishing the pull request
-    # would fail after the principal exists.
-    problem = data_platform_repo.rules_problem(repo, verified_of(row))
+    problem = _refresh_branch_and_check_rules(repo, row, has_open_pull_request=check.open_pull_request is not None)
     if problem:
-        return problem.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
+        return problem
     # A pull request closed by hand is replaced by a new one on the same branch, so the earlier requests that name one found closed without
     # merging are repointed at the new one after it is opened (a merged pull request's requests keep theirs, since their access is live).
     closed = data_platform_repo.closed_pull_request_urls(repo, {r.pr_url for r in earlier if r.pr_url})
