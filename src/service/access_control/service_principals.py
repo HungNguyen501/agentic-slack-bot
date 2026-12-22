@@ -149,13 +149,26 @@ def add_to_groups(sp: dict, groups: list[str]) -> dict[str, str]:
         try:
             add_group_member(group_id, sp["id"])
         except Exception as exc:
-            failed = remove_from_groups(sp["id"], added)
+            # The failing add may have been applied with its reply lost (a timeout), so that group is rolled back too when it can't be shown
+            # absent: a membership read tells, and a read that fails leaves it in the rollback, where a failure to take it off is reported.
+            rollback = {**added, **({} if _is_absent(sp["id"], group_id) else {name: group_id})}
+            failed = remove_from_groups(sp["id"], rollback)
             if failed:
                 raise GroupRollbackError(failed) from exc
             raise
         added[name] = group_id
         log.info("Added %s to group %s", sp.get("displayName"), name)
     return added
+
+
+def _is_absent(service_principal_id: str, group_id: str) -> bool:
+    """Whether a live read shows the principal is not in the group; False when it is, or when the read fails (it is not known to be absent)."""
+    try:
+        live = get_service_principal(service_principal_id)
+    except Exception:
+        log.warning("Could not read the groups of service principal id=%s to check group %s", service_principal_id, group_id)
+        return False
+    return group_id not in {g.get("value") for g in live.get("groups", [])}
 
 
 def remove_from_groups(service_principal_id: str, memberships: dict[str, str]) -> list[str]:
