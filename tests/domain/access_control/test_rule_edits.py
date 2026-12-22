@@ -773,3 +773,16 @@ def test_a_text_with_a_character_yaml_reads_as_a_line_break_or_refuses_is_writte
 
     assert yaml.safe_load(f"[{rules_yaml.flow_item(value)}]") == [value]
     assert yaml.safe_load(f"k: {rules_yaml.block_value(value)}") == {"k": value}
+
+
+@pytest.mark.parametrize("content", ["rules: [placeholder]\nmetadata:\n", "rules: placeholder\nmetadata:\n"], ids=["flow-list", "scalar"])
+def test_the_first_rule_is_not_put_under_an_unrelated_empty_key_while_the_rules_key_holds_something_else(content):
+    with pytest.raises(CheckUnavailableError):
+        upsert_rule(content, request())
+
+
+def test_the_first_rule_goes_to_the_rules_key_when_it_is_empty_and_another_key_is_too():
+    # Two empty places, but the file names the one that holds rules.
+    content = "metadata:\nrules:\n"
+
+    assert yaml.safe_load(upsert(content, request()))["rules"][0]["user_email"] == "jane@example.com"

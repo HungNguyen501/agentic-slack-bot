@@ -167,6 +167,10 @@ class AccessControlConfigs:
         "\n:warning: `{name}` is still a member of {groups}, which this attempt added and the bot could not take off. Remove it from them in "
         "Databricks if they should not apply while this request is pending."
     )
+    APPROVE_GROUPS_ROLLBACK_FAILED = (
+        "Request `{id}` stays pending: adding `{name}` to its groups failed part way, and the bot could not take it out of {groups} again. Remove "
+        "it from them in Databricks, then approve again."
+    )
     APPROVE_REACTIVATED_GROUPS = (
         "\n:warning: `{name}` was inactive and is active again; it is still a member of {kept} from earlier requests (cancelling a request leaves "
         "a principal's groups). Remove it from those in Databricks if they should not apply to this request."
@@ -269,6 +273,7 @@ class AccessControlConfigs:
     # What identifies a rule in rules_v2.yaml (in this order; the email is read ignoring case) and the two lists an approval adds to.
     RULE_KEY_FIELDS = ("display_name", "user_email", "principal", "filter_column", "allowed_value", "scope_column", "scope_value", "principal_type")
     RULE_VALUE_FIELDS = ("groups", "tags")
+    RULES_KEY = "rules"  # the top-level key of a rules file whose list holds the rules
     YAML_NULL_TAG = "tag:yaml.org,2002:null"
     YAML_STR_TAG = "tag:yaml.org,2002:str"
     # What an identity field that is a YAML null (`null`, `NULL`, `~`, or nothing) counts as in a rule's key: not a text any request names, so a

@@ -9,7 +9,15 @@ import pytest
 from tests.support.access_requests import REPO, access_request
 
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import CheckUnavailableError, CredentialStoreError, DecisionBusyError, NothingToChangeError, PullRequestBaseError, RepoSettingsError
+from domain.access_control.errors import (
+    CheckUnavailableError,
+    CredentialStoreError,
+    DecisionBusyError,
+    GroupRollbackError,
+    NothingToChangeError,
+    PullRequestBaseError,
+    RepoSettingsError,
+)
 from domain.bots.models import BotConfig
 from service.access_control import review
 
@@ -963,3 +971,41 @@ def test_no_group_is_taken_off_when_this_attempt_added_none(world):
     review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
 
     world.remove_from_groups.assert_not_called()
+
+
+def test_the_refusal_to_open_an_empty_pull_request_takes_back_the_groups_added_when_another_request_keeps_the_principal_active(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.approved_by_email.return_value = [access_request(status="approved", id="22222222-2222-4222-8222-222222222222")]
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
+    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    assert "stays active" in reply
+    assert "were taken off again" in reply
+
+
+def test_the_refusal_to_open_an_empty_pull_request_keeps_the_groups_of_a_principal_the_request_does_not_own(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    world.remove_from_groups.assert_not_called()
+    assert "service principal and its groups are set up" in reply
+
+
+def test_groups_that_could_not_be_taken_off_after_a_failed_grant_refuse_the_approval_and_name_them(world):
+    world.add_to_groups.side_effect = GroupRollbackError(["a"])
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    assert "could not take it out of `a`" in reply
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()

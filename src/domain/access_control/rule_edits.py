@@ -297,8 +297,9 @@ def _appended(content: str, v: VerifiedAccessRequest) -> str:
     before, after = _parse_rules(content), _parse_rules(appended)
     listed = [rule for rule in before if rule.parent != -1]
     # The new item must join the list the other rules are in, not a list that merely ends the text (`rules: []` followed by `metadata:`). With
-    # no rule to compare with, the text must have exactly one empty place for a list to go, or where the rule lands is a guess.
-    if len(after) != len(before) + 1 or (listed and after[-1].parent != listed[-1].parent) or (not listed and _empty_places(content) != 1):
+    # no rule to compare with, it must join the list of the top-level `rules` key when the file has one (`rules: [x]` followed by an empty
+    # `metadata:` must not take it), else the text must have exactly one empty place for a list to go, or where the rule lands is a guess.
+    if len(after) != len(before) + 1 or (listed and after[-1].parent != listed[-1].parent) or (not listed and not _first_rule_placed(content, appended, after[-1])):
         raise CheckUnavailableError("the rules file has no list a rule can be added to at its end")
     # Adding the newline that ends the last line can change the last value of a file that lacks one (a clip block scalar `|` reads "MN", then "MN\n"),
     # whether it is in a rule or in anything else the file holds.
@@ -310,6 +311,17 @@ def _appended(content: str, v: VerifiedAccessRequest) -> str:
     if written.key != v.rule_key() or written.groups is None or written.tags is None or not _covers([written], v):
         raise CheckUnavailableError("the rule written for the request does not read back as the request")
     return appended
+
+
+def _first_rule_placed(content: str, appended: str, written: _Rule) -> bool:
+    """Whether the first rule of a file with none landed where it belongs: in the list of the top-level `rules` key when there is one, else in
+    the file's only empty place."""
+    root = rules_yaml.compose(appended)
+    if isinstance(root, yaml.MappingNode):
+        for key, value in root.value:
+            if isinstance(key, yaml.ScalarNode) and key.value == AccessControlConfigs.RULES_KEY:
+                return isinstance(value, yaml.SequenceNode) and value.start_mark.index == written.parent
+    return _empty_places(content) == 1
 
 
 def _empty_places(text: str) -> int:
@@ -337,7 +349,7 @@ def _holds_values(content: str, v: VerifiedAccessRequest) -> bool:
         rules = [rule for rule in _matching(content, v) if _editable(rule)]
     except CheckUnavailableError:
         return False
-    return set(v.groups) <= set(_union(rule.groups for rule in rules)) and set(v.tags) <= set(_union(rule.tags for rule in rules))
+    return _covers(rules, v)
 
 
 def rule_values(content: str, v: VerifiedAccessRequest) -> tuple[list[str], list[str]] | None:

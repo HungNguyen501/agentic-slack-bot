@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from domain.access_control.errors import PrincipalCacheError, ServicePrincipalNotFoundError
+from domain.access_control.errors import GroupRollbackError, PrincipalCacheError, ServicePrincipalNotFoundError
 from infra.db.service_principals import CachedServicePrincipal
 from service.access_control import service_principals
 from service.access_control.principals import _match_service_principal
@@ -296,3 +296,22 @@ def test_add_to_groups_takes_back_the_groups_it_added_when_a_later_one_fails_and
         service_principals.add_to_groups(SP, ["a", "b"])
 
     remove.assert_called_once_with("g-1", "sp-1")
+
+
+def test_add_to_groups_names_the_groups_it_could_not_take_back_when_the_rollback_fails_too():
+    workspace = [{"displayName": "a", "id": "g-1"}, {"displayName": "b", "id": "g-2"}]
+
+    def add(group_id, member_id):
+        if group_id == "g-2":
+            raise httpx.ReadTimeout("slow")
+
+    with (
+        patch("service.access_control.service_principals.list_scim_resources", autospec=True, return_value=workspace),
+        patch("service.access_control.service_principals.add_group_member", autospec=True, side_effect=add),
+        patch("service.access_control.service_principals.remove_group_member", autospec=True, side_effect=httpx.ReadTimeout("slow")),
+        pytest.raises(GroupRollbackError) as raised,
+    ):
+        service_principals.add_to_groups(SP, ["a", "b"])
+
+    assert raised.value.groups == ["a"]
+    assert isinstance(raised.value.__cause__, httpx.ReadTimeout)

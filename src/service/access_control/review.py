@@ -15,7 +15,14 @@ from domain.access_control.access_control_rules import format_service_principals
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import CheckUnavailableError, CredentialStoreError, DecisionBusyError, NothingToChangeError, PullRequestBaseError
+from domain.access_control.errors import (
+    CheckUnavailableError,
+    CredentialStoreError,
+    DecisionBusyError,
+    GroupRollbackError,
+    NothingToChangeError,
+    PullRequestBaseError,
+)
 from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
@@ -229,7 +236,11 @@ def _publish_and_reply(approval: "_Approval", row: AccessRequest, approver_id: s
         pr_url = _publish(approval, row, resolved)
     except NothingToChangeError:
         # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
-        return _nothing_to_change_reply(row, resolved, approval.repo.base_branch, _deactivate_again(row, resolved))
+        undo = _deactivate_again(row, resolved)
+        # A principal the request owns is not left with memberships this attempt added: the request stays pending and has no cancel. One it
+        # does not own keeps its setup, which the reply says (APPROVE_NOTHING_TO_CHANGE_PRINCIPAL).
+        groups = "" if undo is _Undo.NOT_OWNED else _groups_suffix(row, resolved, added_groups)
+        return _nothing_to_change_reply(row, resolved, approval.repo.base_branch, undo) + groups
     except CheckUnavailableError:
         # The file changed since the pre-flight read it, or the identity the principal gave the rule made it unreadable: nothing was opened.
         repo = approval.repo
@@ -458,6 +469,10 @@ def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> tup
         if _deactivate_again(row, resolved) is _Undo.FAILED:
             reply += AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
         return reply, {}
+    except GroupRollbackError as exc:
+        log.error("Request %s: groups of %s left granted after a failed grant (%s)", row.id, resolved.display_name, exc.groups, exc_info=exc.__cause__)
+        reply = AccessControlConfigs.APPROVE_GROUPS_ROLLBACK_FAILED.format(id=row.id, name=resolved.display_name, groups=_names(exc.groups))
+        return reply + _undo_suffix(_deactivate_again(row, resolved), resolved), {}
     except Exception:
         _deactivate_again(row, resolved)
         raise

@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 
 from domain.access_control.emails import service_principal_name, service_principal_names
-from domain.access_control.errors import PrincipalCacheError, ServicePrincipalNotFoundError
+from domain.access_control.errors import GroupRollbackError, PrincipalCacheError, ServicePrincipalNotFoundError
 from infra.clients.databricks import (
     add_group_member,
     create_service_principal,
@@ -137,6 +137,9 @@ def add_to_groups(sp: dict, groups: list[str]) -> dict[str, str]:
 
     Returns:
         The memberships this call added, {group name: group id}, so a later failed approval can take back those and no others.
+
+    Raises:
+        GroupRollbackError: A group failed and some of the ones already added could not be taken off again (chained from the failure).
     """
     current_group_ids = {g.get("value") for g in sp.get("groups", [])}
     added: dict[str, str] = {}
@@ -145,8 +148,10 @@ def add_to_groups(sp: dict, groups: list[str]) -> dict[str, str]:
             continue
         try:
             add_group_member(group_id, sp["id"])
-        except Exception:
-            remove_from_groups(sp["id"], added)
+        except Exception as exc:
+            failed = remove_from_groups(sp["id"], added)
+            if failed:
+                raise GroupRollbackError(failed) from exc
             raise
         added[name] = group_id
         log.info("Added %s to group %s", sp.get("displayName"), name)
