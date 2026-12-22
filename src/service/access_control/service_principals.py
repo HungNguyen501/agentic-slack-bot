@@ -8,7 +8,14 @@ from collections.abc import Callable
 
 from domain.access_control.emails import service_principal_name, service_principal_names
 from domain.access_control.errors import PrincipalCacheError, ServicePrincipalNotFoundError
-from infra.clients.databricks import add_group_member, create_service_principal, get_service_principal, list_scim_resources, set_service_principal_active
+from infra.clients.databricks import (
+    add_group_member,
+    create_service_principal,
+    get_service_principal,
+    list_scim_resources,
+    remove_group_member,
+    set_service_principal_active,
+)
 from infra.db import service_principals as principal_cache
 from service.access_control.principals import find_service_principal_by_email
 
@@ -124,14 +131,45 @@ def find_or_create_service_principal(email: str, before_change: Callable[[], Non
     return sp
 
 
-def add_to_groups(sp: dict, groups: list[str]) -> None:
-    """Add a service principal to the requested groups it is not in yet (a name the workspace lacks is skipped with a warning)."""
+def add_to_groups(sp: dict, groups: list[str]) -> dict[str, str]:
+    """Add a service principal to the requested groups it is not in yet (a name the workspace lacks is skipped with a warning). All or none: when
+    one group fails, the ones this call had added are taken off again before the error propagates.
+
+    Returns:
+        The memberships this call added, {group name: group id}, so a later failed approval can take back those and no others.
+    """
     current_group_ids = {g.get("value") for g in sp.get("groups", [])}
+    added: dict[str, str] = {}
     for name, group_id in _find_group_ids(groups).items():
         if group_id in current_group_ids:
             continue
-        add_group_member(group_id, sp["id"])
+        try:
+            add_group_member(group_id, sp["id"])
+        except Exception:
+            remove_from_groups(sp["id"], added)
+            raise
+        added[name] = group_id
         log.info("Added %s to group %s", sp.get("displayName"), name)
+    return added
+
+
+def remove_from_groups(service_principal_id: str, memberships: dict[str, str]) -> list[str]:
+    """Take a service principal out of the groups `add_to_groups` added it to ({group name: group id}); the ones it was in before are not in
+    `memberships`. A failure is logged and does not stop the others.
+
+    Returns:
+        The names of the groups it could not be taken out of.
+    """
+    failed = []
+    for name, group_id in memberships.items():
+        try:
+            remove_group_member(group_id, service_principal_id)
+        except Exception:  # whatever the Databricks client raises (the service layer holds no HTTP library): the others are still tried
+            log.exception("Could not remove service principal id=%s from group %s", service_principal_id, name)
+            failed.append(name)
+        else:
+            log.info("Removed service principal id=%s from group %s", service_principal_id, name)
+    return failed
 
 
 def deactivate_service_principal(service_principal_id: str) -> None:

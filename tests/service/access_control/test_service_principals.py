@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 from domain.access_control.errors import PrincipalCacheError, ServicePrincipalNotFoundError
@@ -81,9 +82,22 @@ def test_add_to_groups_adds_only_the_groups_the_principal_is_not_in_and_skips_un
         patch("service.access_control.service_principals.list_scim_resources", autospec=True, return_value=workspace),
         patch("service.access_control.service_principals.add_group_member", autospec=True) as add,
     ):
-        service_principals.add_to_groups(sp, ["gpt-users", "gpt-schwazze-users", "ghost"])
+        added = service_principals.add_to_groups(sp, ["gpt-users", "gpt-schwazze-users", "ghost"])
 
     add.assert_called_once_with("g-sch", "sp-1")
+    assert added == {"gpt-schwazze-users": "g-sch"}
+
+
+def test_remove_from_groups_takes_off_every_group_it_can_and_names_the_ones_it_could_not():
+    def remove(group_id, member_id):
+        if group_id == "g-1":
+            raise httpx.ReadTimeout("slow")
+
+    with patch("service.access_control.service_principals.remove_group_member", autospec=True, side_effect=remove) as gone:
+        failed = service_principals.remove_from_groups("sp-1", {"a": "g-1", "b": "g-2"})
+
+    assert failed == ["a"]
+    assert [c.args for c in gone.call_args_list] == [("g-1", "sp-1"), ("g-2", "sp-1")]
 
 
 def test_deactivating_a_principal_an_administrator_deleted_is_not_an_error():
@@ -264,3 +278,21 @@ def test_with_the_canonical_and_an_older_principal_both_listed_the_canonical_one
     assert _match_service_principal("svc-jane@example.com", [canonical, legacy]) == canonical
     assert _match_service_principal("svc-jane@example.com", [legacy]) == legacy
     assert _match_service_principal("jane@example.com", [{"id": "sp-3", "displayName": "jane@example.com"}, canonical]) == canonical
+
+
+def test_add_to_groups_takes_back_the_groups_it_added_when_a_later_one_fails_and_still_raises():
+    workspace = [{"displayName": "a", "id": "g-1"}, {"displayName": "b", "id": "g-2"}]
+
+    def add(group_id, member_id):
+        if group_id == "g-2":
+            raise httpx.ReadTimeout("slow")
+
+    with (
+        patch("service.access_control.service_principals.list_scim_resources", autospec=True, return_value=workspace),
+        patch("service.access_control.service_principals.add_group_member", autospec=True, side_effect=add),
+        patch("service.access_control.service_principals.remove_group_member", autospec=True) as remove,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        service_principals.add_to_groups(SP, ["a", "b"])
+
+    remove.assert_called_once_with("g-1", "sp-1")

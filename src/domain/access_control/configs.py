@@ -162,6 +162,11 @@ class AccessControlConfigs:
         "\n:warning: `{name}` may still be active: the bot could not deactivate it after this failure. Deactivate it in Databricks if it should "
         "not be used yet."
     )
+    APPROVE_GROUPS_REMOVED = "\nThe groups this attempt had added to `{name}` ({groups}) were taken off again."
+    APPROVE_GROUPS_NOT_REMOVED = (
+        "\n:warning: `{name}` is still a member of {groups}, which this attempt added and the bot could not take off. Remove it from them in "
+        "Databricks if they should not apply while this request is pending."
+    )
     APPROVE_REACTIVATED_GROUPS = (
         "\n:warning: `{name}` was inactive and is active again; it is still a member of {kept} from earlier requests (cancelling a request leaves "
         "a principal's groups). Remove it from those in Databricks if they should not apply to this request."

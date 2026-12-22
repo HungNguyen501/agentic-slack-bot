@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from domain.access_control.errors import ServicePrincipalNotFoundError
-from infra.clients.databricks.scim import get_service_principal, list_scim_resources, set_service_principal_active
+from infra.clients.databricks.scim import get_service_principal, list_scim_resources, remove_group_member, set_service_principal_active
 
 
 def test_list_scim_resources_passes_the_timeout_to_every_page_request():
@@ -75,3 +75,14 @@ def test_get_service_principal_says_so_when_the_principal_no_longer_exists():
         pytest.raises(ServicePrincipalNotFoundError),
     ):
         get_service_principal("sp-gone")
+
+
+def test_remove_group_member_removes_only_that_member_through_the_account_proxy():
+    with (
+        patch("infra.clients.databricks.scim.httpx.patch", autospec=True) as patch_request,
+        patch("infra.clients.databricks.scim.auth_headers", autospec=True, return_value={}),
+    ):
+        remove_group_member("g-1", "sp-1")
+
+    assert "/account/scim/v2/Groups/g-1" in patch_request.call_args.args[0]
+    assert patch_request.call_args.kwargs["json"]["Operations"] == [{"op": "remove", "path": 'members[value eq "sp-1"]'}]

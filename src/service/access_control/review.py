@@ -5,6 +5,7 @@ user chose exact-keyword detection over LLM-inferred intent, so this is plain, t
 control flow rather than another agent tool.
 """
 import logging
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -213,26 +214,33 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     refusal = _resolved_identity_refusal(preflight.repo, row, resolved)
     if refusal:
         return refusal
+    added_groups: dict[str, str] = {}
     if resolved.service_principal is not None:
-        refusal = _store_credentials_and_grant(row, resolved)
+        refusal, added_groups = _store_credentials_and_grant(row, resolved)
         if refusal:
             return refusal
+    return _publish_and_reply(preflight, row, approver_id, resolved, added_groups)
+
+
+def _publish_and_reply(approval: "_Approval", row: AccessRequest, approver_id: str, resolved: _Resolved, added_groups: dict[str, str]) -> str:
+    """Publish the approval and return the reply: the approval's, or the refusal of a request that adds nothing or whose rules file can't take
+    its rule (what the failed attempt made usable is undone, the request stays pending)."""
     try:
-        pr_url = _publish(preflight, row, resolved)
+        pr_url = _publish(approval, row, resolved)
     except NothingToChangeError:
         # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
-        return _nothing_to_change_reply(row, resolved, preflight.repo.base_branch, _deactivate_again(row, resolved))
+        return _nothing_to_change_reply(row, resolved, approval.repo.base_branch, _deactivate_again(row, resolved))
     except CheckUnavailableError:
         # The file changed since the pre-flight read it, or the identity the principal gave the rule made it unreadable: nothing was opened.
-        repo = preflight.repo
+        repo = approval.repo
         refusal = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch)
-        return refusal + _undo_suffix(_deactivate_again(row, resolved), resolved)
+        return refusal + _groups_suffix(row, resolved, added_groups) + _undo_suffix(_deactivate_again(row, resolved), resolved)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
         f"Request `{row.id}` approved by <@{approver_id}>. PR opened: {pr_url}\n"
         "Merging this PR on GitHub applies the change — merging to the base branch triggers "
-        f"{preflight.repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
+        f"{approval.repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
         "deploy step is needed; just approve and merge the PR itself once it looks right." + resolved.warning
     )
 
@@ -430,9 +438,9 @@ def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> st
     return pr_url
 
 
-def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str | None:
+def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> tuple[str | None, dict[str, str]]:
     """Store the credentials of the request's service principal, then add it to the requested groups. Returns the reply that refuses the
-    approval, or None.
+    approval (or None) and the group memberships this attempt added ({name: id}), which a later refusal takes back (`_groups_suffix`).
 
     Before the pull request: a failure leaves the request pending and nothing opened, and the retry finds no expiry recorded and stores
     again. A principal this request owns (this attempt created or reactivated it, or an earlier attempt of it did) is deactivated again, on
@@ -443,17 +451,34 @@ def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str
         service_principal_credentials.store_credentials(
             row.user_email, resolved.service_principal_id, resolved.display_name, resolved.principal, resolved.changed_now
         )
-        service_principals.add_to_groups(resolved.service_principal, row.groups)
+        added = service_principals.add_to_groups(resolved.service_principal, row.groups)
     except CredentialStoreError as exc:
         log.warning("Credentials of %s not stored for request %s: %s", resolved.display_name, row.id, exc)
         reply = AccessControlConfigs.APPROVE_CREDENTIALS_NOT_STORED.format(id=row.id, scope=AccessControlConfigs.CREDENTIAL_SCOPE, detail=exc)
         if _deactivate_again(row, resolved) is _Undo.FAILED:
             reply += AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
-        return reply
+        return reply, {}
     except Exception:
         _deactivate_again(row, resolved)
         raise
-    return None
+    return None, added
+
+
+def _groups_suffix(row: AccessRequest, resolved: _Resolved, added: dict[str, str]) -> str:
+    """Take back the group memberships this attempt added and say what became of them: a refusal after the grant must not leave them usable while
+    the request stays pending and, having no pull request, can't be cancelled. Memberships the principal had before are not touched, nor is the
+    principal's active state (see `_deactivate_again`)."""
+    if not added:
+        return ""
+    failed = service_principals.remove_from_groups(resolved.service_principal_id, added)
+    if failed:
+        return AccessControlConfigs.APPROVE_GROUPS_NOT_REMOVED.format(name=resolved.display_name, groups=_names(failed))
+    log.info("Took back the groups added for request %s: %s", row.id, ", ".join(added))
+    return AccessControlConfigs.APPROVE_GROUPS_REMOVED.format(name=resolved.display_name, groups=_names(added))
+
+
+def _names(names: Iterable[str]) -> str:
+    return ", ".join(f"`{name}`" for name in names)
 
 
 class _Undo(Enum):

@@ -83,16 +83,8 @@ def _rule_of(node: yaml.MappingNode, text: str, parent: int) -> _Rule | None:
     nodes = {key.value: (key, value) for key, value in node.value if isinstance(key, yaml.ScalarNode)}
     if "user_email" not in nodes:
         return None
-    fields = {name: _Field(key.start_mark.index, key.end_mark.index, _value_end(text, key, value)) for name, (key, value) in nodes.items()}
-    names = AccessControlConfigs.RULE_KEY_FIELDS
-    values = {name: _scalar(nodes[name][1]) if name in nodes else "" for name in names}
-    known = (*names, *AccessControlConfigs.RULE_VALUE_FIELDS)
-    extras = frozenset(
-        (name, value.tag, value.value) if isinstance(value, yaml.ScalarNode) else (name, "", text[value.start_mark.index:fields[name].value_end])
-        for name, (_, value) in nodes.items()
-        if name not in known
-    )
-    identity = tuple(_typed(nodes[name][1], text, fields[name]) if name in nodes else ("", "") for name in names)
+    fields = _fields_of(nodes, text)
+    values, identity = _identity_of(nodes, fields, text)
     email = values["user_email"]
     return _Rule(
         start=node.start_mark.index,
@@ -103,10 +95,34 @@ def _rule_of(node: yaml.MappingNode, text: str, parent: int) -> _Rule | None:
         key=None if None in values.values() else rule_key(values),
         groups=_items(text, nodes.get("groups")),
         tags=_items(text, nodes.get("tags")),
-        extras=extras,
+        extras=_extras_of(nodes, fields, text),
         identity=identity,
         parent=parent,
         fields=fields,
+    )
+
+
+def _fields_of(nodes: dict[str, tuple[yaml.Node, yaml.Node]], text: str) -> dict[str, _Field]:
+    """Where each key of a rule and the end of its value sit in the text."""
+    return {name: _Field(key.start_mark.index, key.end_mark.index, _value_end(text, key, value)) for name, (key, value) in nodes.items()}
+
+
+def _identity_of(nodes: dict[str, tuple[yaml.Node, yaml.Node]], fields: dict[str, _Field], text: str) -> tuple[dict[str, str | None], tuple]:
+    """A rule's identity two ways: the texts of its key fields (None for a value that is not a text or a null, a missing key reads as empty), which
+    make its `key`, and each key field as (YAML type, value), which tells two rules without a `key` apart."""
+    names = AccessControlConfigs.RULE_KEY_FIELDS
+    values = {name: _scalar(nodes[name][1]) if name in nodes else "" for name in names}
+    typed = tuple(_typed(nodes[name][1], text, fields[name]) if name in nodes else ("", "") for name in names)
+    return values, typed
+
+
+def _extras_of(nodes: dict[str, tuple[yaml.Node, yaml.Node]], fields: dict[str, _Field], text: str) -> frozenset[tuple[str, str, str]]:
+    """Every key of a rule that is neither part of its identity nor a list it holds, with its YAML type and value."""
+    known = (*AccessControlConfigs.RULE_KEY_FIELDS, *AccessControlConfigs.RULE_VALUE_FIELDS)
+    return frozenset(
+        (name, value.tag, value.value) if isinstance(value, yaml.ScalarNode) else (name, "", text[value.start_mark.index:fields[name].value_end])
+        for name, (_, value) in nodes.items()
+        if name not in known
     )
 
 

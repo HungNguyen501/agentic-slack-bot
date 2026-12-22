@@ -25,6 +25,7 @@ def world_fixture():
         "settings": "data_platform_repo.repo_settings",
         "find_or_create": "service_principals.find_or_create_service_principal",
         "add_to_groups": "service_principals.add_to_groups",
+        "remove_from_groups": "service_principals.remove_from_groups",
         "store_credentials": "service_principal_credentials.store_credentials",
         "deactivate": "service_principals.deactivate_service_principal",
         "remember_inactive": "service_principals.remember_inactive",
@@ -59,6 +60,8 @@ def world_fixture():
         w.base_emails.return_value = set()
         w.preflight_rules_problem.return_value = False
         w.resolved_problem.return_value = None
+        w.add_to_groups.return_value = {}
+        w.remove_from_groups.return_value = []
         w.approved_on_ticket.return_value = []
         w.approved_by_email.return_value = []
         w.closed_urls.return_value = []
@@ -928,3 +931,35 @@ def test_a_github_failure_while_checking_the_resolved_identity_deactivates_the_p
     world.deactivate.assert_called_once_with("sp-1")
     world.store_credentials.assert_not_called()
     world.add_to_groups.assert_not_called()
+
+
+def test_a_rules_file_that_cannot_be_edited_at_publication_takes_back_the_groups_this_attempt_added_and_no_others(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.open_pr.side_effect = CheckUnavailableError("no list to add to")
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    world.deactivate.assert_not_called()
+    world.set_status.assert_not_called()
+    assert "were taken off again" in reply
+    assert "`gpt-users`" in reply
+
+
+def test_groups_the_bot_cannot_take_off_after_a_publication_refusal_are_named_in_the_reply(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1", "other": "g-2"}
+    world.remove_from_groups.return_value = ["other"]
+    world.open_pr.side_effect = CheckUnavailableError("no list to add to")
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    assert "still a member of `other`" in reply
+    assert "were taken off again" not in reply
+
+
+def test_no_group_is_taken_off_when_this_attempt_added_none(world):
+    world.open_pr.side_effect = CheckUnavailableError("no list to add to")
+
+    review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    world.remove_from_groups.assert_not_called()
