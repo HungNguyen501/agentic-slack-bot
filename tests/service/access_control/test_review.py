@@ -8,7 +8,8 @@ import httpx
 import pytest
 from tests.support.access_requests import REPO, access_request
 
-from domain.access_control.errors import CredentialStoreError, DecisionBusyError, NothingToChangeError, PullRequestBaseError, RepoSettingsError
+from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.errors import CheckUnavailableError, CredentialStoreError, DecisionBusyError, NothingToChangeError, PullRequestBaseError, RepoSettingsError
 from domain.bots.models import BotConfig
 from service.access_control import review
 
@@ -30,7 +31,7 @@ def world_fixture():
         "approved_by_email": "list_approved_for_principal",
         "list_principals": "service_principals.list_service_principals",
         "base_emails": "data_platform_repo.base_rule_emails",
-        "base_unreadable": "data_platform_repo.rules_have_unreadable_rule",
+        "base_unreadable": "data_platform_repo.rules_problem",
         "refresh_branch": "data_platform_repo.refresh_stale_branch",
         "open_pr": "data_platform_repo.open_data_access_pr",
         "approved_on_ticket": "list_approved_access_requests",
@@ -725,7 +726,7 @@ def test_the_approved_requests_of_other_emails_are_looked_up_by_the_principal_th
 
 
 def test_a_base_rule_the_bot_cannot_read_refuses_the_approval_before_a_service_principal_is_created(world):
-    world.base_unreadable.return_value = True
+    world.base_unreadable.return_value = AccessControlConfigs.APPROVE_RULES_UNREADABLE
 
     reply = review._approve(BOT, access_request(status="pending"), "UREV")
 
@@ -814,7 +815,7 @@ def test_a_kept_branch_is_brought_up_to_the_base_branch_before_its_rules_are_che
     order = []
     world.check_open_pr.return_value = None
     world.refresh_branch.side_effect = lambda *a: order.append("refresh")
-    world.base_unreadable.side_effect = lambda *a: order.append("check") or False
+    world.base_unreadable.side_effect = lambda *a: order.append("check")
 
     review._approve(BOT, access_request(status="pending"), "UREV")
 
@@ -844,3 +845,28 @@ def test_the_refusal_to_open_an_empty_pull_request_says_when_another_request_kee
     world.deactivate.assert_not_called()
     assert "stays active" in reply
     assert "deactivated again" not in reply
+
+
+def test_a_file_no_rule_can_be_added_to_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.base_unreadable.return_value = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "not in a shape a rule can be added to" in reply
+    world.find_or_create.assert_not_called()
+
+
+def test_a_rules_file_that_cannot_be_edited_at_publication_deactivates_the_principal_this_attempt_made_and_leaves_the_request_pending(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.open_pr.side_effect = CheckUnavailableError("no list to add to")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")
+    world.set_status.assert_not_called()
+    assert "not in a shape a rule can be added to" in reply
+    assert "deactivated again" in reply

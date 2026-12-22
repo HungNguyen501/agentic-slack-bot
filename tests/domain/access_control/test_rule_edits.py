@@ -1,3 +1,5 @@
+import json
+
 import pytest
 import yaml
 
@@ -332,7 +334,15 @@ FANNING_OUT = "a: &a [x, x]\nb: &b [*a, *a]\nrules:\n  - user_email: jane@exampl
 MALFORMED_SCALAR = "rules:\n  - user_email: jane@example.com\n    principal: app-1\n    expires: 2026-13-01\n"
 
 
-@pytest.mark.parametrize("content", [RECURSIVE, FANNING_OUT, MALFORMED_SCALAR, "rules: [unclosed\n"], ids=["recursive-alias", "fan-out", "bad-value", "not-yaml"])
+SHADOWED = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n") + "rules:\n" + BOB
+SHADOWED_IN_RULE = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n    tags: [other]\n")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [RECURSIVE, FANNING_OUT, MALFORMED_SCALAR, "rules: [unclosed\n", SHADOWED, SHADOWED_IN_RULE],
+    ids=["recursive-alias", "fan-out", "bad-value", "not-yaml", "shadowed-rules-list", "repeated-key-in-a-rule"],
+)
 def test_a_file_that_cannot_be_read_cannot_be_verified_or_edited(content):
     assert has_unexplained_rule(content, "jane@example.com", ["rules:\n" + ENTRY]) is True
     with pytest.raises(CheckUnavailableError):
@@ -721,3 +731,18 @@ def test_an_upsert_of_a_rule_ending_in_a_keep_chomp_block_scalar_leaves_the_scal
         assert after["note"] == before["note"] == "hello\n\n\n"
         assert after["groups"] == ["g1"] and after["tags"] == ["t2"]
         assert yaml.safe_load(withdraw_rule(result, request(groups=["g1"], tags=["t2"]), ([], [])))["rules"][0]["note"] == "hello\n\n\n"
+
+
+def test_a_key_repeated_in_different_mappings_is_not_a_repeated_key():
+    content = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n") + BOB + "other:\n  rules: []\n"
+
+    assert upsert_rule(content, request()).text == content
+
+
+@pytest.mark.parametrize("depth", [300, 3000])
+def test_a_text_nested_too_deeply_for_the_yaml_reader_is_quoted_not_an_error(depth):
+    nested = "[" * depth + "x" + "]" * depth
+
+    assert rules_yaml.flow_item(nested) == json.dumps(nested)
+    assert rules_yaml.block_value(nested) == json.dumps(nested)
+    assert yaml.safe_load(format_rules_entry(request(allowed_value=nested)))[0]["allowed_value"] == nested

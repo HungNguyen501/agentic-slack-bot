@@ -113,6 +113,11 @@ class AccessControlConfigs:
         "whose `groups` or `tags` are not a list of texts, so an "
         "approval could not be taken back by a cancel. Fix that rule in the data-platform repository, then approve again. Nothing was changed."
     )
+    APPROVE_RULES_NOT_EDITABLE = (
+        "Cannot approve `{id}`: the rules file `{path}` (on the ticket's branch, or on `{base}` when the ticket has none) is not in a shape a rule can "
+        "be added to or edited in (for example its rules are a flow list such as `rules: []`, or it ends with another key). Fix the file in the "
+        "data-platform repository, then approve again. No pull request was opened and the request is still pending."
+    )
     APPROVE_NOTHING_TO_CHANGE_PRINCIPAL = (
         "Cannot approve `{id}`: everything it asks for is already in the rules file and the principals snapshot of `{base}` (or on the ticket's branch), "
         "so there is nothing to put in a pull request. Nothing was written to GitHub and the request is still pending; the service principal and "

@@ -12,25 +12,36 @@ _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 def _check_shape(text: str) -> None:
     """Refuse aliases (a generated rules file has no use for them, and one that refers to itself (`rules: &r [*r]`) or fans out would make every
-    walk of the parsed document follow it for ever) and nesting deeper than `RULES_MAX_NESTING`.
+    walk of the parsed document follow it for ever), a key repeated in one mapping (the loader keeps only the last, so what a walk of the nodes
+    finds under the first would not be what the file says) and nesting deeper than `RULES_MAX_NESTING`.
 
     Libyaml's loader can crash the whole process on a document nested tens of thousands of levels deep, so the depth is counted on the parser's
     events, which take no stack however deep the text goes, and the text is refused before the loader sees it. (Counting brackets or indentation
     would miss `- - - value`, nested block sequences on one line.)
 
     Raises:
-        yaml.YAMLError: The text is not YAML, uses an alias, or nests too deeply.
+        yaml.YAMLError: The text is not YAML, uses an alias or a repeated key, or nests too deeply.
     """
     depth = 0
+    mappings: list[list | None] = []  # per open collection: None for a sequence, [keys seen, whether the next node is a key] for a mapping
     for event in yaml.parse(text, Loader=_LOADER):
         if isinstance(event, yaml.AliasEvent):
             raise yaml.YAMLError("aliases are not supported in a rules file")
+        top = mappings[-1] if mappings else None
+        if top is not None and top[1] and isinstance(event, yaml.ScalarEvent):
+            if event.value in top[0]:
+                raise yaml.YAMLError(f"the key {event.value!r} is repeated in one mapping")
+            top[0].add(event.value)
         if isinstance(event, yaml.SequenceStartEvent | yaml.MappingStartEvent):
             depth += 1
             if depth > AccessControlConfigs.RULES_MAX_NESTING:
                 raise yaml.YAMLError("the rules file is nested too deeply")
+            mappings.append([set(), True] if isinstance(event, yaml.MappingStartEvent) else None)
         elif isinstance(event, yaml.SequenceEndEvent | yaml.MappingEndEvent):
             depth -= 1
+            mappings.pop()
+        if isinstance(event, yaml.ScalarEvent | yaml.SequenceEndEvent | yaml.MappingEndEvent) and mappings and mappings[-1] is not None:
+            mappings[-1][1] = not mappings[-1][1]
 
 
 def load(text: str) -> object:
@@ -74,7 +85,7 @@ def flow_item(value: str, written: str | None = None) -> str:
     spelling = value if written is None else written
     try:
         node = yaml.compose(f"[{spelling}]", Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         node = None
     if isinstance(node, yaml.SequenceNode) and len(node.value) == 1:
         item = node.value[0]
@@ -88,7 +99,7 @@ def block_value(value: str) -> str:
     (`Store #1` would lose `#1` as a comment, `ON` would be a boolean, `a: b` would not parse)."""
     try:
         node = yaml.compose(f"k: {value}", Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         node = None
     if isinstance(node, yaml.MappingNode) and len(node.value) == 1:
         item = node.value[0][1]

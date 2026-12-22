@@ -66,12 +66,39 @@ def base_rule_emails(repo: DataPlatformRepo) -> set[str]:
     return rule_emails(content)
 
 
-def rules_have_unreadable_rule(repo: DataPlatformRepo, ticket_id: str, email: str) -> bool:
-    """Whether the rules file an approval edits holds a rule for this email whose groups or tags can't be read as lists of texts: the ticket's
-    branch when it exists (an approval upserts into the branch, which may have been edited since it was made), else the base branch."""
+def rules_problem(repo: DataPlatformRepo, ticket_id: str, email: str) -> str | None:
+    """Why an approval for this email would fail at the rules file, as the reply that refuses it (a template for `id`, `path`, `base`, `email`), or
+    None. Read from the file the approval edits: the ticket's branch when it exists (an approval upserts into the branch, which may have been
+    edited since it was made), else the base branch.
+
+    The file may hold a rule for the email whose groups or tags can't be read as lists of texts (a cancel could not take an approval back), or,
+    for an email with no rule yet, not be a text a rule can be appended to (`rules: []`): the publication would fail after a principal was made.
+    """
     found = github.try_get_file(repo, repo.rules_path, _branch_name(ticket_id))
     content = found[0] if found else github.get_file(repo, repo.rules_path, repo.base_branch)[0]
-    return has_unreadable_rule(content, email)
+    if has_unreadable_rule(content, email):
+        return AccessControlConfigs.APPROVE_RULES_UNREADABLE
+    if email.strip().lower() not in rule_emails(content):
+        try:
+            upsert_rule(content, _probe(ticket_id, email))
+        except CheckUnavailableError:
+            return AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+    return None
+
+
+def _probe(ticket_id: str, email: str) -> VerifiedAccessRequest:
+    """A request for this email with an identity no rule has, to see whether a rule can be appended to a file."""
+    return VerifiedAccessRequest(
+        ticket_id=ticket_id,
+        display_name="probe",
+        user_email=email,
+        principal="probe",
+        filter_column="probe",
+        allowed_value="probe",
+        scope_column="probe",
+        scope_value="probe",
+        principal_type="probe",
+    )
 
 
 def refresh_stale_branch(repo: DataPlatformRepo, ticket_id: str) -> None:

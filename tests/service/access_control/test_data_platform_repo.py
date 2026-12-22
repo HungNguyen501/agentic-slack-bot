@@ -538,8 +538,8 @@ def test_the_ticket_branch_is_read_for_a_rule_of_the_email_whose_lists_are_not_t
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.try_get_file.return_value = ("rules:\n" + JANE_RULE.replace("[cdp]", "plain"), "sha")
 
-        assert data_platform_repo.rules_have_unreadable_rule(REPO, "CENG-1", "jane@example.com") is True
-        assert data_platform_repo.rules_have_unreadable_rule(REPO, "CENG-1", "bob@example.com") is False
+        assert data_platform_repo.rules_problem(REPO, "CENG-1", "jane@example.com") == AccessControlConfigs.APPROVE_RULES_UNREADABLE
+        assert data_platform_repo.rules_problem(REPO, "CENG-1", "bob@example.com") is None
 
     gh.try_get_file.assert_called_with(REPO, REPO.rules_path, "govern/CENG-1")
     gh.get_file.assert_not_called()
@@ -550,9 +550,25 @@ def test_the_base_branch_is_read_instead_when_the_ticket_has_no_branch_yet():
         gh.try_get_file.return_value = None
         gh.get_file.return_value = ("rules:\n" + JANE_RULE.replace("[cdp]", "plain"), "sha")
 
-        assert data_platform_repo.rules_have_unreadable_rule(REPO, "CENG-1", "jane@example.com") is True
+        assert data_platform_repo.rules_problem(REPO, "CENG-1", "jane@example.com") == AccessControlConfigs.APPROVE_RULES_UNREADABLE
 
     gh.get_file.assert_called_once_with(REPO, REPO.rules_path, REPO.base_branch)
+
+
+@pytest.mark.parametrize("content", ["rules: []\n", "rules:\n  - user_email: jane@example.com\nmetadata:\n  a: b\n"], ids=["empty-flow-list", "ends-with-another-key"])
+def test_a_file_no_rule_can_be_appended_to_is_a_problem_for_an_email_with_no_rule_yet(content):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = (content, "sha")
+
+        assert data_platform_repo.rules_problem(REPO, "CENG-1", "new@example.com") == AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+
+
+def test_a_file_a_rule_can_be_appended_to_is_no_problem_and_an_email_with_a_rule_is_not_probed():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.try_get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
+
+        assert data_platform_repo.rules_problem(REPO, "CENG-1", "new@example.com") is None
+        assert data_platform_repo.rules_problem(REPO, "CENG-1", "jane@example.com") is None
 
 
 def _snapshot_world(gh, snapshot_on_branch, snapshot_on_base):

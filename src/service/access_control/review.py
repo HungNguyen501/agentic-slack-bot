@@ -6,15 +6,15 @@ control flow rather than another agent tool.
 """
 import logging
 from dataclasses import asdict, dataclass
-from enum import Enum
 from datetime import UTC, datetime
+from enum import Enum
 from typing import NamedTuple
 
 from domain.access_control.access_control_rules import format_service_principals_snapshot
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import CredentialStoreError, DecisionBusyError, NothingToChangeError, PullRequestBaseError
+from domain.access_control.errors import CheckUnavailableError, CredentialStoreError, DecisionBusyError, NothingToChangeError, PullRequestBaseError
 from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
@@ -218,6 +218,11 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     except NothingToChangeError:
         # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
         return _nothing_to_change_reply(row, resolved, preflight.repo.base_branch, _deactivate_again(row, resolved))
+    except CheckUnavailableError:
+        # The file changed since the pre-flight read it, or the identity the principal gave the rule made it unreadable: nothing was opened.
+        repo = preflight.repo
+        refusal = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch)
+        return refusal + _undo_suffix(_deactivate_again(row, resolved), resolved)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
     return (
@@ -305,12 +310,18 @@ def _nothing_to_change_reply(row: AccessRequest, resolved: _Resolved, base: str,
     if undo is _Undo.NOT_OWNED:
         message = AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_PRINCIPAL if resolved.service_principal else AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE
         return message.format(id=row.id, base=base)
-    reply = AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE.format(id=row.id, base=base)
+    return AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE.format(id=row.id, base=base) + _undo_suffix(undo, resolved)
+
+
+def _undo_suffix(undo: "_Undo", resolved: _Resolved) -> str:
+    """The sentence that tells a reviewer what became of the principal a refused approval had made usable."""
     if undo is _Undo.DEACTIVATED:
-        return reply + AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_DEACTIVATED
+        return AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_DEACTIVATED
     if undo is _Undo.KEPT:
-        return reply + AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_KEPT.format(name=resolved.display_name)
-    return reply + AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
+        return AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_KEPT.format(name=resolved.display_name)
+    if undo is _Undo.FAILED:
+        return AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
+    return ""
 
 
 def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
@@ -338,9 +349,11 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     # ones the publication will edit.
     if check.open_pull_request is None:
         data_platform_repo.refresh_stale_branch(repo, row.ticket_id)
-    # Refused here, before a service principal is created: with such a rule publishing the pull request would fail after the principal exists.
-    if data_platform_repo.rules_have_unreadable_rule(repo, row.ticket_id, row.user_email):
-        return AccessControlConfigs.APPROVE_RULES_UNREADABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
+    # Refused here, before a service principal is created: with such a rule, or a file no rule can be added to, publishing the pull request
+    # would fail after the principal exists.
+    problem = data_platform_repo.rules_problem(repo, row.ticket_id, row.user_email)
+    if problem:
+        return problem.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
     # A pull request closed by hand is replaced by a new one on the same branch, so the earlier requests that name one found closed without
     # merging are repointed at the new one after it is opened (a merged pull request's requests keep theirs, since their access is live).
     closed = data_platform_repo.closed_pull_request_urls(repo, {r.pr_url for r in earlier if r.pr_url})
