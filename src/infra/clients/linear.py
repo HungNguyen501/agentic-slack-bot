@@ -33,13 +33,21 @@ def workspace_for_api_key(api_key: str) -> Workspace:
     return _workspace(api_key)
 
 
-def workspace_for_client_credentials(client_id: str, client_secret: str, scopes: tuple[str, ...]) -> Workspace:
-    token = _post(
+def request_token(client_id: str, client_secret: str, scopes: tuple[str, ...]) -> tuple[str, int]:
+    """Return an app access token and the seconds it lasts."""
+    answer = _post(
         McpConfigs.LINEAR_TOKEN_URL,
         data={"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret, "scope": ",".join(scopes)},
-    ).get("access_token")
+    )
+    token, lifetime = answer.get("access_token"), answer.get("expires_in")
     if not _is_text(token):
         raise McpError("Linear returned no access token.")
+    # A lifetime it does not state is taken as none, so the token is not reused.
+    return token, lifetime if isinstance(lifetime, int) else 0
+
+
+def workspace_for_client_credentials(client_id: str, client_secret: str, scopes: tuple[str, ...]) -> Workspace:
+    token, _ = request_token(client_id, client_secret, scopes)
     return _workspace(f"Bearer {token}")
 
 

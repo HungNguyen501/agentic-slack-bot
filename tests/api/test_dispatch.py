@@ -219,3 +219,24 @@ def test_after_channel_content_was_read_only_read_only_tools_are_offered():
     assert "execute_query" in every - read_only
     assert read_only == ToolPolicy.READ_ONLY_TOOLS
     assert every >= ToolPolicy.READ_ONLY_TOOLS
+
+
+def test_mcp_tools_are_admin_only_and_scoped_to_the_bot():
+    with patch("api.dispatch.dispatch_mcp_tool", autospec=True, return_value="ok") as handler:
+        refused = dispatch.dispatch_tool("list_mcp_connections", {}, "UOTHER", frozenset({"UADMIN"}), BOT, "C1", "1.0", SERVICES)
+        allowed = dispatch.dispatch_tool("list_mcp_connections", {}, "UADMIN", frozenset({"UADMIN"}), BOT, "C1", "1.0", SERVICES)
+
+    assert "not authorized" in refused
+    assert allowed == "ok"
+    handler.assert_called_once_with("list_mcp_connections", {}, "UADMIN", BOT.bot_id)
+
+
+def test_linear_tools_go_to_the_service_which_checks_the_grant_and_never_for_a_scheduled_run():
+    with patch("api.dispatch.mcp_tools", autospec=True) as tools:
+        tools.call.return_value = "ENG-1"
+        asked = dispatch.dispatch_tool("linear__get_issue", {"id": "ENG-1"}, "U1", frozenset(), BOT, "C1", "1.0", SERVICES)
+        scheduled = dispatch.dispatch_tool("linear__get_issue", {}, None, frozenset(), BOT, "C1", "1.0", SERVICES)
+
+    assert asked == "ENG-1"
+    assert "can't use Linear" in scheduled
+    tools.call.assert_called_once_with(BOT.bot_id, frozenset(), "U1", "C1", "1.0", "linear__get_issue", {"id": "ENG-1"})

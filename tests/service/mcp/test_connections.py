@@ -124,3 +124,10 @@ def test_add_refuses_scopes_for_an_api_key(db, linear):
         connections.add("eng", BOT, "api_key", "lin_api_x", scopes=("read",))
 
     db.add.assert_not_called()
+
+
+def test_list_owned_leaves_out_other_bots_connections(db):
+    other = McpConnection("other", "api_key", "another-bot", "org-1", "Eng")
+    db.list_all.return_value = [STORED, other]
+
+    assert connections.list_owned(BOT) == [STORED]

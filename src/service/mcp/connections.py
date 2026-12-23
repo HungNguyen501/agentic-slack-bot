@@ -86,3 +86,8 @@ def delete(name: str) -> None:
 
 def list_all() -> list[McpConnection]:
     return mcp_connections.list_all()
+
+
+def list_owned(bot_id: str) -> list[McpConnection]:
+    """The connections this bot owns. Another bot's are not this bot's admins' business."""
+    return [c for c in mcp_connections.list_all() if c.owner_bot_id == bot_id]

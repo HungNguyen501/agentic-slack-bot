@@ -31,7 +31,7 @@ def test_a_database_error_does_not_repeat_the_secret():
 
 
 def test_delete_removes_the_vault_secret():
-    with connected(fetchone={"secret_id": "s-1"}) as cur:
+    with connected(fetchone={"secret_id": "s-1", "token_secret_id": None}) as cur:
         assert mcp_connections.delete("eng") is True
 
     sql, params = cur.execute.call_args.args

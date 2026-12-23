@@ -3,3 +3,7 @@
 
 class McpError(Exception):
     """A connection could not be read, verified or changed."""
+
+
+class McpAuthError(McpError):
+    """The server did not accept the token."""

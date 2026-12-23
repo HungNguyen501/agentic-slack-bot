@@ -61,7 +61,7 @@ class AgentTool:
     name: str
     description: str
     parameters: dict
-    category: Literal["core", "schedule", "data_access", "pr_reminder", "dataset_sync", "characters", "channel_analysis", "bot_settings"] = "core"
+    category: Literal["core", "schedule", "data_access", "pr_reminder", "dataset_sync", "characters", "channel_analysis", "bot_settings", "mcp_admin"] = "core"
 
     def to_openai_schema(self) -> dict:
         # Responses API tools are flat (no nested "function" key) and default to strict=True,
@@ -627,6 +627,51 @@ class AgentConfigs:
                 },
             },
             category="bot_settings",
+        ),
+        AgentTool(
+            name="list_mcp_connections",
+            description=(
+                "List the MCP (Model Context Protocol) connections this bot owns or was granted, such as Linear: name, workspace, credential type, status "
+                "and which bots may use it. Use it when asked to show or list MCP connections, 'mcp conns' or Linear connections. Admin-only. It never "
+                "shows a secret. Connections are added and removed by an operator with make commands, not in chat."
+            ),
+            parameters={"type": "object", "properties": {}},
+            category="mcp_admin",
+        ),
+        AgentTool(
+            name="grant_mcp_access",
+            description=(
+                "Let a bot read through an MCP connection this bot owns. Admin-only. Grants to this bot unless another bot's Slack app id is given. "
+                "Ask which connection when it isn't clear. Use audience 'channels' only when the admin says other people may use it, and name the channels."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "connection": {"type": "string", "description": "The connection's name."},
+                    "audience": {
+                        "type": "string",
+                        "enum": ["admins", "channels"],
+                        "description": "admins (default): the bot's admins only. channels: anyone in the listed channels.",
+                    },
+                    "channel_ids": {"type": "array", "items": {"type": "string"}, "description": "Slack channel IDs that limit the grant."},
+                    "bot_app_id": {"type": "string", "description": "Slack app id of another bot to grant. Omit for this bot."},
+                },
+                "required": ["connection"],
+            },
+            category="mcp_admin",
+        ),
+        AgentTool(
+            name="revoke_mcp_access",
+            description="Take away a bot's access to an MCP connection. Admin-only. This bot's own access unless another bot's Slack app id is given.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "connection": {"type": "string", "description": "The connection's name."},
+                    "bot_app_id": {"type": "string", "description": "Slack app id of another bot. Omit for this bot."},
+                },
+                "required": ["connection"],
+            },
+            category="mcp_admin",
         ),
     )
 

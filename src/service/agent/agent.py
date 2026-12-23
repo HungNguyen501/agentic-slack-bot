@@ -8,15 +8,17 @@ from typing import NamedTuple
 
 from domain.access_control.configs import AccessControlConfigs
 from domain.agent.ports import ToolRunner
-from domain.agent.tools import ToolPolicy, UnattendedRun, get_agent_tools, tool_category
+from domain.agent.tools import ToolPolicy, UnattendedRun, get_agent_tools, is_read_only, is_untrusted_content, tool_category
 from domain.bots.models import BotConfig
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.read_scope import ReadScope
 from domain.characters.models import Character
 from domain.characters.persona import build_voice_block
+from domain.mcp.configs import McpConfigs
 from infra.cache.chat_history import load_history, save_history
 from infra.clients import openai_client
 from service.characters import CharacterService
+from service.mcp import tools as mcp_tools
 from service.skills.loader import load_system_prompt
 from shared.configs import AgentConfigs, Configs
 
@@ -86,7 +88,7 @@ class _ReadGuard:
 
     def _refusal(self, tool_name: str, args: dict) -> str | None:
         """Why the call may not run, or None."""
-        if self.read_content and tool_name not in ToolPolicy.READ_ONLY_TOOLS:
+        if self.read_content and not is_read_only(tool_name):
             return AgentLoopConfigs.READ_ONLY_REFUSAL_MESSAGE
         if tool_name in ChannelAnalysisConfigs.CHANNEL_TOOLS and not self._trusting and not self._scope.permits(args.get("channel")):
             return AgentLoopConfigs.CHANNEL_OUT_OF_SCOPE_MESSAGE
@@ -102,7 +104,7 @@ class _ReadGuard:
                 self._scope.trust_resolved(result)
         if tool_name not in ChannelAnalysisConfigs.CHANNEL_TOOLS and tool_name not in ToolPolicy.ADMIN_AUTHORED_TOOLS:
             self._trusting = False
-        if tool_name in ToolPolicy.UNTRUSTED_CONTENT_TOOLS:
+        if is_untrusted_content(tool_name):
             self.read_content = True
             self._trusting = False
 
@@ -280,13 +282,18 @@ def run_agent(
     # permissions for this request rather than echoing a prior refusal from history.
     messages.append({"role": "user", "content": f"{_authorization_note(user_id, admin_users, unattended)}\n{_request_context(channel, thread_ts)}{question}"})
 
+    # Linear tools are offered only to a person, when the bot's Linear skill is loaded and a grant admits them here.
+    linear_tools = []
+    if McpConfigs.SKILL_NAME in prompt.loaded and user_id is not None and unattended is None:
+        linear_tools = mcp_tools.offered_tools(bot.bot_id, admin_users, user_id, channel)
+
     guard = _ReadGuard(question, channel, history, user_id)
     for _ in range(10):
         response = openai_client.create_response(
             model=AgentConfigs.GPT_MODEL,
             instructions=instructions,
             input=messages,
-            tools=get_agent_tools(read_only=guard.read_content),
+            tools=[*get_agent_tools(read_only=guard.read_content), *linear_tools],
             reasoning_effort=AgentConfigs.REASONING_EFFORT,
         )
         tool_calls = [item for item in response.output if item.type == "function_call"]

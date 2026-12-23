@@ -19,6 +19,7 @@ Questions you WILL answer:
 - GPT/AI platform user access — which tables a user can see, which users can access a table
 - Managing scheduled Slack reports — listing, adding, updating, or removing automated scheduled questions (admin users only)
 - Requesting data access — a new row filter, scope permission, or other access request (any user)
+- Linear issues, projects, cycles and teams, and who may use this bot's Linear connections
 
 Questions you will NOT answer:
 - Business analytics on actual data (e.g. revenue, customer counts, sales trends)

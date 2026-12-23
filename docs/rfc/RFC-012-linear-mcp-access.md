@@ -263,6 +263,8 @@ Not reviewed. PRD-009 must be `Approved` before this can be `Accepted`.
 ## 11. Implementation notes
 
 - 2026-12-23: V27 and the make commands (section 4.4) were written before this RFC was accepted, at hungnguyen's request. Nothing else is built.
+- 2026-12-23: the admin tool `list_mcp_connections` was added (names and workspaces of the calling bot's own connections). Grants are not built, so it shows no grant.
+- 2026-12-23: read-only access was built at hungnguyen's request (V28, grant and revoke tools, the MCP client, the `linear` skill). Differences from this document: a skill does not yet list the tools it may use, so a grant gives every tool of the read-only endpoint (PRD-009 FR-6 is only partly met); grants have no read/write level; the connection argument is `mcp_connection`; the audit log stores the connection's name; no lock around token requests, since tokens with the same scopes coexist; a mention holding a Linear credential is not yet refused (AC-3). Writes and `confirm action` are not built. Checked against a stand-in MCP server, not against Linear.
 
 ## 12. Revision log
 

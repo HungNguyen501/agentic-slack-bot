@@ -6,10 +6,12 @@ from api.bots import dispatch_bot_settings_tool
 from api.channel_analysis import dispatch_channel_analysis_tool
 from api.characters import dispatch_character_tool
 from api.dataset_sync import dispatch_dataset_sync_tool
+from api.mcp import dispatch_mcp_tool
 from api.pr_reminders import dispatch_pr_reminder_tool
 from api.schedules import dispatch_schedule_tool
 from domain.agent.tools import UnattendedRun, tool_category
 from domain.bots.models import BotConfig
+from domain.mcp.configs import McpConfigs
 from domain.schedules.ports import ScheduleRepository
 from service import databricks_tools
 from service.access_control.request_form import DataAccessFormService
@@ -17,6 +19,7 @@ from service.bots.settings import BotSettingsService
 from service.channel_analysis.service import ChannelAnalysisService
 from service.characters import CharacterService
 from service.dataset_sync import DatasetSyncService
+from service.mcp import tools as mcp_tools
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,16 @@ def dispatch_tool(
         if user_id not in admin_users:
             return "You are not authorized to change this bot's settings."
         return dispatch_bot_settings_tool(name, args, user_id, bot, services.bot_settings)
+
+    if tool_category(name) == "mcp_admin":
+        if user_id not in admin_users:
+            return "You are not authorized to manage MCP connections."
+        return dispatch_mcp_tool(name, args, user_id, bot.bot_id)
+
+    if name.startswith(McpConfigs.TOOL_PREFIX):
+        if user_id is None:
+            return "Scheduled runs can't use Linear."
+        return mcp_tools.call(bot.bot_id, admin_users, user_id, channel, thread_ts, name, args)
 
     if tool_category(name) == "channel_analysis":
         requester = user_id

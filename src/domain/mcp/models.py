@@ -18,3 +18,18 @@ class McpConnection:
     status: str = "active"
     client_id: str | None = None
     scopes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class McpGrant:
+    connection_name: str
+    bot_id: str
+    audience: str
+    channel_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class McpTool:
+    name: str
+    description: str
+    input_schema: dict
