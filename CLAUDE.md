@@ -126,6 +126,7 @@ make compose-down-clean  # + remove volumes
 make db-migrate       # apply pending Flyway migrations in src/infra/db/migrations/ (reads SUPABASE_DB_URL)
 make db-migrate-info  # show applied/pending migration status
 make skills-sync      # replace the Supabase agent_skills table with src/resources/skills/ (reads SUPABASE_DB_URL)
+make mcp-secret-push MCP_NAME=<name> MCP_BOT=<bot id>   # add a Linear credential (hidden prompt); also mcp-secret-update / -delete / -list (RFC-012)
 
 docker compose logs -f receiver   # tail service logs
 docker compose logs -f worker
@@ -184,6 +185,9 @@ Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXT
 
 **Supabase `agent_skills` table** — the skill files copied into the database by `make skills-sync` (`name` PK, `filename`, `always`, `description`, `body`); workspace-wide, replaced whole on each sync.
 
+**Supabase `mcp_connections` table** (V27, [RFC-012](docs/rfc/RFC-012-linear-mcp-access.md)) — named Linear credentials, written only by the `make mcp-secret-*` commands; no runtime service reads it yet:
+- `name` (unique), `server`, `auth_type` (`api_key` / `client_credentials`), `owner_bot_id`, `secret_id` (Vault; the value is never in the table), `client_id`, `scopes`, `status`, `external_workspace_id`, `external_workspace_name`
+
 **Supabase `synced_datasets` table** — reference data copied from Databricks, shared across all bots (see `.claude/rules/architecture.md` "Synced Datasets"):
 - `dataset text` (PK), `description`, `source_sql` (read-only Databricks query), `enabled`, `column_names text[]`, `synced_rows jsonb` (last good snapshot, replaced whole), `row_count`, `last_synced_at`, `last_status` (`ok` / `error`), `last_error`
 - Seeded by V11 with `store_locations` and `row_filter_tags`; both must be synced once after the first deploy or the data access form refuses to open.
@@ -227,6 +231,7 @@ src/
     tasks.py                 # RQ task definitions (mentions, schedules, access request submission) — thin shell over service/
     wiring.py                # Composition root: builds the adapters + use cases, the `ToolServices` and the `ToolDispatcher` the agent loop runs its tools through
     seed_characters.py       # `python -m worker.seed_characters`, run at worker start (entrypoint.sh)
+    mcp_secrets.py           # `python -m worker.mcp_secrets`, run by `make mcp-secret-*`: add / re-key / delete / list MCP credentials
   scheduler/
     app.py                   # Cron polling loop
     wiring.py                # Composition root: the schedule repository
@@ -252,6 +257,7 @@ src/
     characters.py            # CharacterService: pick for a feature or skills, list, add, update, remove, seed
     channel_analysis/        # service.py (ChannelAnalysisService: check_access, read with window / filter / paging, read_file, analyze), extraction_run.py (runs the extraction model over the chunks in parallel and counts the outcomes; knows nothing of Slack)
     bots/                    # settings.py (BotSettingsService: get / update the thinking animation), thinking.py (ThinkingService: posts the placeholder and animates it behind the `ThinkingMessages` port, with the per-process update throttle)
+    mcp/                     # connections.py: check a Linear credential, then store, replace or delete it
 
   domain/                    # Pure: models, errors, ports (Protocols), rules, each feature's configs class. No I/O, no SDK
     agent/                   # tools.py (the tool schemas offered, `ToolPolicy`, `UnattendedRun`), ports.py (`ToolRunner`)
@@ -259,14 +265,15 @@ src/
     access_control/          # configs.py (AccessControlConfigs: form limits, repo paths, PR template, patterns, wording), access_request_options.py (FormOptions from the synced datasets; Redis key of the snapshot), access_request_button.py (the button's `value` and blocks), access_request_submission.py (VerifiedAccessRequest), access_control_rules.py (renders rules_v2.yaml / service_principals.yaml entries, reads them), rule_edits.py (upsert a request's groups and tags into its rule and take them off again, as text edits), rules_yaml.py (the one safe reader of a rules text), repo_settings.py (`DataPlatformRepo`: parses the skill's `config` block), access_request_pr.py (fills the data-platform PR template), cancel_plan.py (what a cancel does, pure), request_review.py (the review model's input from the facts and the bounds on its answer, pure; what to look for is the skill), emails.py, ticket_ids.py, errors.py
     pr_reminders/            # configs.py (PrRemindersConfigs: patterns, GraphQL fields, pacing, wording), pr_links.py, queries.py (GitHub GraphQL query + parser), status.py (reviewDecision -> bucket), message.py (picks and fills in the reminder templates; the only live mentions are the validated user IDs it is given), limits.py (cron interval, expiry, timezone, mention parsing, ReminderRequestError), models.py (ScheduleRequest)
     bots/                    # BotConfig (with its `BotSettings`), BotSettingsChange / ThinkingChange, BotRepository port, errors, configs.py (BotsConfigs), thinking.py (emoji shortcode rule)
+    mcp/                     # McpConfigs, McpConnection / Workspace, McpError
     schedules/               # Schedule / AddedReminder / AddedDatasetSync models, ScheduleRepository port, rules
     dataset_sync/            # configs.py (DatasetSyncConfigs: row cap, minimum interval, shrink guard), models, errors, ports (DatasetRepository, DatasetReader, DatasetFetcher, FailureNotifier)
     characters/              # configs.py (CharactersConfigs), Character / CharacterChanges (`apply_to` holds the update's merge rules) / CharacterOverview / RemovedCharacter / SeedResult, ports (CharacterRepository, CharacterSource, KnownSkills, ThreadCharacterStore), validation (pure; run on every read), persona (the fixed `## Voice` block)
     channel_analysis/        # models, configs (`ChannelAnalysisConfigs`: every constant of the feature, among them `ACCESS_MESSAGES`), errors, ports (ChannelHistory, ChannelFiles, ExtractionModel), extraction (the pure side of analyze_channel: spec checks, chunk packing, the prompt, record checks, counting), reference (channel ID / link / name parsing), file_pages (page cutting), read_scope
 
   infra/                     # Everything that leaves the process, by technology
-    db/                      # Supabase (Postgres, psycopg): migrations/ (Flyway SQL, applied via `make db-migrate`), connection.py, bots.py (registry; token + signing secret from Vault), schedules.py (CRUD, atomic reminder / dataset-sync inserts), datasets.py (registry + snapshots; get_rows is what other features read), characters.py, known_skills.py, agent_skills.py, access_requests.py, access_request_categories.py, service_principals.py
-    clients/                 # Generic clients: slack.py (Web API: messages, history / replies / channel info / members / files reads, size-capped file download, modal views, mrkdwn chunking), github.py (REST primitives for 100xteam-ai/vireox-data-platform + a GraphQL call), openai_client.py (shared client + Chat Completions / Responses wrappers), databricks/ (client, sql: SELECT-only Statement API with run_query capped and Slack-formatted and fetch_rows for dataset sync, jobs, scim, service_principal_secrets: create a secret, secrets: write to a scope)
+    db/                      # Supabase (Postgres, psycopg): migrations/ (Flyway SQL, applied via `make db-migrate`), connection.py, bots.py (registry; token + signing secret from Vault), schedules.py (CRUD, atomic reminder / dataset-sync inserts), datasets.py (registry + snapshots; get_rows is what other features read), characters.py, known_skills.py, agent_skills.py, access_requests.py, access_request_categories.py, service_principals.py, mcp_connections.py (secrets in Vault)
+    clients/                 # Generic clients: linear.py (which workspace a credential opens), slack.py (Web API: messages, history / replies / channel info / members / files reads, size-capped file download, modal views, mrkdwn chunking), github.py (REST primitives for 100xteam-ai/vireox-data-platform + a GraphQL call), openai_client.py (shared client + Chat Completions / Responses wrappers), databricks/ (client, sql: SELECT-only Statement API with run_query capped and Slack-formatted and fetch_rows for dataset sync, jobs, scim, service_principal_secrets: create a secret, secrets: write to a scope)
                              # ... and the adapters built on them: access_control_lookups.py (read-only lookups behind the advisory notes, incl. the synced rows), openai_access_review.py (the review model call), slack_thinking.py, slack_notifier.py, slack_history.py (Slack errors -> ChannelAccessError), slack_files.py, message_text.py (blocks / attachments / rich text -> text), openai_extraction.py, databricks_fetcher.py
     cache/                   # redis_client.py (shared Redis client), chat_history.py (per-thread conversation history), redis_thread_characters.py
     files/                   # file_kinds.py, file_parser.py + file_text.py + html_text.py (CSV / text / HTML / PDF / Excel; PDF, Excel and HTML are parsed in a limited child process), character_file_format.py + character_files_source.py (the seed files)

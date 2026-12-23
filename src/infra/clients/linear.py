@@ -1,0 +1,45 @@
+"""Linear: find out which workspace a credential opens, which also proves that it works."""
+import httpx
+
+from domain.mcp.configs import McpConfigs
+from domain.mcp.errors import McpError
+from domain.mcp.models import Workspace
+
+
+def _post(url: str, **kwargs) -> dict:
+    """POST and return the JSON object. An error names only the status: a request or response body could hold the credential."""
+    try:
+        response = httpx.post(url, timeout=McpConfigs.HTTP_TIMEOUT_SECONDS, **kwargs)
+        response.raise_for_status()
+        return response.json()
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status == 429 or status >= 500:
+            raise McpError(f"Linear is unavailable or rate limiting (HTTP {status}); try again.") from None
+        raise McpError(f"Linear refused the credential (HTTP {status}).") from None
+    except (httpx.HTTPError, ValueError) as exc:
+        raise McpError(f"Could not reach Linear ({type(exc).__name__}).") from None
+
+
+def workspace_for_api_key(api_key: str) -> Workspace:
+    # A personal API key goes in Authorization as it is, without "Bearer".
+    return _workspace(api_key)
+
+
+def workspace_for_client_credentials(client_id: str, client_secret: str, scopes: tuple[str, ...]) -> Workspace:
+    token = _post(
+        McpConfigs.LINEAR_TOKEN_URL,
+        data={"grant_type": "client_credentials", "scope": ",".join(scopes)},
+        auth=(client_id, client_secret),
+    ).get("access_token")
+    if not token:
+        raise McpError("Linear returned no access token.")
+    return _workspace(f"Bearer {token}")
+
+
+def _workspace(authorization: str) -> Workspace:
+    answer = _post(McpConfigs.LINEAR_GRAPHQL_URL, json={"query": "{ organization { id name } }"}, headers={"Authorization": authorization})
+    organization = (answer.get("data") or {}).get("organization")
+    if not organization:
+        raise McpError("Linear did not say which workspace the credential belongs to.")
+    return Workspace(organization["id"], organization["name"])

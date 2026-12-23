@@ -101,7 +101,7 @@ allow_indirect_imports = true
 [[tool.importlinter.contracts]]
 name = "Entry points reach infra only through their composition root"
 type = "forbidden"
-source_modules = ["receiver.app", "worker.tasks", "worker.seed_characters", "scheduler.app"]
+source_modules = ["receiver.app", "worker.tasks", "worker.seed_characters", "worker.mcp_secrets", "scheduler.app"]
 forbidden_modules = ["infra"]
 allow_indirect_imports = true
 # Known deviations, each to be fixed by moving the call behind a service (see .claude/rules/layered-architecture.md "Existing code"):

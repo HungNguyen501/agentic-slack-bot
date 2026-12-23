@@ -23,6 +23,23 @@ skills-sync:
 	@if [ -z "$$SUPABASE_DB_URL" ] && [ -f ./.env ]; then set -a; . ./.env; set +a; fi; \
 		PYTHONPATH=src uv run python -m service.skills.sync
 
+# MCP credentials (RFC-012). The secret is asked for on a hidden prompt (or piped on stdin), never passed as a make variable.
+# The MCP_* variables reach the recipe through the environment, so they are not expanded into the shell text. The prefix keeps an
+# unrelated exported variable (CLIENT_ID, YES, ...) from being taken as one.
+MCP_SECRET = if [ -z "$$SUPABASE_DB_URL" ] && [ -f ./.env ]; then set -a; . ./.env; set +a; fi; PYTHONPATH=src uv run python -m worker.mcp_secrets
+
+mcp-secret-push:
+	@$(MCP_SECRET) push --name="$$MCP_NAME" --bot="$$MCP_BOT" --type="$${MCP_TYPE:-api_key}" --client-id="$$MCP_CLIENT_ID" --scopes="$$MCP_SCOPES"
+
+mcp-secret-update:
+	@$(MCP_SECRET) update --name="$$MCP_NAME"
+
+mcp-secret-delete:
+	@$(MCP_SECRET) delete --name="$$MCP_NAME" --yes="$$MCP_YES"
+
+mcp-secret-list:
+	@$(MCP_SECRET) list
+
 lint-sql:
 	@sqlfluff lint src/infra/db/migrations/
 
@@ -83,6 +100,12 @@ help:
 	@echo "Agent skills:"
 	@echo "  make skills-sync             Replace the Supabase agent_skills table with src/resources/skills/"
 	@echo "                                 (SUPABASE_DB_URL from the env or .env; CI runs it on merge)"
+	@echo ""
+	@echo "MCP credentials (stored in Supabase Vault; SUPABASE_DB_URL from the env or .env):"
+	@echo "  make mcp-secret-push   MCP_NAME=<name> MCP_BOT=<bot id> [MCP_TYPE=client_credentials MCP_CLIENT_ID=<id> MCP_SCOPES=read,write]"
+	@echo "  make mcp-secret-update MCP_NAME=<name>         Replace the secret (same Linear workspace)"
+	@echo "  make mcp-secret-delete MCP_NAME=<name> [MCP_YES=1] Delete the connection and its secret"
+	@echo "  make mcp-secret-list                       List connections (no secrets)"
 	@echo ""
 	@echo "Image publishing:"
 	@echo "  make docker-login         docker login -u hungwnguyen"

@@ -1,0 +1,63 @@
+from functools import partial
+
+import psycopg
+import pytest
+
+from domain.mcp.errors import McpError
+from domain.mcp.models import McpConnection
+from infra.db import mcp_connections
+from tests.support.db import fake_connect
+
+connected = partial(fake_connect, "infra.db.mcp_connections.connect")
+CONNECTION = McpConnection("eng", "api_key", "bot-1", "org-1", "Eng")
+
+
+def test_add_puts_the_secret_in_vault():
+    with connected() as cur:
+        mcp_connections.add(CONNECTION, "lin_api_x")
+
+    sql, params = cur.execute.call_args.args
+    assert "vault.create_secret(%(secret)s" in sql
+    assert params["secret"] == "lin_api_x"
+
+
+def test_a_database_error_does_not_repeat_the_secret():
+    with connected() as cur:
+        cur.execute.side_effect = psycopg.DataError("bad value lin_api_x")
+        with pytest.raises(McpError) as caught:
+            mcp_connections.add(CONNECTION, "lin_api_x")
+
+    assert "lin_api_x" not in str(caught.value)
+
+
+def test_delete_removes_the_vault_secret():
+    with connected(fetchone={"secret_id": "s-1"}) as cur:
+        assert mcp_connections.delete("eng") is True
+
+    sql, params = cur.execute.call_args.args
+    assert "DELETE FROM vault.secrets" in sql
+    assert params == ("s-1",)
+
+
+def test_update_secret_of_unknown_connection():
+    with connected(fetchone=None) as cur:
+        assert mcp_connections.update_secret("eng", "lin_api_x") is False
+
+    assert cur.execute.call_count == 1
+
+
+def test_get_maps_the_row():
+    row = {
+        "name": "eng", "auth_type": "api_key", "owner_bot_id": "bot-1", "external_workspace_id": "org-1",
+        "external_workspace_name": "Eng", "status": "active", "client_id": None, "scopes": [],
+    }
+    with connected(fetchone=row):
+        assert mcp_connections.get("eng") == CONNECTION
+
+
+@pytest.mark.parametrize("read", [lambda: mcp_connections.get("eng"), mcp_connections.list_all])
+def test_a_failed_read_is_an_mcp_error(read):
+    with connected() as cur:
+        cur.execute.side_effect = psycopg.OperationalError("down")
+        with pytest.raises(McpError, match="OperationalError"):
+            read()
