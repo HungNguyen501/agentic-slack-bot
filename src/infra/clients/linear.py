@@ -29,8 +29,7 @@ def workspace_for_api_key(api_key: str) -> Workspace:
 def workspace_for_client_credentials(client_id: str, client_secret: str, scopes: tuple[str, ...]) -> Workspace:
     token = _post(
         McpConfigs.LINEAR_TOKEN_URL,
-        data={"grant_type": "client_credentials", "scope": ",".join(scopes)},
-        auth=(client_id, client_secret),
+        data={"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret, "scope": ",".join(scopes)},
     ).get("access_token")
     if not token:
         raise McpError("Linear returned no access token.")

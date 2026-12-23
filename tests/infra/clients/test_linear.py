@@ -32,7 +32,7 @@ def test_client_credentials_get_a_token_first(post):
 
     linear.workspace_for_client_credentials("abc", "s3cret", ("read", "write"))
 
-    assert post.call_args_list[0].kwargs["data"]["scope"] == "read,write"
+    assert post.call_args_list[0].kwargs["data"] == {"grant_type": "client_credentials", "client_id": "abc", "client_secret": "s3cret", "scope": "read,write"}
     assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer t"}
 
 
