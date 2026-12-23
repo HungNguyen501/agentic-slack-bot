@@ -21,6 +21,15 @@ def _failed(exc: psycopg.Error) -> McpError:
     return McpError(f"The database request failed ({type(exc).__name__}).")
 
 
+def bot_exists(bot_id: str) -> bool:
+    try:
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM bots WHERE id = %s", (bot_id,))
+            return cur.fetchone() is not None
+    except psycopg.Error as exc:
+        raise _failed(exc) from None
+
+
 def get(name: str) -> McpConnection | None:
     try:
         with connect() as conn, conn.cursor() as cur:

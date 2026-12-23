@@ -38,6 +38,8 @@ def check_new(name: str, owner_bot_id: str, auth_type: str, client_id: str | Non
         raise McpError(f"A client id is required for {McpConfigs.CLIENT_CREDENTIALS} and not allowed otherwise.")
     if scopes and auth_type == McpConfigs.API_KEY:
         raise McpError("An API key's permissions are set in Linear, so it takes no scopes.")
+    if not mcp_connections.bot_exists(owner_bot_id):
+        raise McpError(f"No bot has the id {owner_bot_id}.")
     if mcp_connections.get(name):
         raise McpError(f"A connection named {name!r} already exists; use update.")
     if client_id:

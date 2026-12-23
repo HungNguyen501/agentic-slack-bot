@@ -1,3 +1,5 @@
+import getpass
+import warnings
 from unittest.mock import patch
 
 import pytest
@@ -65,3 +67,29 @@ def test_a_refused_change_prints_the_reason(connections, capsys):
     assert mcp_secrets.main(["list"]) == 1
 
     assert "OperationalError" in capsys.readouterr().err
+
+
+def test_a_refused_push_never_asks_for_the_secret(connections):
+    connections.check_new.side_effect = McpError("No bot has the id bot-1.")
+
+    with patch("worker.mcp_secrets._read_secret", autospec=True) as read_secret:
+        assert mcp_secrets.main(["push", "--name", "eng", "--bot", "bot-1"]) == 1
+
+    read_secret.assert_not_called()
+
+
+def test_a_terminal_that_cannot_hide_input_is_refused_before_reading(connections, capsys):
+    typed = []
+
+    def echoing_getpass(prompt):
+        # What getpass does without echo control: warn, then read in the clear.
+        warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning, stacklevel=2)
+        typed.append(prompt)
+        return "lin_api_secret"
+
+    with patch("worker.mcp_secrets.sys.stdin.isatty", return_value=True), patch("worker.mcp_secrets.getpass.getpass", echoing_getpass):
+        assert mcp_secrets.main(["update", "--name", "eng"]) == 1
+
+    assert typed == []
+    connections.update.assert_not_called()
+    assert "can't hide" in capsys.readouterr().err

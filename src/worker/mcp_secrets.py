@@ -5,6 +5,7 @@ The secret is read from a hidden prompt, or from stdin when it is piped, never f
 import argparse
 import getpass
 import sys
+import warnings
 from urllib.parse import urlparse
 
 from domain.mcp.configs import McpConfigs
@@ -14,9 +15,16 @@ from shared.configs import Configs
 
 
 def _read_secret() -> str:
-    if sys.stdin.isatty():
-        return getpass.getpass("Secret (API key, or OAuth client secret; input hidden): ").strip()
-    return sys.stdin.readline().strip()
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().strip()
+    # When the terminal can't turn echo off, getpass only warns and then reads in the clear. The warning comes first, so raising it
+    # stops before anything is typed.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass("Secret (API key, or OAuth client secret; input hidden): ").strip()
+        except getpass.GetPassWarning:
+            raise McpError("This terminal can't hide what you type. Pipe the secret on stdin instead.") from None
 
 
 def _parser() -> argparse.ArgumentParser:

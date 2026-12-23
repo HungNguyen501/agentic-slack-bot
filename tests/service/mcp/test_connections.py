@@ -14,6 +14,7 @@ STORED = McpConnection("eng", "api_key", BOT, "org-1", "Eng")
 @pytest.fixture
 def db():
     with patch("service.mcp.connections.mcp_connections", autospec=True) as mock:
+        mock.bot_exists.return_value = True
         mock.get.return_value = None
         mock.list_all.return_value = []
         yield mock
@@ -57,6 +58,16 @@ def test_add_refuses_bad_input_without_storing(db, linear, name, bot, auth_type,
     with pytest.raises(McpError):
         connections.add(name, bot, auth_type, secret, client_id=client_id)
 
+    db.add.assert_not_called()
+
+
+def test_add_refuses_an_unknown_owner_before_calling_linear(db, linear):
+    db.bot_exists.return_value = False
+
+    with pytest.raises(McpError, match="No bot has the id"):
+        connections.add("eng", BOT, "api_key", "lin_api_x")
+
+    linear.workspace_for_api_key.assert_not_called()
     db.add.assert_not_called()
 
 

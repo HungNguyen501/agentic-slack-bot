@@ -61,3 +61,11 @@ def test_a_failed_read_is_an_mcp_error(read):
         cur.execute.side_effect = psycopg.OperationalError("down")
         with pytest.raises(McpError, match="OperationalError"):
             read()
+
+
+@pytest.mark.parametrize("row, exists", [({"?column?": 1}, True), (None, False)])
+def test_bot_exists(row, exists):
+    with connected(fetchone=row) as cur:
+        assert mcp_connections.bot_exists("bot-1") is exists
+
+    assert cur.execute.call_args.args[1] == ("bot-1",)
