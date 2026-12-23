@@ -672,115 +672,247 @@ def test_a_failed_refresh_of_the_open_pull_requests_text_does_not_fail_the_appro
     assert "could not refresh the title and body" in caplog.text
 
 
-def test_a_failed_snapshot_write_leaves_the_rule_unpublished_on_an_open_pull_requests_branch():
+SNAPSHOT_PATH = "configs/principals.yaml"
+RULES_PATH = "configs/rules.yaml"
+OPEN_PR = ("https://github.com/o/r/pull/9", 9, "trunk")
+
+
+class _Branch:
+    """The ticket's branch as GitHub holds it: files with a blob sha, and writes that can be refused (`fails`), or land and still raise
+    (`lands_then_fails`), keyed by (path, whether it is the clean-up of a failed approval)."""
+
+    def __init__(self, files):
+        self.files = {path: (text, f"blob-{n}") for n, (path, text) in enumerate(files.items())}
+        self.writes = []
+        self.fails = {}
+        self.lands_then_fails = {}
+        self._version = 100
+
+    def install(self, gh, pull_request=None):
+        gh.try_get_file.side_effect = lambda repo, path, ref: self.files.get(path)
+        gh.get_file.side_effect = lambda repo, path, ref: self.files[path]
+        gh.update_file.side_effect = self.update_file
+        gh.delete_file.side_effect = self.delete_file
+        gh.find_open_pull_request.return_value = pull_request
+
+    def _write(self, path, message, expected_sha, content):
+        cleanup = "after a failed approval" in message
+        self.writes.append((path, content, expected_sha, cleanup))
+        if (path, cleanup) in self.fails:
+            raise self.fails[(path, cleanup)]
+        current = self.files.get(path)
+        if expected_sha is not None and (current is None or current[1] != expected_sha):
+            raise httpx.HTTPStatusError("409", request=MagicMock(), response=MagicMock(status_code=409))
+        self._version += 1
+        if content is None:
+            self.files.pop(path, None)
+        else:
+            self.files[path] = (content, f"blob-{self._version}")
+        if (path, cleanup) in self.lands_then_fails:
+            raise self.lands_then_fails[(path, cleanup)]
+
+    def update_file(self, repo, path, branch, content, message, expected_sha=None):
+        self._write(path, message, expected_sha, content)
+
+    def delete_file(self, repo, path, branch, message, expected_sha=None):
+        self._write(path, message, expected_sha, None)
+
+    def text(self, path):
+        return self.files[path][0] if path in self.files else None
+
+
+def _publish(branch, snapshot="snapshot", pull_request=None, creation=None):
+    """Run the approval against the fake branch; the exception it raised in place of the url, and the patched client."""
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        gh.get_file.return_value = ("rules:\n", "sha")
-        gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/9", 9, "trunk")
-        gh.try_get_file.return_value = ("old snapshot", "blob")
-        gh.update_file.side_effect = httpx.ConnectError("down")
-
-        with pytest.raises(httpx.ConnectError):
-            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
-
-    assert [c.args[1] for c in gh.update_file.call_args_list] == ["configs/principals.yaml"]
+        branch.install(gh, pull_request)
+        gh.create_pull_request.return_value = OPEN_PR[0]
+        gh.create_pull_request.side_effect = creation
+        try:
+            return data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, snapshot, "title", "body"), gh
+        except Exception as exc:
+            return exc, gh
 
 
-def _rule_write_fails(gh, restore_error=None):
-    gh.get_file.return_value = ("rules:\n", "sha")
-    gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/9", 9, "trunk")
-    gh.try_get_file.return_value = ("old snapshot", "blob")
+def _files(snapshot="old snapshot"):
+    files = {RULES_PATH: "rules:\n"}
+    if snapshot is not None:
+        files[SNAPSHOT_PATH] = snapshot
+    return _Branch(files)
 
-    def update_file(repo, path, branch, content, message, **kwargs):
-        if path == "configs/rules.yaml":
-            raise httpx.ConnectError("conflict")
-        if "Restore" in message and restore_error:
-            raise restore_error
 
-    gh.update_file.side_effect = update_file
+NEW_RULES = "rules:\n" + format_rules_entry(JANE)
+
+
+def test_a_failed_snapshot_write_leaves_the_rule_unpublished_on_an_open_pull_requests_branch():
+    branch = _files()
+    branch.fails[(SNAPSHOT_PATH, False)] = httpx.ConnectError("down")
+
+    result, _ = _publish(branch, pull_request=OPEN_PR)
+
+    assert isinstance(result, httpx.ConnectError)
+    assert [w[0] for w in branch.writes] == [SNAPSHOT_PATH]
+    assert branch.text(RULES_PATH) == "rules:\n"
+
+
+def test_the_snapshot_is_written_against_the_version_that_was_read():
+    branch = _files()
+
+    _publish(branch, pull_request=OPEN_PR)
+
+    assert branch.writes[0][2] == "blob-1"
 
 
 def test_a_snapshot_written_before_a_failed_rule_write_is_put_back_on_the_branch():
-    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        _rule_write_fails(gh)
+    branch = _files()
+    branch.fails[(RULES_PATH, False)] = httpx.ConnectError("conflict")
 
-        with pytest.raises(httpx.ConnectError):
-            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+    result, _ = _publish(branch, pull_request=OPEN_PR)
 
-    written = [(c.args[1], c.args[3]) for c in gh.update_file.call_args_list]
-    assert written == [
-        ("configs/principals.yaml", "snapshot"),
-        ("configs/rules.yaml", "rules:\n" + format_rules_entry(JANE)),
-        ("configs/principals.yaml", "old snapshot"),
-    ]
+    assert isinstance(result, httpx.ConnectError)
+    assert branch.text(SNAPSHOT_PATH) == "old snapshot"
+    assert branch.text(RULES_PATH) == "rules:\n"
 
 
-def test_a_failed_restore_of_the_snapshot_does_not_hide_the_failure_of_the_rule_write(caplog):
-    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        _rule_write_fails(gh, restore_error=httpx.ReadTimeout("slow"))
+def test_a_rule_write_that_landed_and_still_raised_is_taken_back_too():
+    branch = _files()
+    branch.lands_then_fails[(RULES_PATH, False)] = httpx.ReadTimeout("slow")
 
-        with pytest.raises(httpx.ConnectError):
-            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+    result, _ = _publish(branch, pull_request=OPEN_PR)
 
+    assert isinstance(result, httpx.ReadTimeout)
+    assert branch.text(RULES_PATH) == "rules:\n"
+    assert branch.text(SNAPSHOT_PATH) == "old snapshot"
+
+
+def test_a_snapshot_write_that_landed_and_still_raised_is_taken_back():
+    branch = _files()
+    branch.lands_then_fails[(SNAPSHOT_PATH, False)] = httpx.ReadTimeout("slow")
+
+    result, _ = _publish(branch, pull_request=OPEN_PR)
+
+    assert isinstance(result, httpx.ReadTimeout)
+    assert branch.text(SNAPSHOT_PATH) == "old snapshot"
+    assert branch.text(RULES_PATH) == "rules:\n"
+
+
+def test_a_failed_restore_does_not_hide_the_failure_of_the_rule_write(caplog):
+    branch = _files()
+    branch.fails[(RULES_PATH, False)] = httpx.ConnectError("conflict")
+    branch.fails[(SNAPSHOT_PATH, True)] = httpx.ReadTimeout("slow")
+
+    result, _ = _publish(branch, pull_request=OPEN_PR)
+
+    assert isinstance(result, httpx.ConnectError)
     assert "could not restore configs/principals.yaml" in caplog.text
 
 
 def test_a_snapshot_that_already_held_the_new_content_is_not_rewritten_when_the_rule_write_fails():
-    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        _rule_write_fails(gh)
-        gh.try_get_file.return_value = ("snapshot", "blob")
+    branch = _files(snapshot="snapshot")
+    branch.fails[(RULES_PATH, False)] = httpx.ConnectError("conflict")
 
-        with pytest.raises(httpx.ConnectError):
-            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+    _publish(branch, pull_request=OPEN_PR)
 
-    assert [c.args[1] for c in gh.update_file.call_args_list] == ["configs/rules.yaml"]
-
-
-def _pull_request_creation_fails(gh, snapshot=("old snapshot", "blob")):
-    gh.get_file.return_value = ("rules:\n", "sha")
-    gh.find_open_pull_request.return_value = None
-    gh.try_get_file.return_value = snapshot
-    gh.create_pull_request.side_effect = httpx.ReadTimeout("slow")
+    assert [w[0] for w in branch.writes] == [RULES_PATH]
 
 
 def test_the_rule_and_snapshot_are_put_back_when_the_pull_request_cannot_be_opened():
-    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        _pull_request_creation_fails(gh)
+    branch = _files()
+    result, _ = _publish(branch, creation=httpx.ReadTimeout("slow"))
 
-        with pytest.raises(httpx.ReadTimeout):
-            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
-
-    written = [(c.args[1], c.args[3]) for c in gh.update_file.call_args_list]
-    assert written[2:] == [("configs/rules.yaml", "rules:\n"), ("configs/principals.yaml", "old snapshot")]
+    assert isinstance(result, httpx.ReadTimeout)
+    assert branch.text(RULES_PATH) == "rules:\n"
+    assert branch.text(SNAPSHOT_PATH) == "old snapshot"
 
 
 def test_a_snapshot_the_attempt_created_is_deleted_when_the_pull_request_cannot_be_opened():
-    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        _pull_request_creation_fails(gh, snapshot=None)
+    branch = _files(snapshot=None)
+    result, _ = _publish(branch, creation=httpx.ReadTimeout("slow"))
 
-        with pytest.raises(httpx.ReadTimeout):
-            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
-
-    gh.delete_file.assert_called_once()
-    assert gh.delete_file.call_args.args[1:3] == ("configs/principals.yaml", "govern/CENG-1")
+    assert isinstance(result, httpx.ReadTimeout)
+    assert branch.text(SNAPSHOT_PATH) is None
+    assert branch.text(RULES_PATH) == "rules:\n"
 
 
 def test_a_pull_request_created_despite_a_lost_reply_is_used_and_nothing_is_put_back():
+    branch = _files()
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        _pull_request_creation_fails(gh)
-        gh.find_open_pull_request.side_effect = [None, ("https://github.com/o/r/pull/9", 9, "trunk")]
+        branch.install(gh)
+        gh.create_pull_request.side_effect = httpx.ReadTimeout("slow")
+        gh.find_open_pull_request.side_effect = [None, OPEN_PR]
 
         url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
 
-    assert url == "https://github.com/o/r/pull/9"
-    assert [c.args[1] for c in gh.update_file.call_args_list] == ["configs/principals.yaml", "configs/rules.yaml"]
+    assert url == OPEN_PR[0]
+    assert branch.text(RULES_PATH) == NEW_RULES
+    assert branch.text(SNAPSHOT_PATH) == "snapshot"
 
 
 def test_a_pull_request_that_cannot_be_looked_up_after_a_failed_creation_still_has_the_attempts_files_put_back():
+    branch = _files()
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
-        _pull_request_creation_fails(gh)
+        branch.install(gh)
+        gh.create_pull_request.side_effect = httpx.ReadTimeout("slow")
         gh.find_open_pull_request.side_effect = [None, httpx.ConnectError("down")]
 
         with pytest.raises(httpx.ConnectError):
             data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
 
-    assert [c.args[1] for c in gh.update_file.call_args_list][2:] == ["configs/rules.yaml", "configs/principals.yaml"]
+    assert branch.text(RULES_PATH) == "rules:\n"
+    assert branch.text(SNAPSHOT_PATH) == "old snapshot"
+
+
+def test_a_file_someone_changed_after_the_attempt_wrote_it_is_not_overwritten_by_the_clean_up(caplog):
+    branch = _files()
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        branch.install(gh)
+        gh.find_open_pull_request.return_value = None
+
+        def edited_by_hand(*args, **kwargs):
+            branch.files[RULES_PATH] = ("edited by hand", "blob-hand")
+            raise httpx.ReadTimeout("slow")
+
+        gh.create_pull_request.side_effect = edited_by_hand
+
+        with pytest.raises(httpx.ReadTimeout):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    assert branch.text(RULES_PATH) == "edited by hand"
+    assert branch.text(SNAPSHOT_PATH) == "old snapshot"
+    assert "changed by someone else" in caplog.text
+
+
+def test_the_clean_up_deletes_and_restores_against_the_version_it_found():
+    branch = _files(snapshot=None)
+    _publish(branch, creation=httpx.ReadTimeout("slow"))
+
+    cleanup = [w for w in branch.writes if w[3]]
+    assert all(w[2] is not None for w in cleanup)
+
+
+def test_a_rule_in_the_open_pull_requests_branch_that_holds_every_value_is_published():
+    branch = _files()
+    branch.files[RULES_PATH] = (NEW_RULES, "blob-r")
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        branch.install(gh, OPEN_PR)
+
+        assert data_platform_repo.rule_in_open_pull_request(REPO, "CENG-1", JANE) is True
+
+
+@pytest.mark.parametrize("rules", ["rules:\n", "rules: [unclosed\n"], ids=["no-rule", "unreadable"])
+def test_a_rule_missing_from_or_unreadable_in_the_open_pull_requests_branch_is_not_published(rules):
+    branch = _files()
+    branch.files[RULES_PATH] = (rules, "blob-r")
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        branch.install(gh, OPEN_PR)
+
+        assert data_platform_repo.rule_in_open_pull_request(REPO, "CENG-1", JANE) is False
+
+
+def test_nothing_is_published_while_no_pull_request_is_open():
+    branch = _files()
+    branch.files[RULES_PATH] = (NEW_RULES, "blob-r")
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        branch.install(gh, None)
+
+        assert data_platform_repo.rule_in_open_pull_request(REPO, "CENG-1", JANE) is False
+        gh.get_file.assert_not_called()

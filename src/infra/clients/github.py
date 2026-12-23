@@ -163,13 +163,21 @@ def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, me
     resp.raise_for_status()
 
 
-def delete_file(repo: DataPlatformRepo, path: str, branch: str, message: str) -> None:
-    """Delete a file from `branch` (a single commit); a file that is not there is already deleted."""
-    found = try_get_file(repo, path, branch)
-    if found is None:
-        return
+def delete_file(repo: DataPlatformRepo, path: str, branch: str, message: str, expected_sha: str | None = None) -> None:
+    """Delete a file from `branch` (a single commit); a file that is not there is already deleted.
+
+    Args:
+        expected_sha: The blob sha of the version to delete. GitHub then refuses (409) when the file changed since, instead of deleting the newer
+            version; without it the file's current sha is looked up and used.
+    """
+    sha = expected_sha
+    if sha is None:
+        found = try_get_file(repo, path, branch)
+        if found is None:
+            return
+        sha = found[1]
     resp = httpx.request(
-        "DELETE", f"{_api(repo)}/contents/{path}", headers=_headers(repo), json={"message": message, "sha": found[1], "branch": branch}, timeout=30.0
+        "DELETE", f"{_api(repo)}/contents/{path}", headers=_headers(repo), json={"message": message, "sha": sha, "branch": branch}, timeout=30.0
     )
     resp.raise_for_status()
 

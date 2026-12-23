@@ -223,14 +223,10 @@ def open_data_access_pr(
     written: list[_Written] = []
     try:
         if service_principals_yaml is not None:
-            previous = github.try_get_file(repo, repo.service_principals_path, branch)
-            if _write_snapshot(
-                repo, branch, service_principals_yaml, previous, f"govern: {ticket_id} Update service principals audit snapshot for {verified.user_email}"
-            ):
-                written.append(_Written(repo.service_principals_path, previous[0] if previous else None))
-        rule = _upsert_branch_rule(repo, branch, ticket_id, verified)
-        if rule is not None:
-            written.append(rule)
+            _write_snapshot(
+                repo, branch, service_principals_yaml, f"govern: {ticket_id} Update service principals audit snapshot for {verified.user_email}", written
+            )
+        _upsert_branch_rule(repo, branch, ticket_id, verified, written)
         return _ensure_pull_request(repo, branch, ticket_id, existing, bool(written), pr_title, pr_body)
     except Exception:
         _take_back(repo, branch, ticket_id, written)
@@ -238,20 +234,23 @@ def open_data_access_pr(
 
 
 class _Written(NamedTuple):
-    """A file this attempt wrote on the ticket's branch and what it held before (None: it did not exist)."""
+    """A file this attempt is writing on the ticket's branch: what it held before (None: it did not exist) and what the write puts there. Recorded
+    before the write is sent, since a write can commit and still fail on the way back."""
 
     path: str
     before: str | None
+    after: str
 
 
-def _upsert_branch_rule(repo: DataPlatformRepo, branch: str, ticket_id: str, verified: VerifiedAccessRequest) -> _Written | None:
-    """Upsert the request's rule into the branch's rules file and commit it when the text changed; what it wrote, None when nothing changed."""
+def _upsert_branch_rule(repo: DataPlatformRepo, branch: str, ticket_id: str, verified: VerifiedAccessRequest, written: list[_Written]) -> None:
+    """Upsert the request's rule into the branch's rules file and commit it when the text changed, noting the write in `written` first."""
     current, sha = github.get_file(repo, repo.rules_path, branch)
     upserted = upsert_rule(current, verified)
     if upserted.duplicated:
         log.warning("Ticket %s: %s has a rule with this request's identity that can't be edited; the request was added as another rule", ticket_id, repo.rules_path)
     if upserted.text == current:
-        return None
+        return
+    written.append(_Written(repo.rules_path, current, upserted.text))
     github.update_file(
         repo,
         repo.rules_path,
@@ -260,7 +259,6 @@ def _upsert_branch_rule(repo: DataPlatformRepo, branch: str, ticket_id: str, ver
         f"govern: {ticket_id} Add/ update row filter access rule for {verified.user_email}",
         expected_sha=sha,
     )
-    return _Written(repo.rules_path, current)
 
 
 def _ensure_pull_request(
@@ -291,32 +289,60 @@ def _ensure_pull_request(
         raise
 
 
-def _write_snapshot(repo: DataPlatformRepo, branch: str, content: str, current: tuple[str, str] | None, message: str) -> bool:
-    """Replace the principals snapshot on the branch (`current` is its (text, sha), None when it has none) unless it already holds `content`;
-    whether it wrote."""
+def _write_snapshot(repo: DataPlatformRepo, branch: str, content: str, message: str, written: list[_Written]) -> None:
+    """Replace the principals snapshot on the branch unless it already holds `content`, noting the write in `written` first. Written against the
+    version read, so a change made to the file since is refused, not overwritten."""
+    current = github.try_get_file(repo, repo.service_principals_path, branch)
     if current is not None and current[0] == content:
-        return False
-    github.update_file(repo, repo.service_principals_path, branch, content, message)
-    return True
+        return
+    written.append(_Written(repo.service_principals_path, current[0] if current else None, content))
+    github.update_file(repo, repo.service_principals_path, branch, content, message, expected_sha=current[1] if current else None)
 
 
 def _take_back(repo: DataPlatformRepo, branch: str, ticket_id: str, written: list[_Written]) -> None:
-    """Put the files this attempt wrote back to what they held, last write first (a file that did not exist is deleted). Best effort: the failure
-    being handled goes on, and a file left behind is rewritten by the next request on the ticket."""
+    """Put the files this attempt wrote back to what they held, last write first. Best effort: the failure being handled goes on, and a file left
+    behind is logged (a restore that fails) and rewritten by the next request on the ticket."""
     for item in reversed(written):
         try:
-            if item.before is None:
-                github.delete_file(repo, item.path, branch, f"govern: {ticket_id} Remove {item.path} after a failed approval")
-            else:
-                github.update_file(repo, item.path, branch, item.before, f"govern: {ticket_id} Restore {item.path} after a failed approval")
+            _take_back_file(repo, branch, ticket_id, item)
         except Exception:  # an httpx error can't be named in this layer
             log.exception("Ticket %s: could not restore %s on %s after a failed approval", ticket_id, item.path, branch)
+
+
+def _take_back_file(repo: DataPlatformRepo, branch: str, ticket_id: str, item: _Written) -> None:
+    """Restore one file, only if it still holds what this attempt wrote (a write whose reply was lost may or may not have landed). A file that
+    holds what it held before has nothing to undo; one that holds anything else was changed by someone since, and is left as it is."""
+    found = github.try_get_file(repo, item.path, branch)
+    now = found[0] if found else None
+    if now == item.before:
+        return
+    if found is None or now != item.after:
+        log.error("Ticket %s: %s on %s was changed by someone else since this attempt wrote it; it was not restored", ticket_id, item.path, branch)
+        return
+    if item.before is None:
+        github.delete_file(repo, item.path, branch, f"govern: {ticket_id} Remove {item.path} after a failed approval", expected_sha=found[1])
+    else:
+        github.update_file(repo, item.path, branch, item.before, f"govern: {ticket_id} Restore {item.path} after a failed approval", expected_sha=found[1])
 
 
 def pull_request_state(repo: DataPlatformRepo, pr_number: int) -> str:
     """The state of a pull request: "open", "closed" (not merged) or "merged"."""
     state, merged = github.get_pull_request(repo, pr_number)
     return "merged" if merged else state
+
+
+def rule_in_open_pull_request(repo: DataPlatformRepo, ticket_id: str, verified: VerifiedAccessRequest) -> bool:
+    """Whether the ticket's open pull request already carries every group and tag of the request in a rule with its key: published, so what
+    grants it (the principal and its groups) must not be taken back. False when there is no open pull request or its rules can't be read."""
+    branch = _branch_name(ticket_id)
+    if github.find_open_pull_request(repo, branch) is None:
+        return False
+    content, _ = github.get_file(repo, repo.rules_path, branch)
+    try:
+        found = rule_values(content, verified)
+    except CheckUnavailableError:
+        return False
+    return found is not None and set(verified.groups) <= set(found[0]) and set(verified.tags) <= set(found[1])
 
 
 def granted_by_others(repo: DataPlatformRepo, verified: VerifiedAccessRequest, others: list[VerifiedAccessRequest]) -> bool:

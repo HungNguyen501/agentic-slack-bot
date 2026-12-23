@@ -266,9 +266,25 @@ def _open_pull_request_or_undo(approval: "_Approval", row: AccessRequest, resolv
         # Any other failure before the pull request is known to be open (the principals listing for the snapshot, GitHub): the request stays
         # pending and has no cancel, so what this attempt made usable is taken back, as for a refusal, and the failure goes on to RQ. A failure of
         # the records is not handled this way: the pull request is open by then.
+        if _rule_already_published(approval.repo, row, resolved):
+            raise
         _groups_suffix(row, resolved, added_groups)
         _deactivate_again(row, resolved)
         raise
+
+
+def _rule_already_published(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> bool:
+    """Whether the request's rule is already in the ticket's open pull request, which an earlier attempt opened and then failed to record: the
+    pull request can be merged as it stands, so the principal and groups that make it grant something stay, and a retry records it. A lookup that
+    fails counts as not published: taking access back is the safe side."""
+    try:
+        published = data_platform_repo.rule_in_open_pull_request(repo, row.ticket_id, to_verified(row, resolved.display_name, resolved.principal))
+    except Exception:
+        log.exception("Could not check whether the rule of request %s is already published", row.id)
+        return False
+    if published:
+        log.warning("Request %s failed, but its rule is already in the ticket's open pull request: its principal and groups are kept", row.id)
+    return published
 
 
 def _resolved_identity_refusal(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> str | None:

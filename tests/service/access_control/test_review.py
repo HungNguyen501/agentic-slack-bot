@@ -1,7 +1,5 @@
-from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -22,62 +20,6 @@ from domain.bots.models import BotConfig
 from service.access_control import review
 
 BOT = MagicMock(spec=BotConfig, bot_id="data-nerd")
-
-
-@pytest.fixture(name="world")
-def world_fixture():
-    """Every outside call of an approval, stubbed; the request is a pending service principal one."""
-    names = {
-        "category": "get_access_request_category",
-        "authorized": "channel_authorized",
-        "settings": "data_platform_repo.repo_settings",
-        "find_or_create": "service_principals.find_or_create_service_principal",
-        "add_to_groups": "service_principals.add_to_groups",
-        "remove_from_groups": "service_principals.remove_from_groups",
-        "store_credentials": "service_principal_credentials.store_credentials",
-        "deactivate": "service_principals.deactivate_service_principal",
-        "remember_inactive": "service_principals.remember_inactive",
-        "approved_by_email": "list_approved_for_principal",
-        "list_principals": "service_principals.list_service_principals",
-        "base_emails": "data_platform_repo.base_rule_emails",
-        "preflight_rules_problem": "data_platform_repo.rules_problem_before_principal",
-        "resolved_problem": "data_platform_repo.rules_problem",
-        "refresh_branch": "data_platform_repo.refresh_stale_branch",
-        "open_pr": "data_platform_repo.open_data_access_pr",
-        "approved_on_ticket": "list_approved_access_requests",
-        "mark_provisioned": "mark_provisioned",
-        "replace_urls": "replace_ticket_pr_urls",
-        "record_principal": "record_principal_id",
-        "clear_flag": "clear_provisioned",
-        "closed_urls": "data_platform_repo.closed_pull_request_urls",
-        "check_open_pr": "data_platform_repo.check_open_pull_request",
-        "pr_merged": "data_platform_repo.request_pull_request_merged",
-        "branch_exists": "data_platform_repo.ticket_branch_exists",
-        "branch_lacks_rules": "data_platform_repo.ticket_branch_lacks_rules_file",
-        "set_status": "update_access_request_status",
-        "lock": "decision_lock",
-        "get_request": "get_access_request",
-    }
-    with ExitStack() as stack:
-        mocks = {key: stack.enter_context(patch(f"service.access_control.review.{target}", autospec=True)) for key, target in names.items()}
-        w = SimpleNamespace(**mocks)
-        w.authorized.return_value = True
-        w.settings.return_value = REPO
-        w.find_or_create.return_value = {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1"}
-        w.list_principals.return_value = []
-        w.base_emails.return_value = set()
-        w.preflight_rules_problem.return_value = False
-        w.resolved_problem.return_value = None
-        w.add_to_groups.return_value = {}
-        w.remove_from_groups.return_value = []
-        w.approved_on_ticket.return_value = []
-        w.approved_by_email.return_value = []
-        w.closed_urls.return_value = []
-        w.pr_merged.return_value = False
-        w.branch_exists.return_value = True
-        w.branch_lacks_rules.return_value = False
-        w.open_pr.return_value = "https://github.com/100xteam-ai/data-platform/pull/9"
-        yield w
 
 
 def test_unusable_repository_settings_refuse_the_approval_before_a_service_principal_is_created(world):
@@ -1036,6 +978,35 @@ def test_a_failure_before_the_pull_request_is_open_takes_back_what_this_attempt_
     world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
     world.deactivate.assert_called_once_with("sp-1")
     world.set_status.assert_not_called()
+
+
+def test_a_retry_that_fails_after_an_earlier_attempt_published_the_rule_keeps_the_principal_and_groups(world, caplog):
+    # Attempt one opened the pull request and failed to record it; on the retry the principals listing fails.
+    _principal_with_another_identity(world)
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.list_principals.side_effect = httpx.ReadTimeout("databricks slow")
+    world.published.return_value = True
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.remove_from_groups.assert_not_called()
+    world.deactivate.assert_not_called()
+    world.set_status.assert_not_called()
+    assert "its principal and groups are kept" in caplog.text
+
+
+def test_a_failed_check_for_a_published_rule_does_not_keep_access_that_may_not_be_backed(world):
+    _principal_with_another_identity(world)
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.list_principals.side_effect = httpx.ReadTimeout("databricks slow")
+    world.published.side_effect = httpx.ConnectError("github down")
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    world.deactivate.assert_called_once_with("sp-1")
 
 
 def test_a_github_failure_leaves_the_groups_of_a_principal_the_request_does_not_own_taken_back_but_its_state_alone(world):

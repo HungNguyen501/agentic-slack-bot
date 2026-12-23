@@ -379,3 +379,15 @@ def test_delete_file_does_nothing_for_a_file_that_is_not_there():
         github.delete_file(REPO, "principals.yaml", "govern/CENG-1", "msg")
 
     request.assert_not_called()
+
+
+def test_delete_file_deletes_the_version_the_caller_names_without_looking_the_file_up():
+    with (
+        patch("infra.clients.github.httpx.request", autospec=True) as request,
+        patch("infra.clients.github.try_get_file", autospec=True) as lookup,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        github.delete_file(REPO, "principals.yaml", "govern/CENG-1", "msg", expected_sha="blob-1")
+
+    lookup.assert_not_called()
+    assert request.call_args.kwargs["json"]["sha"] == "blob-1"
