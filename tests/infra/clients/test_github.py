@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -226,29 +227,39 @@ def test_find_open_pull_request_is_none_without_one():
         assert github.find_open_pull_request(REPO, "govern/CENG-1") is None
 
 
-def test_find_landed_pull_request_skips_closed_unmerged_ones_and_other_bases():
-    prs = [
-        {"html_url": "https://github.com/o/r/pull/5", "number": 5, "merged_at": None, "base": {"ref": REPO.base_branch}},
-        {"html_url": "https://github.com/o/r/pull/4", "number": 4, "merged_at": "2026-01-01T00:00:00Z", "base": {"ref": "other"}},
-        {"html_url": "https://github.com/o/r/pull/3", "number": 3, "merged_at": "2026-01-01T00:00:00Z", "base": {"ref": REPO.base_branch}},
-    ]
+SINCE = datetime(2026, 12, 13, tzinfo=UTC)
+
+
+def _pr(number, merged_at="2026-12-14T00:00:00Z", base=None, created_at="2026-12-13T10:00:00Z"):
+    return {
+        "html_url": f"https://github.com/o/r/pull/{number}",
+        "number": number,
+        "merged_at": merged_at,
+        "created_at": created_at,
+        "base": {"ref": base or REPO.base_branch},
+    }
+
+
+def _landed(prs):
     with (
         patch("infra.clients.github.httpx.get", autospec=True, return_value=MagicMock(json=MagicMock(return_value=prs))) as get,
         patch("infra.clients.github._headers", autospec=True, return_value={}),
     ):
-        assert github.find_landed_pull_request(REPO, "govern/CENG-1") == ("https://github.com/o/r/pull/3", 3)
+        return github.find_landed_pull_request(REPO, "govern/CENG-1", SINCE), get
 
+
+def test_find_landed_pull_request_skips_closed_unmerged_ones_other_bases_and_earlier_uses_of_the_ticket():
+    prs = [_pr(6, created_at="2026-12-12T10:00:00Z"), _pr(5, merged_at=None), _pr(4, base="other"), _pr(3)]
+
+    found, get = _landed(prs)
+
+    assert found == ("https://github.com/o/r/pull/3", 3)
     assert get.call_args.kwargs["params"]["state"] == "closed"
     assert get.call_args.kwargs["params"]["head"].endswith(":govern/CENG-1")
 
 
-def test_find_landed_pull_request_is_none_without_a_merged_one():
-    prs = [{"html_url": "https://github.com/o/r/pull/5", "number": 5, "merged_at": None, "base": {"ref": REPO.base_branch}}]
-    with (
-        patch("infra.clients.github.httpx.get", autospec=True, return_value=MagicMock(json=MagicMock(return_value=prs))),
-        patch("infra.clients.github._headers", autospec=True, return_value={}),
-    ):
-        assert github.find_landed_pull_request(REPO, "govern/CENG-1") is None
+def test_find_landed_pull_request_is_none_without_a_merged_one_since_the_request():
+    assert _landed([_pr(5, merged_at=None), _pr(6, created_at="2026-12-12T10:00:00Z")])[0] is None
 
 
 def test_delete_branch_accepts_a_branch_that_is_already_gone():

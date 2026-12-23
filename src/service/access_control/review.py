@@ -286,7 +286,7 @@ def _merged_publication(repo: DataPlatformRepo, row: AccessRequest, resolved: _R
     the approval is recorded against that pull request instead of being refused and taking back what the rule needs. Whether the request owns
     its principal does not matter here, only the deactivation depends on it. A lookup that fails is not an answer: it propagates, with nothing
     taken back, and the retry asks again."""
-    url = data_platform_repo.merged_publication(repo, row.ticket_id, to_verified(row, resolved.display_name, resolved.principal))
+    url = data_platform_repo.merged_publication(repo, row.ticket_id, to_verified(row, resolved.display_name, resolved.principal), row.created_at)
     if url:
         log.warning("Request %s: its rule is already merged in %s; the approval is recorded against it", row.id, url)
     return url
@@ -300,7 +300,7 @@ def _publication_may_exist(repo: DataPlatformRepo, row: AccessRequest, resolved:
     verified = to_verified(row, resolved.display_name, resolved.principal)
     try:
         published = data_platform_repo.rule_in_open_pull_request(repo, row.ticket_id, verified) or bool(
-            data_platform_repo.merged_publication(repo, row.ticket_id, verified)
+            data_platform_repo.merged_publication(repo, row.ticket_id, verified, row.created_at)
         )
     except Exception:
         log.exception("Request %s failed and whether its rule is published could not be checked: its principal and groups are kept", row.id)

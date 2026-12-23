@@ -3,6 +3,7 @@ paths come from the caller (`DataPlatformRepo`), not from this module."""
 import base64
 import json
 import time
+from datetime import datetime
 
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
@@ -195,9 +196,10 @@ def find_open_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, in
     return (prs[0]["html_url"], prs[0]["number"], prs[0]["base"]["ref"]) if prs else None
 
 
-def find_landed_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, int] | None:
-    """Return the (html_url, number) of the most recently merged PR from this branch into the repo's base branch, if any (the branch itself may
-    be gone: GitHub keeps the head reference of a closed PR)."""
+def find_landed_pull_request(repo: DataPlatformRepo, branch: str, created_after: datetime) -> tuple[str, int] | None:
+    """Return the (html_url, number) of the most recently merged PR from this branch into the repo's base branch that was opened at or after
+    `created_after`, if any (the branch itself may be gone: GitHub keeps the head reference of a closed PR; a ticket id can be reused, and a PR of
+    an earlier use is no publication of a request made later)."""
     resp = httpx.get(
         f"{_api(repo)}/pulls",
         headers=_headers(repo),
@@ -206,7 +208,7 @@ def find_landed_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, 
     )
     resp.raise_for_status()
     for pr in resp.json():
-        if pr.get("merged_at") and pr["base"]["ref"] == repo.base_branch:
+        if pr.get("merged_at") and pr["base"]["ref"] == repo.base_branch and datetime.fromisoformat(pr["created_at"]) >= created_after:
             return pr["html_url"], pr["number"]
     return None
 

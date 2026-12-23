@@ -2,6 +2,7 @@
 import logging
 import re
 from collections.abc import Callable
+from datetime import datetime
 from typing import NamedTuple
 
 from domain.access_control.access_control_rules import format_rules_entry, has_rule_for_principal, rule_emails
@@ -265,7 +266,9 @@ def _ensure_pull_request(
     repo: DataPlatformRepo, branch: str, ticket_id: str, existing: tuple[str, int] | None, wrote: bool, pr_title: str, pr_body: str
 ) -> str:
     """Refresh the ticket's open pull request, or open one; raises `NothingToChangeError` when there is nothing to open one for."""
-    if existing:
+    # The pull request found at the start can be merged or closed while the files are written; one that no longer is open has not taken the rule,
+    # which is on the branch only, so a new one is opened for it below.
+    if existing and pull_request_state(repo, existing[1]) == "open":
         url, number = existing
         try:
             github.update_pull_request(repo, number, pr_title, pr_body)
@@ -345,11 +348,12 @@ def rule_in_open_pull_request(repo: DataPlatformRepo, ticket_id: str, verified: 
     return found is not None and set(verified.groups) <= set(found[0]) and set(verified.tags) <= set(found[1])
 
 
-def merged_publication(repo: DataPlatformRepo, ticket_id: str, verified: VerifiedAccessRequest) -> str | None:
-    """The url of the ticket's merged pull request whose result, read at the commit it produced, already holds every group and tag of the request
+def merged_publication(repo: DataPlatformRepo, ticket_id: str, verified: VerifiedAccessRequest, since: datetime) -> str | None:
+    """The url of the ticket's merged pull request, opened at or after `since` (when the request was made: a ticket id can be reused, and an
+    earlier use's pull request is no publication of this request), whose result, read at the commit it produced, already holds every group and tag of the request
     in a rule with its key: an earlier attempt published the request and failed to record it, and the pull request was merged since. None when
     there is no such pull request, or it can't be told (no merge commit, no rules file there)."""
-    found = github.find_landed_pull_request(repo, _branch_name(ticket_id))
+    found = github.find_landed_pull_request(repo, _branch_name(ticket_id), since)
     if found is None:
         return None
     sha = github.result_commit_sha(repo, found[1])

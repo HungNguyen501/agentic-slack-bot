@@ -187,7 +187,8 @@ def _install(world_mocks, w, stack):
     gh.create_pull_request.side_effect = w.create_pr
     gh.ensure_branch.return_value = None
     gh.commits_ahead.side_effect = lambda *a: 0 if w.merged else 1
-    gh.find_landed_pull_request.side_effect = lambda repo, branch: (PR[0], PR[1]) if w.merged else None
+    gh.find_landed_pull_request.side_effect = lambda repo, branch, since: (PR[0], PR[1]) if w.merged else None
+    gh.get_pull_request.side_effect = lambda repo, number: ("open", False)
     gh.result_commit_sha.return_value = "merge-sha"
     gh.update_pull_request.return_value = None
 

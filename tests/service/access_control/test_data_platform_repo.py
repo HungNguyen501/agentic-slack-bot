@@ -1,5 +1,6 @@
 import dataclasses
 import json
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -393,6 +394,7 @@ def test_approving_again_writes_nothing_when_the_rule_already_holds_every_value(
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.get_file.return_value = ("rules:\n" + JANE_RULE, "sha")
         gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/9", 9, "trunk")
+        gh.get_pull_request.return_value = ("open", False)
 
         data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
 
@@ -663,6 +665,7 @@ def test_a_failed_refresh_of_the_open_pull_requests_text_does_not_fail_the_appro
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.get_file.return_value = ("rules:\n", "sha")
         gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/9", 9, "trunk")
+        gh.get_pull_request.return_value = ("open", False)
         gh.update_pull_request.side_effect = httpx.ConnectError("down")
 
         url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
@@ -694,6 +697,7 @@ class _Branch:
         gh.update_file.side_effect = self.update_file
         gh.delete_file.side_effect = self.delete_file
         gh.find_open_pull_request.return_value = pull_request
+        gh.get_pull_request.return_value = ("open", False)
 
     def _write(self, path, message, expected_sha, content):
         cleanup = "after a failed approval" in message
@@ -919,6 +923,7 @@ def test_nothing_is_published_while_no_pull_request_is_open():
 
 
 MERGED_PR = ("https://github.com/100xteam-ai/data-platform/pull/7", 7)
+SINCE = datetime(2026, 12, 13, tzinfo=UTC)
 
 
 def _merged(rules, sha="merge-sha"):
@@ -926,7 +931,7 @@ def _merged(rules, sha="merge-sha"):
         gh.find_landed_pull_request.return_value = MERGED_PR
         gh.result_commit_sha.return_value = sha
         gh.try_get_file.return_value = None if rules is None else (rules, "blob-m")
-        return data_platform_repo.merged_publication(REPO, "CENG-1", JANE), gh
+        return data_platform_repo.merged_publication(REPO, "CENG-1", JANE, SINCE), gh
 
 
 def test_a_merged_pull_request_whose_result_holds_every_value_is_the_requests_publication():
@@ -949,5 +954,36 @@ def test_no_merged_pull_request_is_no_publication():
     with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
         gh.find_landed_pull_request.return_value = None
 
-        assert data_platform_repo.merged_publication(REPO, "CENG-1", JANE) is None
+        assert data_platform_repo.merged_publication(REPO, "CENG-1", JANE, SINCE) is None
         gh.result_commit_sha.assert_not_called()
+
+
+def test_the_merged_pull_request_is_looked_up_from_the_time_the_request_was_made():
+    _, gh = _merged(NEW_RULES)
+
+    assert gh.find_landed_pull_request.call_args.args[2] == SINCE
+
+
+@pytest.mark.parametrize(("state", "merged"), [("closed", True), ("closed", False)], ids=["merged", "closed"])
+def test_an_existing_pull_request_that_is_no_longer_open_when_the_rule_is_written_is_not_recorded_as_carrying_it(state, merged):
+    branch = _files()
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        branch.install(gh, OPEN_PR)
+        gh.get_pull_request.return_value = (state, merged)
+        gh.create_pull_request.return_value = "https://github.com/100xteam-ai/data-platform/pull/10"
+
+        url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    assert url.endswith("/pull/10")
+    gh.update_pull_request.assert_not_called()
+    assert "jane@example.com" in branch.text(RULES_PATH)
+
+
+def test_an_existing_pull_request_that_is_still_open_is_refreshed_and_recorded():
+    branch = _files()
+
+    result, gh = _publish(branch, pull_request=OPEN_PR)
+
+    assert result == OPEN_PR[0]
+    gh.update_pull_request.assert_called_once()
+    gh.create_pull_request.assert_not_called()
