@@ -247,7 +247,12 @@ def _ensure_pull_request(
     """Refresh the ticket's open pull request, or open one; raises `NothingToChangeError` when there is nothing to open one for."""
     if existing:
         url, number = existing
-        github.update_pull_request(repo, number, pr_title, pr_body)
+        try:
+            github.update_pull_request(repo, number, pr_title, pr_body)
+        except Exception:  # an httpx error can't be named in this layer
+            # The rule is already on the branch of this open pull request, so it can be merged as it stands: failing here would have the approval
+            # take back the groups and the principal while the rule stays mergeable. Only the title and body are stale, until the next refresh.
+            log.exception("Ticket %s: could not refresh the title and body of pull request %s; the rule is on its branch", ticket_id, url)
         return url
     # GitHub refuses a pull request whose head has no commit the base lacks. A branch kept after an earlier request may still have some (a rule or
     # a snapshot written then), and one that has none may be behind a base that moved on since, which a comparison of file contents would miss.

@@ -657,3 +657,16 @@ def test_a_changed_snapshot_is_written():
         data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
 
     assert [c.args[1] for c in gh.update_file.call_args_list] == [REPO.service_principals_path]
+
+
+def test_a_failed_refresh_of_the_open_pull_requests_text_does_not_fail_the_approval_whose_rule_is_already_on_its_branch(caplog):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.get_file.return_value = ("rules:\n", "sha")
+        gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/9", 9, "trunk")
+        gh.update_pull_request.side_effect = httpx.ConnectError("down")
+
+        url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, None, "title", "body")
+
+    gh.update_file.assert_called_once()
+    assert url == "https://github.com/o/r/pull/9"
+    assert "could not refresh the title and body" in caplog.text

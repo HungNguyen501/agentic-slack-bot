@@ -793,3 +793,26 @@ def test_a_rule_is_not_appended_to_a_trailing_list_of_mappings_with_a_user_email
 
     with pytest.raises(CheckUnavailableError):
         upsert_rule(content, request())
+
+
+METADATA_ENTRY = (
+    "metadata:\n  - user_email: jane@example.com\n    display_name: svc-jane\n    principal: app-1\n    filter_column: location\n    allowed_value: MN\n"
+    "    scope_column: company_key\n    scope_value: ex\n    principal_type: Service principals\n"
+)
+
+
+@pytest.mark.parametrize("held", ["    groups: [g1]\n    tags: [t2, t3]\n", "    groups: [g0]\n    tags: [t0]\n"], ids=["covers-the-request", "holds-other-values"])
+def test_a_mapping_outside_the_rules_list_with_the_requests_identity_is_neither_edited_nor_taken_for_the_grant(held):
+    content = METADATA_ENTRY + held + "rules:\n" + BOB
+
+    result = yaml.safe_load(upsert(content, request()))
+
+    assert result["metadata"] == yaml.safe_load(content)["metadata"]
+    assert [(r["user_email"], r.get("groups"), r.get("tags")) for r in result["rules"]] == [("bob@example.com", None, None), ("jane@example.com", ["g1"], ["t2", "t3"])]
+
+
+def test_a_mapping_outside_the_rules_list_has_no_values_and_explains_nothing():
+    content = METADATA_ENTRY + "    groups: [g1]\n    tags: [t2]\nrules:\n" + BOB
+
+    assert rule_values(content, request()) is None
+    assert has_unexplained_rule(content, "jane@example.com", []) is False

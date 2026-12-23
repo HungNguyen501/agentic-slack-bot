@@ -65,8 +65,14 @@ def _parse_rules(text: str) -> tuple[_Rule, ...]:
     Raises:
         CheckUnavailableError: The text is not YAML a rules file may be (see `rules_yaml`).
     """
+    root = rules_yaml.compose(text)
+    declared = _rules_value(root)
+    if declared is not None:
+        # A file with a top-level `rules` key keeps its rules there: a mapping with a `user_email` anywhere else (a `metadata:` entry) is not one.
+        items = [(item, declared.start_mark.index) for item in declared.value if isinstance(item, yaml.MappingNode)] if isinstance(declared, yaml.SequenceNode) else []
+        return tuple(rule for rule in (_rule_of(node, text, parent) for node, parent in items) if rule is not None)
     rules = []
-    pending = [(rules_yaml.compose(text), -1)]
+    pending = [(root, -1)]
     while pending:
         node, parent = pending.pop()
         if isinstance(node, yaml.SequenceNode):
@@ -77,6 +83,15 @@ def _parse_rules(text: str) -> tuple[_Rule, ...]:
             if rule is not None:
                 rules.append(rule)
     return tuple(rules)
+
+
+def _rules_value(root: yaml.Node | None) -> yaml.Node | None:
+    """The value of the top-level `rules` key, None when the document is not a mapping with one."""
+    if isinstance(root, yaml.MappingNode):
+        for key, value in root.value:
+            if isinstance(key, yaml.ScalarNode) and key.value == AccessControlConfigs.RULES_KEY:
+                return value
+    return None
 
 
 def _rule_of(node: yaml.MappingNode, text: str, parent: int) -> _Rule | None:
@@ -317,11 +332,9 @@ def _appended(content: str, v: VerifiedAccessRequest) -> str:
 def _rule_placed(content: str, appended: str, written: _Rule, listed_parent: int | None) -> bool:
     """Whether the rule written at the end landed where it belongs: in the list of the top-level `rules` key when the file has one; else in the
     list the file's other rules are in (`listed_parent`); else, for a file with no rule at all, in its only empty place."""
-    root = rules_yaml.compose(appended)
-    if isinstance(root, yaml.MappingNode):
-        for key, value in root.value:
-            if isinstance(key, yaml.ScalarNode) and key.value == AccessControlConfigs.RULES_KEY:
-                return isinstance(value, yaml.SequenceNode) and value.start_mark.index == written.parent
+    declared = _rules_value(rules_yaml.compose(appended))
+    if declared is not None:
+        return isinstance(declared, yaml.SequenceNode) and declared.start_mark.index == written.parent
     if listed_parent is not None:
         return written.parent == listed_parent
     return _empty_places(content) == 1
