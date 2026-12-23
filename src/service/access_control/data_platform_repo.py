@@ -215,13 +215,21 @@ def open_data_access_pr(
     github.ensure_branch(repo, branch)
 
     # The rule is written last: once it is on the branch of an open pull request it can be merged, so nothing that can still fail may come after
-    # it but the refresh of the pull request's text, which `_ensure_pull_request` tolerates. A snapshot that fails first leaves no rule published.
+    # it but the refresh of the pull request's text, which `_ensure_pull_request` tolerates. A snapshot that fails first leaves no rule published,
+    # and one written before a rule write that fails is put back (`_restore_snapshot`): it describes a principal state the approval takes back.
     wrote = False
+    previous = None
     if service_principals_yaml is not None:
+        previous = github.try_get_file(repo, repo.service_principals_path, branch)
         wrote = _write_snapshot(
-            repo, branch, service_principals_yaml, f"govern: {ticket_id} Update service principals audit snapshot for {verified.user_email}"
+            repo, branch, service_principals_yaml, previous, f"govern: {ticket_id} Update service principals audit snapshot for {verified.user_email}"
         )
-    wrote |= _upsert_branch_rule(repo, branch, ticket_id, verified)
+    try:
+        wrote |= _upsert_branch_rule(repo, branch, ticket_id, verified)
+    except Exception:
+        if service_principals_yaml is not None and previous is not None and previous[0] != service_principals_yaml:
+            _restore_snapshot(repo, branch, ticket_id, previous[0])
+        raise
     return _ensure_pull_request(repo, branch, ticket_id, existing, wrote, pr_title, pr_body)
 
 
@@ -264,13 +272,22 @@ def _ensure_pull_request(
     return github.create_pull_request(repo, pr_title, branch, pr_body)
 
 
-def _write_snapshot(repo: DataPlatformRepo, branch: str, content: str, message: str) -> bool:
-    """Replace the principals snapshot on the branch unless it already holds `content`; whether it wrote."""
-    current = github.try_get_file(repo, repo.service_principals_path, branch)
+def _write_snapshot(repo: DataPlatformRepo, branch: str, content: str, current: tuple[str, str] | None, message: str) -> bool:
+    """Replace the principals snapshot on the branch (`current` is its (text, sha), None when it has none) unless it already holds `content`;
+    whether it wrote."""
     if current is not None and current[0] == content:
         return False
     github.update_file(repo, repo.service_principals_path, branch, content, message)
     return True
+
+
+def _restore_snapshot(repo: DataPlatformRepo, branch: str, ticket_id: str, content: str) -> None:
+    """Put the principals snapshot back to what the branch held before a failed approval wrote it. Best effort: the failure being handled goes on,
+    and the next request on the ticket rewrites the snapshot anyway."""
+    try:
+        github.update_file(repo, repo.service_principals_path, branch, content, f"govern: {ticket_id} Restore service principals audit snapshot")
+    except Exception:  # an httpx error can't be named in this layer
+        log.exception("Ticket %s: could not restore %s on %s after a failed rule update", ticket_id, repo.service_principals_path, branch)
 
 
 def pull_request_state(repo: DataPlatformRepo, pr_number: int) -> str:

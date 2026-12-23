@@ -13,15 +13,16 @@ _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 def _check_shape(text: str) -> None:
     """Refuse aliases (a generated rules file has no use for them, and one that refers to itself (`rules: &r [*r]`) or fans out would make every
-    walk of the parsed document follow it for ever), a key repeated in one mapping (the loader keeps only the last, so what a walk of the nodes
-    finds under the first would not be what the file says) and nesting deeper than `RULES_MAX_NESTING`.
+    walk of the parsed document follow it for ever), merge keys (`<<: {rules: [...]}` is flattened into the mapping ahead of an explicit key of
+    the same name, which wins, so the first `rules` the nodes show would not be the one the file means), a key repeated in one mapping (the loader
+    keeps only the last, so what a walk of the nodes finds under the first would not be what the file says) and nesting deeper than `RULES_MAX_NESTING`.
 
     Libyaml's loader can crash the whole process on a document nested tens of thousands of levels deep, so the depth is counted on the parser's
     events, which take no stack however deep the text goes, and the text is refused before the loader sees it. (Counting brackets or indentation
     would miss `- - - value`, nested block sequences on one line.)
 
     Raises:
-        yaml.YAMLError: The text is not YAML, uses an alias or a repeated key, or nests too deeply.
+        yaml.YAMLError: The text is not YAML, uses an alias a merge key or a repeated key, or nests too deeply.
     """
     depth = 0
     mappings: list[list | None] = []  # per open collection: None for a sequence, [keys seen, whether the next node is a key] for a mapping
@@ -30,6 +31,8 @@ def _check_shape(text: str) -> None:
             raise yaml.YAMLError("aliases are not supported in a rules file")
         top = mappings[-1] if mappings else None
         if top is not None and top[1] and isinstance(event, yaml.ScalarEvent):
+            if event.tag == AccessControlConfigs.YAML_MERGE_TAG or (event.tag is None and event.implicit[0] and event.value == "<<"):
+                raise yaml.YAMLError("merge keys are not supported in a rules file")
             if event.value in top[0]:
                 raise yaml.YAMLError(f"the key {event.value!r} is repeated in one mapping")
             top[0].add(event.value)

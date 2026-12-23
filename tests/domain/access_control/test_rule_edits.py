@@ -336,12 +336,16 @@ MALFORMED_SCALAR = "rules:\n  - user_email: jane@example.com\n    principal: app
 
 SHADOWED = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n") + "rules:\n" + BOB
 SHADOWED_IN_RULE = "rules:\n" + rule("    groups: [g1]\n    tags: [t2, t3]\n    tags: [other]\n")
+MERGED_RULES = "<<: {rules: [{user_email: jane@example.com, groups: [g0], tags: [t0]}]}\nrules: []\n"
+MERGED_RULE = "rules:\n  - <<: {groups: [g0]}\n    user_email: jane@example.com\n    groups: []\n    tags: []\n"
+EXPLICIT_MERGE = "!!merge <<: {rules: [{user_email: jane@example.com}]}\nrules: []\n"
 
 
 @pytest.mark.parametrize(
     "content",
-    [RECURSIVE, FANNING_OUT, MALFORMED_SCALAR, "rules: [unclosed\n", SHADOWED, SHADOWED_IN_RULE],
-    ids=["recursive-alias", "fan-out", "bad-value", "not-yaml", "shadowed-rules-list", "repeated-key-in-a-rule"],
+    [RECURSIVE, FANNING_OUT, MALFORMED_SCALAR, "rules: [unclosed\n", SHADOWED, SHADOWED_IN_RULE, MERGED_RULES, MERGED_RULE, EXPLICIT_MERGE],
+    ids=["recursive-alias", "fan-out", "bad-value", "not-yaml", "shadowed-rules-list", "repeated-key-in-a-rule", "merged-rules", "merged-in-a-rule",
+         "explicit-merge-tag"],
 )
 def test_a_file_that_cannot_be_read_cannot_be_verified_or_edited(content):
     assert has_unexplained_rule(content, "jane@example.com", ["rules:\n" + ENTRY]) is True
@@ -816,3 +820,9 @@ def test_a_mapping_outside_the_rules_list_has_no_values_and_explains_nothing():
 
     assert rule_values(content, request()) is None
     assert has_unexplained_rule(content, "jane@example.com", []) is False
+
+
+def test_a_quoted_key_that_reads_like_a_merge_key_is_an_ordinary_key():
+    content = 'rules:\n' + rule('    "<<": x\n    groups: [g0]\n    tags: [t0]\n')
+
+    assert yaml.safe_load(upsert(content, request()))["rules"][0]["groups"] == ["g0", "g1"]

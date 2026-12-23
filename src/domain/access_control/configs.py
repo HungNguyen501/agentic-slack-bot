@@ -276,6 +276,7 @@ class AccessControlConfigs:
     RULES_KEY = "rules"  # the top-level key of a rules file whose list holds the rules
     YAML_NULL_TAG = "tag:yaml.org,2002:null"
     YAML_STR_TAG = "tag:yaml.org,2002:str"
+    YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
     # What an identity field that is a YAML null (`null`, `NULL`, `~`, or nothing) counts as in a rule's key: not a text any request names, so a
     # request for the text "null" is never the rule of a null, while two null rules (a base rule and its copy on a branch) still match each other.
     NULL_IDENTITY = "\x00null"

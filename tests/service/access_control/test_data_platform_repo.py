@@ -683,3 +683,53 @@ def test_a_failed_snapshot_write_leaves_the_rule_unpublished_on_an_open_pull_req
             data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
 
     assert [c.args[1] for c in gh.update_file.call_args_list] == ["configs/principals.yaml"]
+
+
+def _rule_write_fails(gh, restore_error=None):
+    gh.get_file.return_value = ("rules:\n", "sha")
+    gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/9", 9, "trunk")
+    gh.try_get_file.return_value = ("old snapshot", "blob")
+
+    def update_file(repo, path, branch, content, message, **kwargs):
+        if path == "configs/rules.yaml":
+            raise httpx.ConnectError("conflict")
+        if "Restore" in message and restore_error:
+            raise restore_error
+
+    gh.update_file.side_effect = update_file
+
+
+def test_a_snapshot_written_before_a_failed_rule_write_is_put_back_on_the_branch():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _rule_write_fails(gh)
+
+        with pytest.raises(httpx.ConnectError):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    written = [(c.args[1], c.args[3]) for c in gh.update_file.call_args_list]
+    assert written == [
+        ("configs/principals.yaml", "snapshot"),
+        ("configs/rules.yaml", "rules:\n" + format_rules_entry(JANE)),
+        ("configs/principals.yaml", "old snapshot"),
+    ]
+
+
+def test_a_failed_restore_of_the_snapshot_does_not_hide_the_failure_of_the_rule_write(caplog):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _rule_write_fails(gh, restore_error=httpx.ReadTimeout("slow"))
+
+        with pytest.raises(httpx.ConnectError):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    assert "could not restore configs/principals.yaml" in caplog.text
+
+
+def test_a_snapshot_that_already_held_the_new_content_is_not_rewritten_when_the_rule_write_fails():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _rule_write_fails(gh)
+        gh.try_get_file.return_value = ("snapshot", "blob")
+
+        with pytest.raises(httpx.ConnectError):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    assert [c.args[1] for c in gh.update_file.call_args_list] == ["configs/rules.yaml"]
