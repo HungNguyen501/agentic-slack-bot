@@ -1,5 +1,6 @@
 """Add, re-key and remove MCP connections. A credential is checked against Linear before it is stored."""
 import uuid
+from dataclasses import replace
 
 from domain.mcp.configs import McpConfigs
 from domain.mcp.errors import McpError
@@ -75,7 +76,8 @@ def update(name: str, secret: str) -> McpConnection:
         raise McpError(f"That secret opens the workspace {workspace.name!r}, not {connection.external_workspace_name!r}. Delete and add instead.")
     if not mcp_connections.update_secret(name, secret):
         raise McpError(f"No connection named {name!r}.")
-    return connection
+    # The stored row was marked active with the new secret; the one read before it may say broken.
+    return replace(connection, status="active")
 
 
 def delete(name: str) -> None:

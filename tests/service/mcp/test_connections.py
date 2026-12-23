@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
@@ -82,6 +83,12 @@ def test_update_replaces_the_secret(db, linear):
     connections.update("eng", "lin_api_y")
 
     db.update_secret.assert_called_once_with("eng", "lin_api_y")
+
+
+def test_update_of_a_broken_connection_returns_it_as_active(db, linear):
+    db.get.return_value = replace(STORED, status="broken")
+
+    assert connections.update("eng", "lin_api_y").status == "active"
 
 
 def test_delete_unknown_name(db):
