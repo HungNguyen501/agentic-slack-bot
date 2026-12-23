@@ -25,6 +25,7 @@ REAL = {
     "deactivate": service_principals.deactivate_service_principal,
     "open_pr": data_platform_repo.open_data_access_pr,
     "published": data_platform_repo.rule_in_open_pull_request,
+    "merged_publication": data_platform_repo.merged_publication,
     "check_open_pr": data_platform_repo.check_open_pull_request,
 }
 RULES, SNAPSHOT = REPO.rules_path, REPO.service_principals_path
@@ -40,6 +41,7 @@ class World:
         self.sp = None  # {"id", "active", "groups": set of group ids}
         self.files = {RULES: ("rules:\n", "b0"), SNAPSHOT: ("snapshot 0", "b1")}
         self.pr_open = False
+        self.merged = False
         self.status = "pending"
         self.provisioned, self.recorded_id = False, None
         self._version = 10
@@ -184,6 +186,9 @@ def _install(world_mocks, w, stack):
     gh.find_open_pull_request.side_effect = w.find_pr
     gh.create_pull_request.side_effect = w.create_pr
     gh.ensure_branch.return_value = None
+    gh.commits_ahead.side_effect = lambda *a: 0 if w.merged else 1
+    gh.find_landed_pull_request.side_effect = lambda repo, branch: (PR[0], PR[1]) if w.merged else None
+    gh.result_commit_sha.return_value = "merge-sha"
     gh.update_pull_request.return_value = None
 
     m = world_mocks
@@ -193,6 +198,7 @@ def _install(world_mocks, w, stack):
     m.deactivate.side_effect = REAL["deactivate"]
     m.open_pr.side_effect = REAL["open_pr"]
     m.published.side_effect = REAL["published"]
+    m.merged_publication.side_effect = REAL["merged_publication"]
     m.check_open_pr.side_effect = REAL["check_open_pr"]
     m.store_credentials.side_effect = lambda *a, **k: w.call("store-credentials")
     m.list_principals.side_effect = lambda: w.call("list-principals", lambda: [])
@@ -292,3 +298,17 @@ def test_a_retry_that_fails_after_an_earlier_attempt_published_the_rule_keeps_wh
     w.fail_named = None
     kind, reply = _approve(world, w, _row(w))
     assert w.status == "approved", f"{kind} {reply!r}; {_describe(w)}"
+
+
+def test_a_retry_after_the_published_pull_request_was_merged_records_it_and_keeps_the_principal(world):
+    w = World(fail_at=10)  # the pull request is open and the request is not recorded
+    _approve(world, w, _row(w))
+    assert w.published and w.status == "pending"
+    w.fail_at = None
+    w.pr_open, w.merged = False, True  # merged on GitHub: its rules are now the base's, and the branch has nothing ahead
+
+    kind, reply = _approve(world, w, _row(w))
+
+    assert w.status == "approved", f"{kind} {reply!r}; {_describe(w)}"
+    assert w.granted, _describe(w)
+    assert "already published" in reply

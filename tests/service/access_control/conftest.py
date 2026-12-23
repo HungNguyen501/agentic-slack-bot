@@ -27,6 +27,7 @@ def world_fixture():
         "refresh_branch": "data_platform_repo.refresh_stale_branch",
         "open_pr": "data_platform_repo.open_data_access_pr",
         "published": "data_platform_repo.rule_in_open_pull_request",
+        "merged_publication": "data_platform_repo.merged_publication",
         "approved_on_ticket": "list_approved_access_requests",
         "mark_provisioned": "mark_provisioned",
         "replace_urls": "replace_ticket_pr_urls",
@@ -52,6 +53,7 @@ def world_fixture():
         w.preflight_rules_problem.return_value = False
         w.resolved_problem.return_value = None
         w.published.return_value = False
+        w.merged_publication.return_value = None
         w.add_to_groups.return_value = {}
         w.remove_from_groups.return_value = []
         w.approved_on_ticket.return_value = []

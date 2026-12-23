@@ -916,3 +916,38 @@ def test_nothing_is_published_while_no_pull_request_is_open():
 
         assert data_platform_repo.rule_in_open_pull_request(REPO, "CENG-1", JANE) is False
         gh.get_file.assert_not_called()
+
+
+MERGED_PR = ("https://github.com/100xteam-ai/data-platform/pull/7", 7)
+
+
+def _merged(rules, sha="merge-sha"):
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.find_landed_pull_request.return_value = MERGED_PR
+        gh.result_commit_sha.return_value = sha
+        gh.try_get_file.return_value = None if rules is None else (rules, "blob-m")
+        return data_platform_repo.merged_publication(REPO, "CENG-1", JANE), gh
+
+
+def test_a_merged_pull_request_whose_result_holds_every_value_is_the_requests_publication():
+    url, gh = _merged(NEW_RULES)
+
+    assert url == MERGED_PR[0]
+    assert gh.try_get_file.call_args.args == (REPO, RULES_PATH, "merge-sha")
+
+
+@pytest.mark.parametrize("rules", ["rules:\n", "rules: [unclosed\n", None], ids=["no-rule", "unreadable", "no-file"])
+def test_a_merged_pull_request_without_the_rule_is_not_the_requests_publication(rules):
+    assert _merged(rules)[0] is None
+
+
+def test_a_merged_pull_request_with_no_merge_commit_is_not_the_requests_publication():
+    assert _merged(NEW_RULES, sha=None)[0] is None
+
+
+def test_no_merged_pull_request_is_no_publication():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.find_landed_pull_request.return_value = None
+
+        assert data_platform_repo.merged_publication(REPO, "CENG-1", JANE) is None
+        gh.result_commit_sha.assert_not_called()

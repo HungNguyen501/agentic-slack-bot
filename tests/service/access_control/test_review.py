@@ -701,6 +701,36 @@ def test_an_approval_that_would_change_nothing_is_refused_and_the_request_stays_
     world.set_status.assert_not_called()
 
 
+def test_an_approval_whose_rule_an_earlier_attempt_published_and_merged_is_recorded_and_keeps_the_principal(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.merged_publication.return_value = "https://github.com/o/r/pull/7"
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=True), "UREV")
+
+    world.deactivate.assert_not_called()
+    assert world.set_status.call_args.kwargs["pr_url"] == "https://github.com/o/r/pull/7"
+    assert "already published" in reply and "pull/7" in reply
+
+
+def test_a_failed_merged_publication_lookup_leaves_the_refusal_and_the_principal_taken_back(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.merged_publication.side_effect = httpx.ReadTimeout("github slow")
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=True), "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")
+    world.set_status.assert_not_called()
+    assert "nothing to put in a pull request" in reply
+
+
+def test_a_request_that_owns_no_principal_does_not_look_for_a_merged_publication(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+
+    review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    world.merged_publication.assert_not_called()
+
+
 def test_the_refusal_to_open_an_empty_pull_request_says_the_principal_stays_when_one_was_already_set_up(world):
     world.open_pr.side_effect = NothingToChangeError("CENG-1")
 

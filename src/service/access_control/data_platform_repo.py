@@ -345,6 +345,26 @@ def rule_in_open_pull_request(repo: DataPlatformRepo, ticket_id: str, verified: 
     return found is not None and set(verified.groups) <= set(found[0]) and set(verified.tags) <= set(found[1])
 
 
+def merged_publication(repo: DataPlatformRepo, ticket_id: str, verified: VerifiedAccessRequest) -> str | None:
+    """The url of the ticket's merged pull request whose result, read at the commit it produced, already holds every group and tag of the request
+    in a rule with its key: an earlier attempt published the request and failed to record it, and the pull request was merged since. None when
+    there is no such pull request, or it can't be told (no merge commit, no rules file there)."""
+    found = github.find_landed_pull_request(repo, _branch_name(ticket_id))
+    if found is None:
+        return None
+    sha = github.result_commit_sha(repo, found[1])
+    merged = github.try_get_file(repo, repo.rules_path, sha) if sha else None
+    if merged is None:
+        return None
+    try:
+        values = rule_values(merged[0], verified)
+    except CheckUnavailableError:
+        return None
+    if values is None or not set(verified.groups) <= set(values[0]) or not set(verified.tags) <= set(values[1]):
+        return None
+    return found[0]
+
+
 def granted_by_others(repo: DataPlatformRepo, verified: VerifiedAccessRequest, others: list[VerifiedAccessRequest]) -> bool:
     """Whether everything a request asks for is also granted without it: a rule with its key on the base branch, together with the other
     requests on the pull request, holds all of its groups and tags (so a cancel has nothing to take off, and an approval that added nothing

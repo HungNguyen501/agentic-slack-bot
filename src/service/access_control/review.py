@@ -232,12 +232,14 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
 def _publish_and_reply(approval: "_Approval", row: AccessRequest, approver_id: str, resolved: _Resolved, added_groups: dict[str, str]) -> str:
     """Publish the approval, record it and return the reply: the approval's, or the refusal of a request that adds nothing or whose rules file
     can't take its rule."""
-    pr_url, refusal = _open_pull_request_or_undo(approval, row, resolved, added_groups)
+    pr_url, refusal, merged = _open_pull_request_or_undo(approval, row, resolved, added_groups)
     if refusal is not None:
         return refusal
     _record_approval(approval, row, resolved, pr_url)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
+    if merged:
+        return AccessControlConfigs.APPROVE_ALREADY_MERGED.format(id=row.id, approver=approver_id, url=pr_url) + resolved.warning
     return (
         f"Request `{row.id}` approved by <@{approver_id}>. PR opened: {pr_url}\n"
         "Merging this PR on GitHub applies the change — merging to the base branch triggers "
@@ -246,22 +248,28 @@ def _publish_and_reply(approval: "_Approval", row: AccessRequest, approver_id: s
     )
 
 
-def _open_pull_request_or_undo(approval: "_Approval", row: AccessRequest, resolved: _Resolved, added_groups: dict[str, str]) -> tuple[str | None, str | None]:
-    """Open the pull request: (its url, None), or (None, the refusal) after undoing what the failed attempt made usable (the request stays pending)."""
+def _open_pull_request_or_undo(
+    approval: "_Approval", row: AccessRequest, resolved: _Resolved, added_groups: dict[str, str]
+) -> tuple[str | None, str | None, bool]:
+    """Open the pull request: (its url, None, False), or (None, the refusal, False) after undoing what the failed attempt made usable (the request
+    stays pending). (the url of a merged pull request, None, True) when an earlier attempt already published the request and it was merged."""
     try:
-        return _open_pull_request(approval, row, resolved), None
+        return _open_pull_request(approval, row, resolved), None, False
     except NothingToChangeError:
+        merged_url = _merged_publication(approval.repo, row, resolved)
+        if merged_url is not None:
+            return merged_url, None, True
         # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
         undo = _deactivate_again(row, resolved)
         # A principal the request owns is not left with memberships this attempt added: the request stays pending and has no cancel. One it
         # does not own keeps its setup, which the reply says (APPROVE_NOTHING_TO_CHANGE_PRINCIPAL).
         groups = "" if undo is _Undo.NOT_OWNED else _groups_suffix(row, resolved, added_groups)
-        return None, _nothing_to_change_reply(row, resolved, approval.repo.base_branch, undo) + groups
+        return None, _nothing_to_change_reply(row, resolved, approval.repo.base_branch, undo) + groups, False
     except CheckUnavailableError:
         # The file changed since the pre-flight read it, or the identity the principal gave the rule made it unreadable: nothing was opened.
         repo = approval.repo
         refusal = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch)
-        return None, refusal + _groups_suffix(row, resolved, added_groups) + _undo_suffix(_deactivate_again(row, resolved), resolved)
+        return None, refusal + _groups_suffix(row, resolved, added_groups) + _undo_suffix(_deactivate_again(row, resolved), resolved), False
     except Exception:
         # Any other failure before the pull request is known to be open (the principals listing for the snapshot, GitHub): the request stays
         # pending and has no cancel, so what this attempt made usable is taken back, as for a refusal, and the failure goes on to RQ. A failure of
@@ -271,6 +279,22 @@ def _open_pull_request_or_undo(approval: "_Approval", row: AccessRequest, resolv
         _groups_suffix(row, resolved, added_groups)
         _deactivate_again(row, resolved)
         raise
+
+
+def _merged_publication(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> str | None:
+    """The merged pull request that already carries a request whose principal it owns, which an earlier attempt published and failed to record:
+    the rule is live and needs that principal, so the approval is recorded against the pull request instead of taking the principal back. None
+    for a request that owns no principal (nothing would be taken back), or when none is found or the lookup fails (the refusal then stands)."""
+    if not resolved.owned:
+        return None
+    try:
+        url = data_platform_repo.merged_publication(repo, row.ticket_id, to_verified(row, resolved.display_name, resolved.principal))
+    except Exception:
+        log.exception("Could not check whether the rule of request %s was already merged", row.id)
+        return None
+    if url:
+        log.warning("Request %s: its rule is already merged in %s; the approval is recorded against it", row.id, url)
+    return url
 
 
 def _rule_already_published(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> bool:

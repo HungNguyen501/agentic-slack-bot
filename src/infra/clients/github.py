@@ -195,6 +195,22 @@ def find_open_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, in
     return (prs[0]["html_url"], prs[0]["number"], prs[0]["base"]["ref"]) if prs else None
 
 
+def find_landed_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, int] | None:
+    """Return the (html_url, number) of the most recently merged PR from this branch into the repo's base branch, if any (the branch itself may
+    be gone: GitHub keeps the head reference of a closed PR)."""
+    resp = httpx.get(
+        f"{_api(repo)}/pulls",
+        headers=_headers(repo),
+        params={"head": f"{GithubConfigs.OWNER}:{branch}", "state": "closed", "sort": "updated", "direction": "desc", "per_page": 30},
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    for pr in resp.json():
+        if pr.get("merged_at") and pr["base"]["ref"] == repo.base_branch:
+            return pr["html_url"], pr["number"]
+    return None
+
+
 def create_pull_request(repo: DataPlatformRepo, title: str, head: str, body: str) -> str:
     """Open a PR from `head` into the base branch and return its html_url."""
     resp = httpx.post(

@@ -152,6 +152,10 @@ class AccessControlConfigs:
         "Cannot approve `{id}`: the credentials of the service principal could not be stored in the Databricks secret scope `{scope}` ({detail}). "
         "The request is still pending and no pull request was opened. Check that the scope exists and the bot may write to it, then approve again."
     )
+    APPROVE_ALREADY_MERGED = (
+        "Request `{id}` approved by <@{approver}>. An earlier attempt had already published it and its pull request is merged: {url}\n"
+        "Nothing more to merge; the change is on the base branch."
+    )
     APPROVE_NOTHING_TO_CHANGE_DEACTIVATED = (
         "\nThe service principal this request had created or reactivated was deactivated again, so nothing stays usable while it is pending."
     )
