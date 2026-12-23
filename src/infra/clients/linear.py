@@ -11,7 +11,7 @@ def _post(url: str, **kwargs) -> dict:
     try:
         response = httpx.post(url, timeout=McpConfigs.HTTP_TIMEOUT_SECONDS, **kwargs)
         response.raise_for_status()
-        return response.json()
+        body = response.json()
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         if status == 429 or status >= 500:
@@ -19,6 +19,13 @@ def _post(url: str, **kwargs) -> dict:
         raise McpError(f"Linear refused the credential (HTTP {status}).") from None
     except (httpx.HTTPError, ValueError) as exc:
         raise McpError(f"Could not reach Linear ({type(exc).__name__}).") from None
+    if not isinstance(body, dict):
+        raise McpError("Linear sent an unexpected answer.")
+    return body
+
+
+def _is_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
 
 
 def workspace_for_api_key(api_key: str) -> Workspace:
@@ -31,14 +38,15 @@ def workspace_for_client_credentials(client_id: str, client_secret: str, scopes:
         McpConfigs.LINEAR_TOKEN_URL,
         data={"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret, "scope": ",".join(scopes)},
     ).get("access_token")
-    if not token:
+    if not _is_text(token):
         raise McpError("Linear returned no access token.")
     return _workspace(f"Bearer {token}")
 
 
 def _workspace(authorization: str) -> Workspace:
     answer = _post(McpConfigs.LINEAR_GRAPHQL_URL, json={"query": "{ organization { id name } }"}, headers={"Authorization": authorization})
-    organization = (answer.get("data") or {}).get("organization")
-    if not organization:
+    data = answer.get("data")
+    organization = data.get("organization") if isinstance(data, dict) else None
+    if not (isinstance(organization, dict) and _is_text(organization.get("id")) and _is_text(organization.get("name"))):
         raise McpError("Linear did not say which workspace the credential belongs to.")
     return Workspace(organization["id"], organization["name"])

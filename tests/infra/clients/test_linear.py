@@ -10,7 +10,7 @@ from infra.clients import linear
 ORGANIZATION = {"data": {"organization": {"id": "org-1", "name": "Eng"}}}
 
 
-def response(status: int, body: dict) -> httpx.Response:
+def response(status: int, body: object) -> httpx.Response:
     return httpx.Response(status, json=body, request=httpx.Request("POST", "https://api.linear.app"))
 
 
@@ -52,3 +52,35 @@ def test_an_outage_is_not_reported_as_a_bad_credential(post, status):
 
     with pytest.raises(McpError, match="try again"):
         linear.workspace_for_api_key("lin_api_x")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        [],
+        "text",
+        {"data": None},
+        {"data": []},
+        {"data": {"organization": "Eng"}},
+        {"data": {"organization": {"id": "org-1"}}},
+        {"data": {"organization": {"name": "Eng"}}},
+        {"data": {"organization": {"id": 1, "name": "Eng"}}},
+        {"data": {"organization": {"id": "org-1", "name": ""}}},
+    ],
+)
+def test_an_unexpected_answer_is_an_mcp_error(post, body):
+    post.return_value = response(200, body)
+
+    with pytest.raises(McpError):
+        linear.workspace_for_api_key("lin_api_x")
+
+
+@pytest.mark.parametrize("body", [None, [], {}, {"access_token": ""}, {"access_token": 1}])
+def test_an_unexpected_token_answer_is_an_mcp_error(post, body):
+    post.return_value = response(200, body)
+
+    with pytest.raises(McpError):
+        linear.workspace_for_client_credentials("abc", "s3cret", ("read",))
+
+    assert post.call_count == 1
