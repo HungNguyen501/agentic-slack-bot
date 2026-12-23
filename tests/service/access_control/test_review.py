@@ -712,23 +712,38 @@ def test_an_approval_whose_rule_an_earlier_attempt_published_and_merged_is_recor
     assert "already published" in reply and "pull/7" in reply
 
 
-def test_a_failed_merged_publication_lookup_leaves_the_refusal_and_the_principal_taken_back(world):
+def test_a_failed_merged_publication_lookup_propagates_and_takes_nothing_back(world):
     world.open_pr.side_effect = NothingToChangeError("CENG-1")
     world.merged_publication.side_effect = httpx.ReadTimeout("github slow")
 
-    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=True), "UREV")
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending", service_principal_provisioned=True), "UREV")
 
-    world.deactivate.assert_called_once_with("sp-1")
+    world.deactivate.assert_not_called()
+    world.remove_from_groups.assert_not_called()
     world.set_status.assert_not_called()
-    assert "nothing to put in a pull request" in reply
 
 
-def test_a_request_that_owns_no_principal_does_not_look_for_a_merged_publication(world):
+@pytest.mark.parametrize("provisioned", [True, False], ids=["owned-principal", "principal-already-set-up"])
+def test_a_merged_publication_is_recorded_whether_or_not_the_request_owns_its_principal(world, provisioned):
     world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.merged_publication.return_value = "https://github.com/o/r/pull/7"
 
-    review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=provisioned), "UREV")
 
-    world.merged_publication.assert_not_called()
+    world.deactivate.assert_not_called()
+    assert world.set_status.call_args.kwargs["pr_url"] == "https://github.com/o/r/pull/7"
+    assert "pull/7" in reply
+
+
+def test_a_request_for_a_user_is_recorded_against_the_merged_pull_request_that_published_it(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.merged_publication.return_value = "https://github.com/o/r/pull/7"
+
+    with patch("service.access_control.review.principals.find_user_by_email", autospec=True, return_value={"userName": "jane@example.com"}):
+        review._approve(BOT, access_request(status="pending", principal_type="Users", user_email="jane@example.com"), "UREV")
+
+    assert world.set_status.call_args.kwargs["pr_url"] == "https://github.com/o/r/pull/7"
 
 
 def test_the_refusal_to_open_an_empty_pull_request_says_the_principal_stays_when_one_was_already_set_up(world):
@@ -1026,7 +1041,7 @@ def test_a_retry_that_fails_after_an_earlier_attempt_published_the_rule_keeps_th
     assert "its principal and groups are kept" in caplog.text
 
 
-def test_a_failed_check_for_a_published_rule_does_not_keep_access_that_may_not_be_backed(world):
+def test_a_failed_check_for_a_published_rule_keeps_the_principal_and_groups_since_the_rule_may_be_live(world, caplog):
     _principal_with_another_identity(world)
     world.add_to_groups.return_value = {"gpt-users": "g-1"}
     world.list_principals.side_effect = httpx.ReadTimeout("databricks slow")
@@ -1035,8 +1050,58 @@ def test_a_failed_check_for_a_published_rule_does_not_keep_access_that_may_not_b
     with pytest.raises(httpx.ReadTimeout):
         review._approve(BOT, access_request(status="pending"), "UREV")
 
-    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    world.remove_from_groups.assert_not_called()
+    world.deactivate.assert_not_called()
+    assert "could not be checked" in caplog.text
+
+
+def test_a_retry_that_fails_after_the_published_pull_request_was_merged_keeps_the_principal_and_groups(world):
+    _principal_with_another_identity(world)
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.list_principals.side_effect = httpx.ReadTimeout("databricks slow")
+    world.merged_publication.return_value = "https://github.com/o/r/pull/7"
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.remove_from_groups.assert_not_called()
+    world.deactivate.assert_not_called()
+
+
+def test_a_retry_whose_credential_store_fails_keeps_the_principal_of_a_published_rule(world):
+    world.store_credentials.side_effect = httpx.ReadTimeout("databricks slow")
+    world.published.return_value = True
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
+
+
+def test_a_first_attempt_whose_credential_store_fails_still_deactivates_the_principal(world):
+    world.store_credentials.side_effect = httpx.ReadTimeout("databricks slow")
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
     world.deactivate.assert_called_once_with("sp-1")
+
+
+@pytest.mark.parametrize("published", ["open", "merged", "unknown"])
+def test_a_retry_whose_identity_check_fails_keeps_the_principal_when_the_rule_is_or_may_be_published(world, published):
+    _principal_with_another_identity(world)
+    world.resolved_problem.side_effect = httpx.ConnectError("down")
+    if published == "open":
+        world.published.return_value = True
+    elif published == "merged":
+        world.merged_publication.return_value = "https://github.com/o/r/pull/7"
+    else:
+        world.published.side_effect = httpx.ConnectError("down")
+
+    with pytest.raises(httpx.ConnectError):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
 
 
 def test_a_github_failure_leaves_the_groups_of_a_principal_the_request_does_not_own_taken_back_but_its_state_alone(world):

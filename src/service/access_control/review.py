@@ -223,7 +223,7 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
         return refusal
     added_groups: dict[str, str] = {}
     if resolved.service_principal is not None:
-        refusal, added_groups = _store_credentials_and_grant(row, resolved)
+        refusal, added_groups = _store_credentials_and_grant(preflight.repo, row, resolved)
         if refusal:
             return refusal
     return _publish_and_reply(preflight, row, approver_id, resolved, added_groups)
@@ -274,7 +274,7 @@ def _open_pull_request_or_undo(
         # Any other failure before the pull request is known to be open (the principals listing for the snapshot, GitHub): the request stays
         # pending and has no cancel, so what this attempt made usable is taken back, as for a refusal, and the failure goes on to RQ. A failure of
         # the records is not handled this way: the pull request is open by then.
-        if _rule_already_published(approval.repo, row, resolved):
+        if _publication_may_exist(approval.repo, row, resolved):
             raise
         _groups_suffix(row, resolved, added_groups)
         _deactivate_again(row, resolved)
@@ -282,32 +282,31 @@ def _open_pull_request_or_undo(
 
 
 def _merged_publication(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> str | None:
-    """The merged pull request that already carries a request whose principal it owns, which an earlier attempt published and failed to record:
-    the rule is live and needs that principal, so the approval is recorded against the pull request instead of taking the principal back. None
-    for a request that owns no principal (nothing would be taken back), or when none is found or the lookup fails (the refusal then stands)."""
-    if not resolved.owned:
-        return None
-    try:
-        url = data_platform_repo.merged_publication(repo, row.ticket_id, to_verified(row, resolved.display_name, resolved.principal))
-    except Exception:
-        log.exception("Could not check whether the rule of request %s was already merged", row.id)
-        return None
+    """The merged pull request that already carries the request, which an earlier attempt published and failed to record: the rule is live, so
+    the approval is recorded against that pull request instead of being refused and taking back what the rule needs. Whether the request owns
+    its principal does not matter here, only the deactivation depends on it. A lookup that fails is not an answer: it propagates, with nothing
+    taken back, and the retry asks again."""
+    url = data_platform_repo.merged_publication(repo, row.ticket_id, to_verified(row, resolved.display_name, resolved.principal))
     if url:
         log.warning("Request %s: its rule is already merged in %s; the approval is recorded against it", row.id, url)
     return url
 
 
-def _rule_already_published(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> bool:
-    """Whether the request's rule is already in the ticket's open pull request, which an earlier attempt opened and then failed to record: the
-    pull request can be merged as it stands, so the principal and groups that make it grant something stay, and a retry records it. A lookup that
-    fails counts as not published: taking access back is the safe side."""
+def _publication_may_exist(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> bool:
+    """Whether what a failed attempt made usable must stay: the request's rule is already in the ticket's open pull request, or in a merged one
+    (an earlier attempt published it and failed to record it), so it grants through that principal and its groups; or whether it can't be told,
+    since taking access back from a live rule costs more than leaving a failed approval's principal active until the retry. Only a confirmed
+    absence of any publication lets the caller undo."""
+    verified = to_verified(row, resolved.display_name, resolved.principal)
     try:
-        published = data_platform_repo.rule_in_open_pull_request(repo, row.ticket_id, to_verified(row, resolved.display_name, resolved.principal))
+        published = data_platform_repo.rule_in_open_pull_request(repo, row.ticket_id, verified) or bool(
+            data_platform_repo.merged_publication(repo, row.ticket_id, verified)
+        )
     except Exception:
-        log.exception("Could not check whether the rule of request %s is already published", row.id)
-        return False
+        log.exception("Request %s failed and whether its rule is published could not be checked: its principal and groups are kept", row.id)
+        return True
     if published:
-        log.warning("Request %s failed, but its rule is already in the ticket's open pull request: its principal and groups are kept", row.id)
+        log.warning("Request %s failed, but its rule is already published: its principal and groups are kept", row.id)
     return published
 
 
@@ -319,8 +318,10 @@ def _resolved_identity_refusal(repo: DataPlatformRepo, row: AccessRequest, resol
     try:
         problem = data_platform_repo.rules_problem(repo, to_verified(row, resolved.display_name, resolved.principal))
     except Exception:
-        # A GitHub read that fails here leaves the principal this attempt made or reactivated usable, with a request that stays pending.
-        _deactivate_again(row, resolved)
+        # A GitHub read that fails here leaves the principal this attempt made or reactivated usable, with a request that stays pending, unless a
+        # retry of an approval that was already published (its rule is in a pull request) failed: that principal makes the rule grant.
+        if not _publication_may_exist(repo, row, resolved):
+            _deactivate_again(row, resolved)
         raise
     if not problem:
         return None
@@ -506,7 +507,7 @@ def _record_approval(approval: _Approval, row: AccessRequest, resolved: _Resolve
     )
 
 
-def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> tuple[str | None, dict[str, str]]:
+def _store_credentials_and_grant(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> tuple[str | None, dict[str, str]]:
     """Store the credentials of the request's service principal, then add it to the requested groups. Returns the reply that refuses the
     approval (or None) and the group memberships this attempt added ({name: id}), which a later refusal takes back (`_groups_suffix`).
 
@@ -531,7 +532,9 @@ def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> tup
         reply = AccessControlConfigs.APPROVE_GROUPS_ROLLBACK_FAILED.format(id=row.id, name=resolved.display_name, groups=_names(exc.groups))
         return reply + _undo_suffix(_deactivate_again(row, resolved), resolved), {}
     except Exception:
-        _deactivate_again(row, resolved)
+        # Not for a retry of an approval whose rule is already published: that principal makes the rule grant (`_publication_may_exist`).
+        if not _publication_may_exist(repo, row, resolved):
+            _deactivate_again(row, resolved)
         raise
     return None, added
 

@@ -312,3 +312,25 @@ def test_a_retry_after_the_published_pull_request_was_merged_records_it_and_keep
     assert w.status == "approved", f"{kind} {reply!r}; {_describe(w)}"
     assert w.granted, _describe(w)
     assert "already published" in reply
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["open", "merged"])
+@pytest.mark.parametrize(("fail_at", "mode"), _fault_points(), ids=lambda v: str(v))
+def test_a_fault_in_the_retry_of_an_approval_that_was_published_never_takes_its_access_back(world, merged, fail_at, mode):
+    w = World(fail_at=10)  # the pull request is open and the request is not recorded
+    _approve(world, w, _row(w))
+    assert w.published and w.status == "pending"
+    if merged:
+        w.pr_open, w.merged = False, True
+    w.fail_at, w.n, w.fired, w.mode = fail_at, 0, None, mode
+
+    kind, reply = _approve(world, w, _row(w))
+
+    label = f"fault in {w.fired} ({mode}, {'merged' if merged else 'open'}): {kind} {reply!r}"
+    assert w.granted, f"the access of a published rule was taken back after {label}: {_describe(w)}"
+    assert merged or w.published or w.status == "approved", f"published rule lost after {label}: {_describe(w)}"
+
+    w.fail_at = None
+    kind, reply = _approve(world, w, _row(w))
+    assert w.status == "approved", f"retry did not finish after {label}: {kind} {reply!r}; {_describe(w)}"
+    assert w.granted, _describe(w)
