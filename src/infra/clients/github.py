@@ -163,6 +163,17 @@ def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, me
     resp.raise_for_status()
 
 
+def delete_file(repo: DataPlatformRepo, path: str, branch: str, message: str) -> None:
+    """Delete a file from `branch` (a single commit); a file that is not there is already deleted."""
+    found = try_get_file(repo, path, branch)
+    if found is None:
+        return
+    resp = httpx.request(
+        "DELETE", f"{_api(repo)}/contents/{path}", headers=_headers(repo), json={"message": message, "sha": found[1], "branch": branch}, timeout=30.0
+    )
+    resp.raise_for_status()
+
+
 def find_open_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, int, str] | None:
     """Return the (html_url, number, base branch) of an already-open PR for this branch, if one exists."""
     resp = httpx.get(

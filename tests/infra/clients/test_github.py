@@ -355,3 +355,27 @@ def test_try_get_file_raises_on_any_other_error():
 
     with patch("infra.clients.github.get_file", autospec=True, side_effect=error), pytest.raises(httpx.HTTPStatusError):
         github.try_get_file(REPO, "a.yaml", "main")
+
+
+def test_delete_file_deletes_the_version_it_found_on_the_branch():
+    with (
+        patch("infra.clients.github.httpx.request", autospec=True) as request,
+        patch("infra.clients.github.try_get_file", autospec=True, return_value=("old", "blob-now")),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        github.delete_file(REPO, "principals.yaml", "govern/CENG-1", "msg")
+
+    assert request.call_args.args[0] == "DELETE"
+    assert request.call_args.args[1].endswith("/contents/principals.yaml")
+    assert request.call_args.kwargs["json"] == {"message": "msg", "sha": "blob-now", "branch": "govern/CENG-1"}
+
+
+def test_delete_file_does_nothing_for_a_file_that_is_not_there():
+    with (
+        patch("infra.clients.github.httpx.request", autospec=True) as request,
+        patch("infra.clients.github.try_get_file", autospec=True, return_value=None),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        github.delete_file(REPO, "principals.yaml", "govern/CENG-1", "msg")
+
+    request.assert_not_called()

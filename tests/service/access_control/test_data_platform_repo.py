@@ -733,3 +733,54 @@ def test_a_snapshot_that_already_held_the_new_content_is_not_rewritten_when_the_
             data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
 
     assert [c.args[1] for c in gh.update_file.call_args_list] == ["configs/rules.yaml"]
+
+
+def _pull_request_creation_fails(gh, snapshot=("old snapshot", "blob")):
+    gh.get_file.return_value = ("rules:\n", "sha")
+    gh.find_open_pull_request.return_value = None
+    gh.try_get_file.return_value = snapshot
+    gh.create_pull_request.side_effect = httpx.ReadTimeout("slow")
+
+
+def test_the_rule_and_snapshot_are_put_back_when_the_pull_request_cannot_be_opened():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _pull_request_creation_fails(gh)
+
+        with pytest.raises(httpx.ReadTimeout):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    written = [(c.args[1], c.args[3]) for c in gh.update_file.call_args_list]
+    assert written[2:] == [("configs/rules.yaml", "rules:\n"), ("configs/principals.yaml", "old snapshot")]
+
+
+def test_a_snapshot_the_attempt_created_is_deleted_when_the_pull_request_cannot_be_opened():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _pull_request_creation_fails(gh, snapshot=None)
+
+        with pytest.raises(httpx.ReadTimeout):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    gh.delete_file.assert_called_once()
+    assert gh.delete_file.call_args.args[1:3] == ("configs/principals.yaml", "govern/CENG-1")
+
+
+def test_a_pull_request_created_despite_a_lost_reply_is_used_and_nothing_is_put_back():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _pull_request_creation_fails(gh)
+        gh.find_open_pull_request.side_effect = [None, ("https://github.com/o/r/pull/9", 9, "trunk")]
+
+        url = data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    assert url == "https://github.com/o/r/pull/9"
+    assert [c.args[1] for c in gh.update_file.call_args_list] == ["configs/principals.yaml", "configs/rules.yaml"]
+
+
+def test_a_pull_request_that_cannot_be_looked_up_after_a_failed_creation_still_has_the_attempts_files_put_back():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        _pull_request_creation_fails(gh)
+        gh.find_open_pull_request.side_effect = [None, httpx.ConnectError("down")]
+
+        with pytest.raises(httpx.ConnectError):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    assert [c.args[1] for c in gh.update_file.call_args_list][2:] == ["configs/rules.yaml", "configs/principals.yaml"]

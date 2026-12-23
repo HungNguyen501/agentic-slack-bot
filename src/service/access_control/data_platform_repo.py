@@ -2,6 +2,7 @@
 import logging
 import re
 from collections.abc import Callable
+from typing import NamedTuple
 
 from domain.access_control.access_control_rules import format_rules_entry, has_rule_for_principal, rule_emails
 from domain.access_control.access_request_pr import PrEntry, build_pr
@@ -189,7 +190,8 @@ def open_data_access_pr(
     never from `main`. A freshly created branch is itself an exact copy of main, so this is
     never missing the file. Retry-safety for re-approving the *same* request comes from the upsert itself: a rule that already holds
     every value of the request is left as it is, so RQ retrying this call, or a reviewer re-sending "approve", changes nothing.
-    Branch creation and PR creation are both check-then-create.
+    Branch creation and PR creation are both check-then-create. When the call fails before a pull request is known to be open, the files this
+    attempt wrote are put back (`_take_back`), and a pull request that GitHub created while its reply was lost is used instead of failing.
 
     Args:
         repo: The repository, base branch and files (`repo_settings()`).
@@ -215,32 +217,41 @@ def open_data_access_pr(
     github.ensure_branch(repo, branch)
 
     # The rule is written last: once it is on the branch of an open pull request it can be merged, so nothing that can still fail may come after
-    # it but the refresh of the pull request's text, which `_ensure_pull_request` tolerates. A snapshot that fails first leaves no rule published,
-    # and one written before a rule write that fails is put back (`_restore_snapshot`): it describes a principal state the approval takes back.
-    wrote = False
-    previous = None
-    if service_principals_yaml is not None:
-        previous = github.try_get_file(repo, repo.service_principals_path, branch)
-        wrote = _write_snapshot(
-            repo, branch, service_principals_yaml, previous, f"govern: {ticket_id} Update service principals audit snapshot for {verified.user_email}"
-        )
+    # it but the refresh of the pull request's text, which `_ensure_pull_request` tolerates. Whatever this attempt wrote is taken back when it
+    # fails before the pull request is known to be open (`_take_back`): the caller then undoes the principal and the groups, and a branch that
+    # kept the rule or the snapshot would publish a state nothing grants, to the next request on the ticket.
+    written: list[_Written] = []
     try:
-        wrote |= _upsert_branch_rule(repo, branch, ticket_id, verified)
+        if service_principals_yaml is not None:
+            previous = github.try_get_file(repo, repo.service_principals_path, branch)
+            if _write_snapshot(
+                repo, branch, service_principals_yaml, previous, f"govern: {ticket_id} Update service principals audit snapshot for {verified.user_email}"
+            ):
+                written.append(_Written(repo.service_principals_path, previous[0] if previous else None))
+        rule = _upsert_branch_rule(repo, branch, ticket_id, verified)
+        if rule is not None:
+            written.append(rule)
+        return _ensure_pull_request(repo, branch, ticket_id, existing, bool(written), pr_title, pr_body)
     except Exception:
-        if service_principals_yaml is not None and previous is not None and previous[0] != service_principals_yaml:
-            _restore_snapshot(repo, branch, ticket_id, previous[0])
+        _take_back(repo, branch, ticket_id, written)
         raise
-    return _ensure_pull_request(repo, branch, ticket_id, existing, wrote, pr_title, pr_body)
 
 
-def _upsert_branch_rule(repo: DataPlatformRepo, branch: str, ticket_id: str, verified: VerifiedAccessRequest) -> bool:
-    """Upsert the request's rule into the branch's rules file and commit it when the text changed; whether it wrote."""
+class _Written(NamedTuple):
+    """A file this attempt wrote on the ticket's branch and what it held before (None: it did not exist)."""
+
+    path: str
+    before: str | None
+
+
+def _upsert_branch_rule(repo: DataPlatformRepo, branch: str, ticket_id: str, verified: VerifiedAccessRequest) -> _Written | None:
+    """Upsert the request's rule into the branch's rules file and commit it when the text changed; what it wrote, None when nothing changed."""
     current, sha = github.get_file(repo, repo.rules_path, branch)
     upserted = upsert_rule(current, verified)
     if upserted.duplicated:
         log.warning("Ticket %s: %s has a rule with this request's identity that can't be edited; the request was added as another rule", ticket_id, repo.rules_path)
     if upserted.text == current:
-        return False
+        return None
     github.update_file(
         repo,
         repo.rules_path,
@@ -249,7 +260,7 @@ def _upsert_branch_rule(repo: DataPlatformRepo, branch: str, ticket_id: str, ver
         f"govern: {ticket_id} Add/ update row filter access rule for {verified.user_email}",
         expected_sha=sha,
     )
-    return True
+    return _Written(repo.rules_path, current)
 
 
 def _ensure_pull_request(
@@ -269,7 +280,15 @@ def _ensure_pull_request(
     # a snapshot written then), and one that has none may be behind a base that moved on since, which a comparison of file contents would miss.
     if not wrote and github.commits_ahead(repo, repo.base_branch, branch) == 0:
         raise NothingToChangeError(ticket_id)
-    return github.create_pull_request(repo, pr_title, branch, pr_body)
+    try:
+        return github.create_pull_request(repo, pr_title, branch, pr_body)
+    except Exception:  # an httpx error can't be named in this layer
+        # A reply lost after GitHub created the pull request is not a failure: the rule is in it, and the approval must be recorded against it.
+        created = github.find_open_pull_request(repo, branch)
+        if created is not None and created[2] == repo.base_branch:
+            log.warning("Ticket %s: creating the pull request failed but %s is open on the branch; using it", ticket_id, created[0])
+            return created[0]
+        raise
 
 
 def _write_snapshot(repo: DataPlatformRepo, branch: str, content: str, current: tuple[str, str] | None, message: str) -> bool:
@@ -281,13 +300,17 @@ def _write_snapshot(repo: DataPlatformRepo, branch: str, content: str, current: 
     return True
 
 
-def _restore_snapshot(repo: DataPlatformRepo, branch: str, ticket_id: str, content: str) -> None:
-    """Put the principals snapshot back to what the branch held before a failed approval wrote it. Best effort: the failure being handled goes on,
-    and the next request on the ticket rewrites the snapshot anyway."""
-    try:
-        github.update_file(repo, repo.service_principals_path, branch, content, f"govern: {ticket_id} Restore service principals audit snapshot")
-    except Exception:  # an httpx error can't be named in this layer
-        log.exception("Ticket %s: could not restore %s on %s after a failed rule update", ticket_id, repo.service_principals_path, branch)
+def _take_back(repo: DataPlatformRepo, branch: str, ticket_id: str, written: list[_Written]) -> None:
+    """Put the files this attempt wrote back to what they held, last write first (a file that did not exist is deleted). Best effort: the failure
+    being handled goes on, and a file left behind is rewritten by the next request on the ticket."""
+    for item in reversed(written):
+        try:
+            if item.before is None:
+                github.delete_file(repo, item.path, branch, f"govern: {ticket_id} Remove {item.path} after a failed approval")
+            else:
+                github.update_file(repo, item.path, branch, item.before, f"govern: {ticket_id} Restore {item.path} after a failed approval")
+        except Exception:  # an httpx error can't be named in this layer
+            log.exception("Ticket %s: could not restore %s on %s after a failed approval", ticket_id, item.path, branch)
 
 
 def pull_request_state(repo: DataPlatformRepo, pr_number: int) -> str:
