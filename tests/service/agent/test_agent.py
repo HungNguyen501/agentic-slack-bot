@@ -494,3 +494,40 @@ def test_another_tools_result_does_not_end_the_run(llm, characters, saved_histor
     reply = run(characters, tool_runner=runner)
 
     assert reply.text == "the answer"
+
+
+@pytest.mark.parametrize(
+    "read, then, ran",
+    [
+        # An edit needs a read of Linear first, so Linear's own text doesn't stop it; it stops everything else that changes something.
+        ("linear__get_issue", "linear__save_issue", True),
+        ("linear__get_issue", "remove_schedule", False),
+        # Channel and file content stops Linear's writes too.
+        ("read_channel_messages", "linear__save_issue", False),
+    ],
+)
+def test_which_writes_may_follow_a_read(llm, characters, read, then, ran):
+    llm.create_response.side_effect = [
+        MagicMock(output=[tool_call(read)], output_text=""),
+        MagicMock(output=[tool_call(then, "c2")], output_text=""),
+        MagicMock(output=[], output_text="the answer"),
+    ]
+
+    dispatch_tool = make_tool_runner(return_value="page")
+    run(characters, tool_runner=dispatch_tool)
+
+    assert [c.args[0] for c in dispatch_tool.call_args_list] == ([read, then] if ran else [read])
+
+
+@pytest.mark.parametrize("target, ran", [("eng", True), ("other", False)])
+def test_a_write_through_another_connection_than_the_one_read_is_refused(llm, characters, target, ran):
+    llm.create_response.side_effect = [
+        MagicMock(output=[tool_call("linear__get_issue", "c1", '{"mcp_connection": "eng"}')], output_text=""),
+        MagicMock(output=[tool_call("linear__save_issue", "c2", f'{{"mcp_connection": "{target}"}}')], output_text=""),
+        MagicMock(output=[], output_text="the answer"),
+    ]
+
+    dispatch_tool = make_tool_runner(return_value="page")
+    run(characters, tool_runner=dispatch_tool)
+
+    assert dispatch_tool.call_count == (2 if ran else 1)

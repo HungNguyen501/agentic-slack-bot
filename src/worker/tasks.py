@@ -11,6 +11,7 @@ from domain.characters.models import Character
 from infra.cache.chat_history import record_thread_messages
 from infra.clients import slack
 from service.access_control import review, submission
+from service.mcp import tools as mcp_tools
 from service.agent.agent import AgentReply, run_agent, summarize_answer
 from service.pr_reminders import run_reminder
 from worker import wiring
@@ -133,7 +134,10 @@ def reply_to_mention(
         answer, character = run_agent(question, thread_ts, channel, user_id=user, bot=bot, characters=wiring.character_service(), tool_runner=wiring.tool_dispatcher())
     except Exception as exc:
         log.exception("Agent error: %s", exc)
-        answer, character = AgentReply("Sorry, I ran into an error while processing your question. Please try again :hugging_face:.")
+        # A change made before the failure stays made, so say which before anyone asks for it again.
+        changes = mcp_tools.changes_note(bot_id, thread_ts)
+        apology = "Sorry, I ran into an error while processing your question. Please try again :hugging_face:."
+        answer, character = AgentReply("\n\n".join(filter(None, [apology, changes])))
     finally:
         # Stop and join before touching thinking.ts ourselves — otherwise a final animation
         # edit still in flight could land after (and clobber) the real answer below.

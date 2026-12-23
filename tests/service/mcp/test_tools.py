@@ -1,13 +1,15 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
 
+from domain.mcp.linear.configs import LinearConfigs
 from domain.mcp.errors import McpAuthError, McpError
-from domain.mcp.models import McpConnection, McpGrant, McpTool
+from domain.mcp.models import McpChange, McpConnection, McpCredential, McpGrant, McpTool
 from service.mcp import tools
 
-APP = McpConnection("eng", "client_credentials", "bot-a", "org-1", "Eng", client_id="abc", scopes=("read", "write"))
+APP = McpConnection("eng", "client_credentials", "org-1", "Eng", client_id="abc", scopes=("read", "write"), id="c-1")
 ISSUE = McpTool("get_issue", "Get an issue", {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]})
 ADMINS = frozenset({"UADMIN"})
 
@@ -17,13 +19,16 @@ def world():
     names = ["mcp_connections", "mcp_grants", "linear", "mcp_client", "redis_mcp"]
     patches = {name: patch(f"service.mcp.tools.{name}", autospec=True) for name in names}
     mocks = {name: p.start() for name, p in patches.items()}
-    mocks["mcp_grants"].for_bot.return_value = [McpGrant("eng", "bot-a", "admins")]
-    mocks["mcp_connections"].get.return_value = APP
-    mocks["mcp_connections"].read_secret.return_value = "s3cret"
+    mocks["mcp_grants"].for_bot.return_value = [McpGrant("eng", "bot-a", "admins", connection_id="c-1", can_write=True)]
+    mocks["mcp_connections"].get_by_id.return_value = APP
+    mocks["mcp_connections"].read_secret.return_value = McpCredential("s3cret", 1)
+    mocks["mcp_connections"].store_token.return_value = True
     mocks["mcp_connections"].read_token.return_value = ("cached", datetime.now(UTC) + timedelta(days=20))
     mocks["redis_mcp"].get_tools.return_value = None
     mocks["mcp_client"].list_tools.return_value = [ISSUE]
     mocks["mcp_client"].call_tool.return_value = ("ENG-1: open", False)
+    mocks["mcp_grants"].record.return_value = 7
+    mocks["mcp_grants"].changes.return_value = []
     mocks["linear"].request_token.return_value = ("fresh", 2591999)
     yield mocks
     patch.stopall()
@@ -52,7 +57,7 @@ def test_a_call_uses_the_cached_token_and_is_recorded(world):
 
     world["linear"].request_token.assert_not_called()
     assert world["mcp_client"].call_tool.call_args.args[1:] == ("cached", "get_issue", {"id": "ENG-1"})
-    world["mcp_grants"].record.assert_called_once_with("bot-a", "eng", "UADMIN", "C1", "1.0", "get_issue", "ok")
+    world["mcp_grants"].record.assert_called_once_with("bot-a", "eng", "UADMIN", "C1", "1.0", "get_issue", "ok", "")
 
 
 def test_a_refused_cached_token_is_replaced_once(world):
@@ -61,7 +66,7 @@ def test_a_refused_cached_token_is_replaced_once(world):
     assert call() == "ENG-1: open"
 
     assert world["mcp_client"].call_tool.call_args.args[1] == "fresh"
-    assert world["mcp_connections"].store_token.call_args.args[:2] == ("eng", "fresh")
+    assert world["mcp_connections"].store_token.call_args.args[:3] == ("c-1", 1, "fresh")
 
 
 def test_an_unknown_tool_is_not_run(world):
@@ -80,3 +85,119 @@ def test_a_long_answer_is_cut(world):
     world["mcp_client"].call_tool.return_value = ("x" * 30_000, False)
 
     assert call().endswith("[Cut at 20000 characters.]")
+
+
+def test_a_secret_replaced_while_a_token_is_asked_for_is_asked_for_again(world):
+    # Read scope only, so the tools are listed from one endpoint and each of the two operations asks for one token.
+    world["mcp_connections"].get_by_id.return_value = replace(APP, scopes=("read",))
+    world["mcp_connections"].read_token.return_value = None
+    world["mcp_connections"].read_secret.side_effect = [McpCredential("old", 1), McpCredential("new", 2)] * 2
+    world["mcp_connections"].store_token.side_effect = [False, True] * 2
+    world["linear"].request_token.side_effect = [("from-old", 100), ("from-new", 100)] * 2
+
+    assert call() == "ENG-1: open"
+
+    assert world["mcp_client"].call_tool.call_args.args[1] == "from-new"
+
+
+def test_a_removed_connection_is_not_followed_by_its_name(world):
+    world["mcp_connections"].get_by_id.return_value = None
+
+    assert "was removed" in call()
+    world["mcp_connections"].get.assert_not_called()
+    world["mcp_client"].call_tool.assert_not_called()
+
+
+def _two_endpoints(url, token):
+    created = McpTool("save_issue", "Create or edit an issue", {"type": "object", "properties": {}})
+    deleting = McpTool("delete_comment", "Delete a comment", {"type": "object", "properties": {}})
+    return [ISSUE] if url.endswith("/readonly") else [ISSUE, created, deleting]
+
+
+def test_an_app_that_may_write_is_offered_create_and_edit_but_never_delete(world):
+    world["mcp_client"].list_tools.side_effect = _two_endpoints
+
+    names = [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1")]
+
+    assert names == ["linear__get_issue", "linear__save_issue"]
+
+
+def test_a_read_scope_or_an_api_key_gets_no_write_tool(world):
+    world["mcp_client"].list_tools.side_effect = _two_endpoints
+    for connection in (replace(APP, scopes=("read",)), replace(APP, auth_type="api_key", client_id=None)):
+        world["mcp_connections"].get_by_id.return_value = connection
+
+        assert [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1")] == ["linear__get_issue"]
+        assert "may only read" in call(tool="linear__save_issue")
+
+    world["mcp_client"].call_tool.assert_not_called()
+
+
+def test_a_write_goes_to_the_full_endpoint_and_a_failed_one_warns_against_repeating(world):
+    world["mcp_client"].list_tools.side_effect = _two_endpoints
+    call(tool="linear__save_issue")
+    assert world["mcp_client"].call_tool.call_args.args[0] == LinearConfigs.MCP_WRITE_URL
+
+    lost = McpError("Could not reach Linear (TimeoutError).")
+    lost.request_sent = True
+    world["mcp_client"].call_tool.side_effect = lost
+    assert "may or may not have been made" in call(tool="linear__save_issue")
+    assert "may or may not" not in call()
+
+    world["mcp_client"].call_tool.side_effect = McpError("Could not reach Linear (ConnectError).")
+    assert "may or may not" not in call(tool="linear__save_issue")
+
+
+def test_a_grant_without_write_is_neither_offered_nor_allowed_to_write(world):
+    world["mcp_grants"].for_bot.return_value = [McpGrant("eng", "bot-a", "admins", connection_id="c-1")]
+    world["mcp_client"].list_tools.side_effect = _two_endpoints
+
+    assert [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1")] == ["linear__get_issue"]
+    assert "may only read" in call(tool="linear__save_issue")
+    world["mcp_client"].call_tool.assert_not_called()
+
+
+@pytest.mark.parametrize("sent, calls", [(True, 1), (False, 2)])
+def test_a_refused_token_retries_a_write_only_when_it_never_went_out(world, sent, calls):
+    world["mcp_client"].list_tools.side_effect = _two_endpoints
+    refused = McpAuthError("no")
+    refused.request_sent = sent
+    world["mcp_client"].call_tool.side_effect = [refused, ("done", False)]
+
+    call(tool="linear__save_issue")
+
+    assert world["mcp_client"].call_tool.call_count == calls
+
+
+def test_a_write_is_recorded_before_it_is_sent_and_finished_with_its_issue(world):
+    world["mcp_client"].list_tools.side_effect = _two_endpoints
+    world["mcp_client"].call_tool.return_value = ('{"identifier": "ENG-7"}', False)
+
+    call(tool="linear__save_issue")
+
+    assert world["mcp_grants"].record.call_args.args[-2:] == ("attempted", "ENG-1")
+    world["mcp_grants"].set_outcome.assert_called_once_with(7, "ok", "ENG-7")
+
+
+def test_a_write_that_cannot_be_recorded_is_not_sent(world):
+    world["mcp_client"].list_tools.side_effect = _two_endpoints
+    world["mcp_grants"].record.side_effect = McpError("The database request failed (OperationalError).")
+
+    assert "database request failed" in call(tool="linear__save_issue")
+    world["mcp_client"].call_tool.assert_not_called()
+
+
+def test_the_read_tools_stay_when_the_write_tools_cannot_be_listed(world):
+    world["mcp_client"].list_tools.side_effect = [[ISSUE], McpError("Could not reach Linear (TimeoutError).")]
+
+    assert [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1")] == ["linear__get_issue"]
+    world["redis_mcp"].set_tools.assert_not_called()
+
+
+def test_the_changes_of_a_thread_are_listed_for_the_model(world):
+    world["mcp_grants"].changes.return_value = [McpChange("eng", "save_issue", "ENG-7", "ok"), McpChange("eng", "save_comment", "", "attempted")]
+
+    note = tools.changes_note("bot-a", "1.0")
+
+    assert "- save_issue ENG-7 via eng: done" in note
+    assert "- save_comment (issue not known) via eng: may have been made" in note

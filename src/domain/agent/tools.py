@@ -1,7 +1,8 @@
 """Which tools the agent may use and when: the tool schemas it is offered, the categories they belong to, and the policy for untrusted content."""
 from dataclasses import dataclass
 
-from domain.mcp.configs import McpConfigs
+from domain.mcp.linear.configs import LinearConfigs
+from domain.mcp.linear.policy import is_write_tool
 from shared.configs import AgentConfigs
 
 
@@ -24,12 +25,17 @@ class ToolPolicy:
 
 def is_untrusted_content(name: str) -> bool:
     """Whether a tool returns text others wrote: channels and files, and whatever Linear holds."""
-    return name in ToolPolicy.UNTRUSTED_CONTENT_TOOLS or name.startswith(McpConfigs.TOOL_PREFIX)
+    return name in ToolPolicy.UNTRUSTED_CONTENT_TOOLS or name.startswith(LinearConfigs.TOOL_PREFIX)
+
+
+def is_linear_write(name: str) -> bool:
+    return name.startswith(LinearConfigs.TOOL_PREFIX) and is_write_tool(name.removeprefix(LinearConfigs.TOOL_PREFIX))
 
 
 def is_read_only(name: str) -> bool:
-    # The Linear tools come from the read-only endpoint.
-    return name in ToolPolicy.READ_ONLY_TOOLS or name.startswith(McpConfigs.TOOL_PREFIX)
+    if name.startswith(LinearConfigs.TOOL_PREFIX):
+        return not is_linear_write(name)
+    return name in ToolPolicy.READ_ONLY_TOOLS
 
 
 @dataclass(frozen=True)

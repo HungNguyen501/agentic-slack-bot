@@ -23,7 +23,8 @@ def _run(url: str, token: str, operation: Callable[[ClientSession], Awaitable]):
         async with (
             httpx2.AsyncClient(headers=headers, timeout=McpConfigs.CALL_TIMEOUT_SECONDS, event_hooks={"response": [note_status]}) as http,
             streamable_http_client(url, http_client=http) as streams,
-            ClientSession(streams[0], streams[1]) as session,
+            # Without this the SDK lists the tools again after a call, and a failure there would look like the call's own.
+            ClientSession(streams[0], streams[1], validate_tool_results=False) as session,
         ):
             await session.initialize()
             return await operation(session)
@@ -51,10 +52,20 @@ def list_tools(url: str, token: str) -> list[McpTool]:
 
 
 def call_tool(url: str, token: str, name: str, arguments: dict) -> tuple[str, bool]:
-    """Return the text of the tool's answer and whether the tool reported an error."""
+    """Return the text of the tool's answer and whether the tool reported an error.
+
+    A raised McpError says in `request_sent` whether the call had gone out.
+    """
+    sent = False
 
     async def operation(session: ClientSession) -> tuple[str, bool]:
+        nonlocal sent
+        sent = True
         result = await session.call_tool(name, arguments)
         return "\n".join(c.text for c in result.content if c.type == "text"), bool(result.is_error)
 
-    return _run(url, token, operation)
+    try:
+        return _run(url, token, operation)
+    except McpError as exc:
+        exc.request_sent = sent
+        raise

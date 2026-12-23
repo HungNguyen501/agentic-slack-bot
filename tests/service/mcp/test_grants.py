@@ -6,13 +6,13 @@ from domain.mcp.errors import McpError
 from domain.mcp.models import McpConnection, McpGrant
 from service.mcp import grants
 
-OWNED = McpConnection("eng", "api_key", "bot-a", "org-1", "Eng")
+CONNECTION = McpConnection("eng", "api_key", "org-1", "Eng")
 
 
 @pytest.fixture
 def connections():
     with patch("service.mcp.grants.mcp_connections", autospec=True) as mock:
-        mock.get.return_value = OWNED
+        mock.bot_exists.return_value = True
         yield mock
 
 
@@ -22,47 +22,57 @@ def db():
         yield mock
 
 
-def test_the_owner_bot_grants_another_bot_by_app_id(connections, db):
-    db.bot_id_for_app.return_value = "bot-b"
+@pytest.mark.parametrize("channels, audience", [((), "admins"), (("C123",), "channels")])
+def test_a_grant_is_for_the_admins_unless_channels_are_given(connections, db, channels, audience):
+    made = grants.grant("eng", "bot-b", channels)
 
-    made = grants.grant("bot-a", "U1", "eng", "admins", (), app_id="A2")
-
-    assert made == McpGrant("eng", "bot-b", "admins")
-    db.upsert.assert_called_once_with(made, "U1")
+    assert made == McpGrant("eng", "bot-b", audience, channels)
+    db.upsert.assert_called_once_with(made)
 
 
-@pytest.mark.parametrize(
-    "bot, audience, channels",
-    [("bot-b", "admins", ()), ("bot-a", "everyone", ()), ("bot-a", "channels", ()), ("bot-a", "admins", ("general",))],
-)
-def test_grant_is_refused(connections, db, bot, audience, channels):
-    with pytest.raises(McpError):
-        grants.grant(bot, "U1", "eng", audience, channels)
+def test_a_channel_name_is_refused(connections, db):
+    with pytest.raises(McpError, match="Slack ID"):
+        grants.grant("eng", "bot-b", ("general",))
 
     db.upsert.assert_not_called()
 
 
-def test_a_granted_bot_can_revoke_its_own_access(connections, db):
-    db.revoke.return_value = True
+def test_an_unknown_bot_is_refused(connections, db):
+    connections.bot_exists.return_value = False
 
-    grants.revoke("bot-b", "eng")
+    with pytest.raises(McpError, match="No bot has the id"):
+        grants.grant("eng", "nobody")
 
-    db.revoke.assert_called_once_with("eng", "bot-b")
-
-
-def test_only_the_owner_revokes_another_bot(connections, db):
-    db.bot_id_for_app.return_value = "bot-c"
-
-    with pytest.raises(McpError, match="owns"):
-        grants.revoke("bot-b", "eng", app_id="A3")
-
-    db.revoke.assert_not_called()
+    db.upsert.assert_not_called()
 
 
-def test_overview_shows_a_granted_bot_only_its_own_grant(connections, db):
+def test_an_unknown_connection_or_grant_is_an_error(connections, db):
+    db.upsert.return_value = False
+    db.revoke.return_value = False
+
+    with pytest.raises(McpError, match="No connection"):
+        grants.grant("eng", "bot-b")
+    with pytest.raises(McpError, match="no grant"):
+        grants.revoke("eng", "bot-b")
+
+
+def test_a_bot_sees_only_its_own_grant(connections, db):
     mine = McpGrant("eng", "bot-b", "admins")
     db.for_bot.return_value = [mine]
-    connections.list_all.return_value = [OWNED, McpConnection("other", "api_key", "bot-a", "org-1", "Eng")]
+    connections.list_for_bot.return_value = [CONNECTION]
 
-    assert grants.overview("bot-b") == [grants.ConnectionOverview(OWNED, False, [mine])]
-    db.for_connection.assert_not_called()
+    assert grants.for_bot("bot-b") == [grants.GrantedConnection(CONNECTION, mine)]
+    connections.list_for_bot.assert_called_once_with("bot-b")
+    db.list_all.assert_not_called()
+
+
+@pytest.mark.parametrize("scopes, allowed", [(("read", "write"), True), (("read",), False)])
+def test_writing_is_granted_only_on_a_connection_whose_scopes_allow_it(connections, db, scopes, allowed):
+    connections.get.return_value = McpConnection("eng", "client_credentials", "org-1", "Eng", client_id="abc", scopes=scopes)
+
+    if allowed:
+        assert grants.grant("eng", "bot-b", can_write=True).can_write
+    else:
+        with pytest.raises(McpError, match="only be read"):
+            grants.grant("eng", "bot-b", can_write=True)
+        db.upsert.assert_not_called()

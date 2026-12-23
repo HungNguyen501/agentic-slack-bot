@@ -1,4 +1,4 @@
-"""Operator commands for MCP credentials: `make mcp-secret-push / -update / -delete / -list`.
+"""Operator commands for MCP connections: `make mcp-secret-push / -update / -delete / -list`, `make mcp-grant / mcp-revoke`.
 
 The secret is read from a hidden prompt, or from stdin when it is piped, never from an argument (arguments end up in the shell history and `ps`).
 """
@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from domain.mcp.configs import McpConfigs
 from domain.mcp.errors import McpError
-from service.mcp import connections
+from service.mcp import connections, grants
 from shared.configs import Configs
 
 
@@ -32,7 +32,6 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     push = commands.add_parser("push")
     push.add_argument("--name", required=True)
-    push.add_argument("--bot", required=True)
     push.add_argument("--type", default=McpConfigs.API_KEY)
     push.add_argument("--client-id", default="")
     push.add_argument("--scopes", default="")
@@ -41,6 +40,14 @@ def _parser() -> argparse.ArgumentParser:
     delete.add_argument("--name", required=True)
     delete.add_argument("--yes", default="")
     commands.add_parser("list")
+    grant = commands.add_parser("grant")
+    grant.add_argument("--name", required=True)
+    grant.add_argument("--bot", required=True)
+    grant.add_argument("--channels", default="")
+    grant.add_argument("--write", default="")
+    revoke = commands.add_parser("revoke")
+    revoke.add_argument("--name", required=True)
+    revoke.add_argument("--bot", required=True)
     return parser
 
 
@@ -50,11 +57,15 @@ def _database() -> str:
     return f"{url.username}@{url.hostname}{url.path}"
 
 
+def _split(value: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in value.split(",") if part.strip())
+
+
 def _run(args: argparse.Namespace) -> str:
     if args.command == "push":
-        scopes = tuple(s.strip() for s in args.scopes.split(",") if s.strip())
-        connections.check_new(args.name, args.bot, args.type, args.client_id or None, scopes)
-        added = connections.add(args.name, args.bot, args.type, _read_secret(), args.client_id or None, scopes)
+        scopes = _split(args.scopes)
+        connections.check_new(args.name, args.type, args.client_id or None, scopes)
+        added = connections.add(args.name, args.type, _read_secret(), args.client_id or None, scopes)
         return f"Added {added.name}: Linear workspace {added.external_workspace_name!r}."
     if args.command == "update":
         connections.existing(args.name)
@@ -66,8 +77,24 @@ def _run(args: argparse.Namespace) -> str:
             return "Nothing deleted."
         connections.delete(args.name)
         return f"Deleted {args.name}. The key still works in Linear until you revoke it there."
+    if args.command == "grant":
+        made = grants.grant(args.name, args.bot, _split(args.channels), args.write == "1")
+        who = f"anyone in {', '.join(made.channel_ids)}" if made.channel_ids else "its admins"
+        may = "may read, create and edit" if made.can_write else "may only read"
+        return f"Granted {made.connection_name} to the bot {made.bot_id}, for {who}: it {may}."
+    if args.command == "revoke":
+        grants.revoke(args.name, args.bot)
+        return f"Revoked {args.name} from the bot {args.bot}."
+    return _list()
+
+
+def _list() -> str:
+    granted: dict[str, list[str]] = {}
+    for g in grants.all_grants():
+        who = ",".join(g.channel_ids) or g.audience
+        granted.setdefault(g.connection_name, []).append(f"{g.bot_id}({who}{',write' if g.can_write else ''})")
     rows = [
-        f"{c.name}\t{c.auth_type}\t{c.status}\t{c.external_workspace_name}\tbot={c.owner_bot_id}\tscopes={','.join(c.scopes) or '-'}"
+        f"{c.name}\t{c.auth_type}\t{c.status}\t{c.external_workspace_name}\tscopes={','.join(c.scopes) or '-'}\tbots={' '.join(granted.get(c.name, [])) or '-'}"
         for c in connections.list_all()
     ]
     return "\n".join(rows) or "No connections."

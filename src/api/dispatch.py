@@ -11,7 +11,7 @@ from api.pr_reminders import dispatch_pr_reminder_tool
 from api.schedules import dispatch_schedule_tool
 from domain.agent.tools import UnattendedRun, tool_category
 from domain.bots.models import BotConfig
-from domain.mcp.configs import McpConfigs
+from domain.mcp.linear.configs import LinearConfigs
 from domain.schedules.ports import ScheduleRepository
 from service import databricks_tools
 from service.access_control.request_form import DataAccessFormService
@@ -92,10 +92,10 @@ def dispatch_tool(
 
     if tool_category(name) == "mcp_admin":
         if user_id not in admin_users:
-            return "You are not authorized to manage MCP connections."
-        return dispatch_mcp_tool(name, args, user_id, bot.bot_id)
+            return "You are not authorized to see MCP connections."
+        return dispatch_mcp_tool(name, bot.bot_id)
 
-    if name.startswith(McpConfigs.TOOL_PREFIX):
+    if name.startswith(LinearConfigs.TOOL_PREFIX):
         if user_id is None:
             return "Scheduled runs can't use Linear."
         return mcp_tools.call(bot.bot_id, admin_users, user_id, channel, thread_ts, name, args)

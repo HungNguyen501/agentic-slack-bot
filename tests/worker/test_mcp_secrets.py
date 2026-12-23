@@ -4,12 +4,12 @@ from unittest.mock import patch
 
 import pytest
 
-from domain.mcp.models import McpConnection
+from domain.mcp.models import McpConnection, McpGrant
 from shared.configs import Configs
 from domain.mcp.errors import McpError
 from worker import mcp_secrets
 
-STORED = McpConnection("eng", "api_key", "bot-1", "org-1", "Eng")
+STORED = McpConnection("eng", "api_key", "org-1", "Eng")
 
 
 @pytest.fixture
@@ -19,11 +19,18 @@ def connections():
         yield mock
 
 
+@pytest.fixture(autouse=True)
+def grants():
+    with patch("worker.mcp_secrets.grants", autospec=True) as mock:
+        mock.all_grants.return_value = []
+        yield mock
+
+
 def test_push_reads_the_secret_from_stdin_and_never_prints_it(connections, capsys):
     with patch("worker.mcp_secrets._read_secret", autospec=True, return_value="lin_api_secret"):
-        assert mcp_secrets.main(["push", "--name", "eng", "--bot", "bot-1"]) == 0
+        assert mcp_secrets.main(["push", "--name", "eng"]) == 0
 
-    connections.add.assert_called_once_with("eng", "bot-1", "api_key", "lin_api_secret", None, ())
+    connections.add.assert_called_once_with("eng", "api_key", "lin_api_secret", None, ())
     output = capsys.readouterr()
     assert "lin_api_secret" not in output.out + output.err
 
@@ -70,10 +77,10 @@ def test_a_refused_change_prints_the_reason(connections, capsys):
 
 
 def test_a_refused_push_never_asks_for_the_secret(connections):
-    connections.check_new.side_effect = McpError("No bot has the id bot-1.")
+    connections.check_new.side_effect = McpError("A connection named 'eng' already exists; use update.")
 
     with patch("worker.mcp_secrets._read_secret", autospec=True) as read_secret:
-        assert mcp_secrets.main(["push", "--name", "eng", "--bot", "bot-1"]) == 1
+        assert mcp_secrets.main(["push", "--name", "eng"]) == 1
 
     read_secret.assert_not_called()
 
@@ -93,3 +100,27 @@ def test_a_terminal_that_cannot_hide_input_is_refused_before_reading(connections
     assert typed == []
     connections.update.assert_not_called()
     assert "can't hide" in capsys.readouterr().err
+
+
+def test_grant_passes_the_channels(grants, capsys):
+    grants.grant.return_value = McpGrant("eng", "bot-1", "channels", ("C1", "C2"))
+
+    assert mcp_secrets.main(["grant", "--name", "eng", "--bot", "bot-1", "--channels", "C1, C2"]) == 0
+
+    grants.grant.assert_called_once_with("eng", "bot-1", ("C1", "C2"), False)
+    assert "for anyone in C1, C2" in capsys.readouterr().out
+
+
+def test_revoke(grants):
+    assert mcp_secrets.main(["revoke", "--name", "eng", "--bot", "bot-1"]) == 0
+
+    grants.revoke.assert_called_once_with("eng", "bot-1")
+
+
+def test_list_shows_who_has_each_connection(connections, grants, capsys):
+    connections.list_all.return_value = [STORED]
+    grants.all_grants.return_value = [McpGrant("eng", "bot-1", "admins"), McpGrant("eng", "bot-2", "channels", ("C1",))]
+
+    mcp_secrets.main(["list"])
+
+    assert "bots=bot-1(admins) bot-2(C1)" in capsys.readouterr().out

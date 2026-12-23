@@ -108,7 +108,7 @@ scheduled: an admin schedules a self-contained question (add_schedule records th
 **Agent loop** (`src/service/agent/agent.py`):
 1. Router model (gpt-6.1-sol) picks skills from `src/resources/skills/*.md`
 2. System prompt = always-loaded skills + routed skills + today's date, then the persona of the thread's character (picked from the characters bound to the routed skills, else to `skill:core`)
-3. OpenAI Responses API tool calls (reasoning on, `AgentConfigs.REASONING_EFFORT`) → execute_query / get_job_run_details / schedule CRUD / check_pr_approvals / schedule_pr_reminder / request_data_access / list_synced_datasets / sync_dataset / schedule_dataset_sync / list_characters / add_character / update_character / remove_character / get_thinking_animation / update_thinking_animation / list_mcp_connections / grant_mcp_access / revoke_mcp_access / linear__* (only with a grant, see `service/mcp/tools.py`) / check_channel_access / read_channel_messages / read_channel_file / analyze_channel (tool schemas defined in `AgentConfigs.TOOLS`, `src/shared/configs.py`)
+3. OpenAI Responses API tool calls (reasoning on, `AgentConfigs.REASONING_EFFORT`) → execute_query / get_job_run_details / schedule CRUD / check_pr_approvals / schedule_pr_reminder / request_data_access / list_synced_datasets / sync_dataset / schedule_dataset_sync / list_characters / add_character / update_character / remove_character / get_thinking_animation / update_thinking_animation / list_mcp_connections / linear__* (only with a grant, see `service/mcp/tools.py`) / check_channel_access / read_channel_messages / read_channel_file / analyze_channel (tool schemas defined in `AgentConfigs.TOOLS`, `src/shared/configs.py`)
 4. Up to 10 iterations; history trimmed to last 20 pairs in Redis. After a channel or file was read in a run, only the read-only tools (`domain.agent.tools.ToolPolicy.READ_ONLY_TOOLS`) are offered or run in the rest of it
 
 ## Quick Commands
@@ -126,7 +126,8 @@ make compose-down-clean  # + remove volumes
 make db-migrate       # apply pending Flyway migrations in src/infra/db/migrations/ (reads SUPABASE_DB_URL)
 make db-migrate-info  # show applied/pending migration status
 make skills-sync      # replace the Supabase agent_skills table with src/resources/skills/ (reads SUPABASE_DB_URL)
-make mcp-secret-push MCP_NAME=<name> MCP_BOT=<bot id>   # add a Linear credential (hidden prompt); also mcp-secret-update / -delete / -list (RFC-012)
+make mcp-secret-push MCP_NAME=<name>   # add a Linear credential (hidden prompt); also mcp-secret-update / -delete / -list (RFC-012)
+make mcp-grant MCP_NAME=<name> MCP_BOT=<bot id>   # let a bot read with it (MCP_WRITE=1 also create/edit; MCP_CHANNELS=C1,C2 for anyone there, else its admins); also mcp-revoke
 
 docker compose logs -f receiver   # tail service logs
 docker compose logs -f worker
@@ -186,9 +187,9 @@ Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXT
 **Supabase `agent_skills` table** — the skill files copied into the database by `make skills-sync` (`name` PK, `filename`, `always`, `description`, `body`); workspace-wide, replaced whole on each sync.
 
 **Supabase `mcp_connections` table** (V27, [RFC-012](docs/rfc/RFC-012-linear-mcp-access.md)) — named Linear credentials, written only by the `make mcp-secret-*` commands; the worker reads them for the granted Linear tools:
-- `name` (unique), `server`, `auth_type` (`api_key` / `client_credentials`), `owner_bot_id`, `secret_id` (Vault; the value is never in the table), `client_id`, `scopes`, `status`, `external_workspace_id`, `external_workspace_name`, `token_secret_id` / `token_expires_at` (V28: the cached app token, in Vault)
+- `name` (unique), `server`, `auth_type` (`api_key` / `client_credentials`), `secret_id` (Vault; the value is never in the table), `client_id`, `scopes`, `status`, `external_workspace_id`, `external_workspace_name`, `token_secret_id` / `token_expires_at` (V28: the cached app token, in Vault)
 
-**Supabase `mcp_grants` and `mcp_audit_log` tables** (V28) — which bot may read through a connection and who (`audience` `admins` / `channels`, `channel_ids`); one audit row per Linear tool call, without arguments or results
+**Supabase `mcp_grants` and `mcp_audit_log` tables** (V28) — which bot may use a connection and who (`audience` `admins` / `channels`, `channel_ids`) and whether it may write (V31 `can_write`, default false; V31 also adds `mcp_audit_log.target`), written only by `make mcp-grant` / `mcp-revoke` (V30 dropped `mcp_connections.owner_bot_id`); one audit row per Linear tool call (without arguments or results) and per grant or revoke (written by the same statement as the change, as `operator`; `detail` says what changed). V29 adds `mcp_connections.secret_version`, so a token obtained with a replaced secret is never cached
 
 **Supabase `synced_datasets` table** — reference data copied from Databricks, shared across all bots (see `.claude/rules/architecture.md` "Synced Datasets"):
 - `dataset text` (PK), `description`, `source_sql` (read-only Databricks query), `enabled`, `column_names text[]`, `synced_rows jsonb` (last good snapshot, replaced whole), `row_count`, `last_synced_at`, `last_status` (`ok` / `error`), `last_error`
@@ -233,7 +234,7 @@ src/
     tasks.py                 # RQ task definitions (mentions, schedules, access request submission) — thin shell over service/
     wiring.py                # Composition root: builds the adapters + use cases, the `ToolServices` and the `ToolDispatcher` the agent loop runs its tools through
     seed_characters.py       # `python -m worker.seed_characters`, run at worker start (entrypoint.sh)
-    mcp_secrets.py           # `python -m worker.mcp_secrets`, run by `make mcp-secret-*`: add / re-key / delete / list MCP credentials
+    mcp_secrets.py           # `python -m worker.mcp_secrets`, run by `make mcp-secret-*` / `mcp-grant` / `mcp-revoke`: add / re-key / delete / list MCP credentials, grant / revoke them
   scheduler/
     app.py                   # Cron polling loop
     wiring.py                # Composition root: the schedule repository
@@ -248,7 +249,7 @@ src/
     characters.py            # list_characters / add_character / update_character / remove_character handlers
     channel_analysis.py      # check_channel_access / read_channel_messages / read_channel_file / analyze_channel handlers (format the pages and the analysis the agent reads)
     bots.py                  # get_thinking_animation / update_thinking_animation handlers
-    mcp.py                   # list / grant / revoke MCP connection handlers
+    mcp.py                   # list_mcp_connections handler
 
   service/                   # Use cases: orchestration, permission checks, the unit of work
     agent/agent.py           # Agent loop (OpenAI Responses API) + summarize_answer; returns an AgentReply (text + the character it spoke as)
@@ -260,7 +261,7 @@ src/
     characters.py            # CharacterService: pick for a feature or skills, list, add, update, remove, seed
     channel_analysis/        # service.py (ChannelAnalysisService: check_access, read with window / filter / paging, read_file, analyze), extraction_run.py (runs the extraction model over the chunks in parallel and counts the outcomes; knows nothing of Slack)
     bots/                    # settings.py (BotSettingsService: get / update the thinking animation), thinking.py (ThinkingService: posts the placeholder and animates it behind the `ThinkingMessages` port, with the per-process update throttle)
-    mcp/                     # connections.py: check a Linear credential, then store, replace or delete it; grants.py: who may use it; tools.py: offer and run the granted Linear tools
+    mcp/                     # connections.py: check a Linear credential, then store, replace or delete it; grants.py: which bots may use it (operator commands); tools.py: offer and run the granted Linear tools
 
   domain/                    # Pure: models, errors, ports (Protocols), rules, each feature's configs class. No I/O, no SDK
     agent/                   # tools.py (the tool schemas offered, `ToolPolicy`, `UnattendedRun`), ports.py (`ToolRunner`)
@@ -268,7 +269,7 @@ src/
     access_control/          # configs.py (AccessControlConfigs: form limits, repo paths, PR template, patterns, wording), access_request_options.py (FormOptions from the synced datasets; Redis key of the snapshot), access_request_button.py (the button's `value` and blocks), access_request_submission.py (VerifiedAccessRequest), access_control_rules.py (renders rules_v2.yaml / service_principals.yaml entries, reads them), rule_edits.py (upsert a request's groups and tags into its rule and take them off again, as text edits), rules_yaml.py (the one safe reader of a rules text), repo_settings.py (`DataPlatformRepo`: parses the skill's `config` block), access_request_pr.py (fills the data-platform PR template), cancel_plan.py (what a cancel does, pure), request_review.py (the review model's input from the facts and the bounds on its answer, pure; what to look for is the skill), emails.py, ticket_ids.py, errors.py
     pr_reminders/            # configs.py (PrRemindersConfigs: patterns, GraphQL fields, pacing, wording), pr_links.py, queries.py (GitHub GraphQL query + parser), status.py (reviewDecision -> bucket), message.py (picks and fills in the reminder templates; the only live mentions are the validated user IDs it is given), limits.py (cron interval, expiry, timezone, mention parsing, ReminderRequestError), models.py (ScheduleRequest)
     bots/                    # BotConfig (with its `BotSettings`), BotSettingsChange / ThinkingChange, BotRepository port, errors, configs.py (BotsConfigs), thinking.py (emoji shortcode rule)
-    mcp/                     # McpConfigs, models, errors, policy.py (who a grant admits)
+    mcp/                     # McpConfigs, models, errors, policy.py (who a grant admits); a server's own constants and rules in its folder (`linear/`: LinearConfigs, which tools write)
     schedules/               # Schedule / AddedReminder / AddedDatasetSync models, ScheduleRepository port, rules
     dataset_sync/            # configs.py (DatasetSyncConfigs: row cap, minimum interval, shrink guard), models, errors, ports (DatasetRepository, DatasetReader, DatasetFetcher, FailureNotifier)
     characters/              # configs.py (CharactersConfigs), Character / CharacterChanges (`apply_to` holds the update's merge rules) / CharacterOverview / RemovedCharacter / SeedResult, ports (CharacterRepository, CharacterSource, KnownSkills, ThreadCharacterStore), validation (pure; run on every read), persona (the fixed `## Voice` block)

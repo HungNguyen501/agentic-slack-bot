@@ -228,7 +228,7 @@ def test_mcp_tools_are_admin_only_and_scoped_to_the_bot():
 
     assert "not authorized" in refused
     assert allowed == "ok"
-    handler.assert_called_once_with("list_mcp_connections", {}, "UADMIN", BOT.bot_id)
+    handler.assert_called_once_with("list_mcp_connections", BOT.bot_id)
 
 
 def test_linear_tools_go_to_the_service_which_checks_the_grant_and_never_for_a_scheduled_run():

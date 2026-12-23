@@ -5,7 +5,7 @@ from datetime import datetime
 import psycopg
 
 from domain.mcp.errors import McpError
-from domain.mcp.models import McpConnection
+from domain.mcp.models import McpConnection, McpCredential
 from infra.db.connection import connect
 
 
@@ -14,7 +14,7 @@ def _columns() -> str:
 
 
 def _row_to_connection(row: dict) -> McpConnection:
-    return McpConnection(**{**row, "scopes": tuple(row["scopes"] or ())})
+    return McpConnection(**{**row, "id": str(row["id"]), "scopes": tuple(row["scopes"] or ())})
 
 
 def _failed(exc: psycopg.Error) -> McpError:
@@ -50,20 +50,43 @@ def list_all() -> list[McpConnection]:
         raise _failed(exc) from None
 
 
+def get_by_id(connection_id: str) -> McpConnection | None:
+    try:
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT {_columns()} FROM mcp_connections WHERE id = %s", (connection_id,))
+            row = cur.fetchone()
+    except psycopg.Error as exc:
+        raise _failed(exc) from None
+    return _row_to_connection(row) if row else None
+
+
+def list_for_bot(bot_id: str) -> list[McpConnection]:
+    """The connections the bot has a grant on; no other bot's are read."""
+    try:
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_columns()} FROM mcp_connections "
+                "WHERE id IN (SELECT connection_id FROM mcp_grants WHERE bot_id = %(bot_id)s) ORDER BY name",
+                {"bot_id": bot_id},
+            )
+            return [_row_to_connection(row) for row in cur.fetchall()]
+    except psycopg.Error as exc:
+        raise _failed(exc) from None
+
+
 def add(connection: McpConnection, secret: str) -> None:
     """Store the secret in Vault and the connection that points at it, in one statement."""
     try:
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "WITH new AS (SELECT gen_random_uuid() AS id) "
-                "INSERT INTO mcp_connections (id, name, auth_type, owner_bot_id, secret_id, client_id, scopes, external_workspace_id, external_workspace_name) "
-                "SELECT new.id, %(name)s, %(auth_type)s, %(owner_bot_id)s, "
+                "INSERT INTO mcp_connections (id, name, auth_type, secret_id, client_id, scopes, external_workspace_id, external_workspace_name) "
+                "SELECT new.id, %(name)s, %(auth_type)s, "
                 "vault.create_secret(%(secret)s, 'mcp-' || new.id, 'Credential of MCP connection ' || %(name)s::text), "
                 "%(client_id)s, %(scopes)s, %(workspace_id)s, %(workspace_name)s FROM new",
                 {
                     "name": connection.name,
                     "auth_type": connection.auth_type,
-                    "owner_bot_id": connection.owner_bot_id,
                     "secret": secret,
                     "client_id": connection.client_id,
                     "scopes": list(connection.scopes),
@@ -73,8 +96,6 @@ def add(connection: McpConnection, secret: str) -> None:
             )
     except psycopg.errors.UniqueViolation:
         raise McpError(f"A connection named {connection.name!r} already exists; use update.") from None
-    except psycopg.errors.ForeignKeyViolation:
-        raise McpError(f"No bot has the id {connection.owner_bot_id}.") from None
     except psycopg.Error as exc:
         raise _failed(exc) from None
 
@@ -92,7 +113,11 @@ def update_secret(name: str, secret: str) -> bool:
             cur.execute("SELECT secret_id, token_secret_id FROM mcp_connections WHERE name = %s FOR UPDATE", (name,))
             row = cur.fetchone()
             if row:
-                cur.execute("UPDATE mcp_connections SET status = 'active', token_secret_id = NULL, token_expires_at = NULL WHERE name = %s", (name,))
+                cur.execute(
+                    "UPDATE mcp_connections SET status = 'active', secret_version = secret_version + 1, token_secret_id = NULL, token_expires_at = NULL "
+                    "WHERE name = %s",
+                    (name,),
+                )
                 cur.execute("SELECT vault.update_secret(%s, %s)", (row["secret_id"], secret))
                 _delete_vault_secrets(cur, row["token_secret_id"])
             return row is not None
@@ -113,26 +138,28 @@ def delete(name: str) -> bool:
         raise _failed(exc) from None
 
 
-def read_secret(name: str) -> str | None:
+def read_secret(connection_id: str) -> McpCredential | None:
     try:
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT s.decrypted_secret FROM mcp_connections c JOIN vault.decrypted_secrets s ON s.id = c.secret_id WHERE c.name = %s", (name,)
+                "SELECT s.decrypted_secret, c.secret_version FROM mcp_connections c "
+                "JOIN vault.decrypted_secrets s ON s.id = c.secret_id WHERE c.id = %s",
+                (connection_id,),
             )
             row = cur.fetchone()
     except psycopg.Error as exc:
         raise _failed(exc) from None
-    return row["decrypted_secret"] if row else None
+    return McpCredential(row["decrypted_secret"], row["secret_version"]) if row else None
 
 
-def read_token(name: str) -> tuple[str, datetime] | None:
+def read_token(connection_id: str) -> tuple[str, datetime] | None:
     """The cached access token and when it expires, or None when none is stored."""
     try:
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT s.decrypted_secret, c.token_expires_at FROM mcp_connections c "
-                "JOIN vault.decrypted_secrets s ON s.id = c.token_secret_id WHERE c.name = %s",
-                (name,),
+                "JOIN vault.decrypted_secrets s ON s.id = c.token_secret_id WHERE c.id = %s",
+                (connection_id,),
             )
             row = cur.fetchone()
     except psycopg.Error as exc:
@@ -140,20 +167,23 @@ def read_token(name: str) -> tuple[str, datetime] | None:
     return (row["decrypted_secret"], row["token_expires_at"]) if row and row["token_expires_at"] else None
 
 
-def store_token(name: str, token: str, expires_at: datetime) -> None:
+def store_token(connection_id: str, secret_version: int, token: str, expires_at: datetime) -> bool:
+    """Cache a token, unless the connection was deleted or its secret replaced since the token was asked for: then nothing is stored."""
     try:
         with connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT id, token_secret_id FROM mcp_connections WHERE name = %s FOR UPDATE", (name,))
+            # The lock makes a replacement that is under way finish first, and the version is then checked against its result.
+            cur.execute("SELECT token_secret_id FROM mcp_connections WHERE id = %s AND secret_version = %s FOR UPDATE", (connection_id, secret_version))
             row = cur.fetchone()
             if not row:
-                return
+                return False
             if row["token_secret_id"]:
                 cur.execute("SELECT vault.update_secret(%s, %s)", (row["token_secret_id"], token))
-                cur.execute("UPDATE mcp_connections SET token_expires_at = %s WHERE id = %s", (expires_at, row["id"]))
+                cur.execute("UPDATE mcp_connections SET token_expires_at = %s WHERE id = %s", (expires_at, connection_id))
             else:
                 cur.execute(
                     "UPDATE mcp_connections SET token_secret_id = vault.create_secret(%s, 'mcp-token-' || id), token_expires_at = %s WHERE id = %s",
-                    (token, expires_at, row["id"]),
+                    (token, expires_at, connection_id),
                 )
+            return True
     except psycopg.Error as exc:
         raise _failed(exc) from None

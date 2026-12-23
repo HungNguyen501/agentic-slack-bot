@@ -7,14 +7,12 @@ from domain.mcp.errors import McpError
 from domain.mcp.models import McpConnection, Workspace
 from service.mcp import connections
 
-BOT = "data-nerd"
-STORED = McpConnection("eng", "api_key", BOT, "org-1", "Eng")
+STORED = McpConnection("eng", "api_key", "org-1", "Eng")
 
 
 @pytest.fixture
 def db():
     with patch("service.mcp.connections.mcp_connections", autospec=True) as mock:
-        mock.bot_exists.return_value = True
         mock.get.return_value = None
         mock.list_all.return_value = []
         yield mock
@@ -29,45 +27,34 @@ def linear():
 
 
 def test_add_stores_a_verified_key(db, linear):
-    connection = connections.add("eng", BOT, "api_key", "lin_api_x")
+    connection = connections.add("eng", "api_key", "lin_api_x")
 
     assert connection == STORED
     db.add.assert_called_once_with(STORED, "lin_api_x")
 
 
 def test_add_client_credentials_uses_default_scopes(db, linear):
-    connection = connections.add("eng", BOT, "client_credentials", "s3cret", client_id="abc")
+    connection = connections.add("eng", "client_credentials", "s3cret", client_id="abc")
 
     assert connection.scopes == ("read", "write")
     linear.workspace_for_client_credentials.assert_called_once_with("abc", "s3cret", ("read", "write"))
 
 
 @pytest.mark.parametrize(
-    "name, bot, auth_type, secret, client_id",
+    "name, auth_type, secret, client_id",
     [
-        ("Bad Name", BOT, "api_key", "lin_api_x", None),
-        ("eng", "", "api_key", "lin_api_x", None),
-        ("eng", BOT, "password", "lin_api_x", None),
-        ("eng", BOT, "api_key", "", None),
-        ("eng", BOT, "api_key", "not-a-linear-key", None),
-        ("eng", BOT, "client_credentials", "s3cret", None),
-        ("eng", BOT, "api_key", "lin_api_x", "abc"),
+        ("Bad Name", "api_key", "lin_api_x", None),
+        ("eng", "password", "lin_api_x", None),
+        ("eng", "api_key", "", None),
+        ("eng", "api_key", "not-a-linear-key", None),
+        ("eng", "client_credentials", "s3cret", None),
+        ("eng", "api_key", "lin_api_x", "abc"),
     ],
 )
-def test_add_refuses_bad_input_without_storing(db, linear, name, bot, auth_type, secret, client_id):
+def test_add_refuses_bad_input_without_storing(db, linear, name, auth_type, secret, client_id):
     with pytest.raises(McpError):
-        connections.add(name, bot, auth_type, secret, client_id=client_id)
+        connections.add(name, auth_type, secret, client_id=client_id)
 
-    db.add.assert_not_called()
-
-
-def test_add_refuses_an_unknown_owner_before_calling_linear(db, linear):
-    db.bot_exists.return_value = False
-
-    with pytest.raises(McpError, match="No bot has the id"):
-        connections.add("eng", BOT, "api_key", "lin_api_x")
-
-    linear.workspace_for_api_key.assert_not_called()
     db.add.assert_not_called()
 
 
@@ -75,7 +62,7 @@ def test_add_refuses_an_existing_name(db, linear):
     db.get.return_value = STORED
 
     with pytest.raises(McpError, match="already exists"):
-        connections.add("eng", BOT, "api_key", "lin_api_x")
+        connections.add("eng", "api_key", "lin_api_x")
 
 
 def test_update_refuses_a_key_of_another_workspace(db, linear):
@@ -110,10 +97,10 @@ def test_delete_unknown_name(db):
 
 
 def test_add_refuses_a_second_connection_for_an_app_before_calling_linear(db, linear):
-    db.list_all.return_value = [McpConnection("app", "client_credentials", BOT, "org-1", "Eng", client_id="abc", scopes=("read", "write"))]
+    db.list_all.return_value = [McpConnection("app", "client_credentials", "org-1", "Eng", client_id="abc", scopes=("read", "write"))]
 
     with pytest.raises(McpError, match="already connected as 'app'"):
-        connections.add("eng", BOT, "client_credentials", "s3cret", client_id="abc")
+        connections.add("eng", "client_credentials", "s3cret", client_id="abc")
 
     linear.workspace_for_client_credentials.assert_not_called()
     db.add.assert_not_called()
@@ -121,13 +108,6 @@ def test_add_refuses_a_second_connection_for_an_app_before_calling_linear(db, li
 
 def test_add_refuses_scopes_for_an_api_key(db, linear):
     with pytest.raises(McpError, match="no scopes"):
-        connections.add("eng", BOT, "api_key", "lin_api_x", scopes=("read",))
+        connections.add("eng", "api_key", "lin_api_x", scopes=("read",))
 
     db.add.assert_not_called()
-
-
-def test_list_owned_leaves_out_other_bots_connections(db):
-    other = McpConnection("other", "api_key", "another-bot", "org-1", "Eng")
-    db.list_all.return_value = [STORED, other]
-
-    assert connections.list_owned(BOT) == [STORED]

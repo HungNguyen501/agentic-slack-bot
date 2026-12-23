@@ -29,7 +29,7 @@ skills-sync:
 MCP_SECRET = if [ -z "$$SUPABASE_DB_URL" ] && [ -f ./.env ]; then set -a; . ./.env; set +a; fi; PYTHONPATH=src uv run python -m worker.mcp_secrets
 
 mcp-secret-push:
-	@$(MCP_SECRET) push --name="$$MCP_NAME" --bot="$$MCP_BOT" --type="$${MCP_TYPE:-api_key}" --client-id="$$MCP_CLIENT_ID" --scopes="$$MCP_SCOPES"
+	@$(MCP_SECRET) push --name="$$MCP_NAME" --type="$${MCP_TYPE:-api_key}" --client-id="$$MCP_CLIENT_ID" --scopes="$$MCP_SCOPES"
 
 mcp-secret-update:
 	@$(MCP_SECRET) update --name="$$MCP_NAME"
@@ -39,6 +39,12 @@ mcp-secret-delete:
 
 mcp-secret-list:
 	@$(MCP_SECRET) list
+
+mcp-grant:
+	@$(MCP_SECRET) grant --name="$$MCP_NAME" --bot="$$MCP_BOT" --channels="$$MCP_CHANNELS" --write="$$MCP_WRITE"
+
+mcp-revoke:
+	@$(MCP_SECRET) revoke --name="$$MCP_NAME" --bot="$$MCP_BOT"
 
 lint-sql:
 	@sqlfluff lint src/infra/db/migrations/
@@ -102,10 +108,12 @@ help:
 	@echo "                                 (SUPABASE_DB_URL from the env or .env; CI runs it on merge)"
 	@echo ""
 	@echo "MCP credentials (stored in Supabase Vault; SUPABASE_DB_URL from the env or .env):"
-	@echo "  make mcp-secret-push   MCP_NAME=<name> MCP_BOT=<bot id> [MCP_TYPE=client_credentials MCP_CLIENT_ID=<id> MCP_SCOPES=read,write]"
+	@echo "  make mcp-secret-push   MCP_NAME=<name> [MCP_TYPE=client_credentials MCP_CLIENT_ID=<id> MCP_SCOPES=read,write]"
 	@echo "  make mcp-secret-update MCP_NAME=<name>         Replace the secret (same Linear workspace)"
 	@echo "  make mcp-secret-delete MCP_NAME=<name> [MCP_YES=1] Delete the connection and its secret"
-	@echo "  make mcp-secret-list                       List connections (no secrets)"
+	@echo "  make mcp-secret-list                       List connections and their grants (no secrets)"
+	@echo "  make mcp-grant  MCP_NAME=<name> MCP_BOT=<bot id> [MCP_CHANNELS=C1,C2] [MCP_WRITE=1]  Read only unless MCP_WRITE=1"
+	@echo "  make mcp-revoke MCP_NAME=<name> MCP_BOT=<bot id>"
 	@echo ""
 	@echo "Image publishing:"
 	@echo "  make docker-login         docker login -u hungwnguyen"

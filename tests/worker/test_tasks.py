@@ -13,6 +13,13 @@ from worker import tasks
 BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret")
 
 
+@pytest.fixture(autouse=True)
+def mcp_tools():
+    with patch("worker.tasks.mcp_tools", autospec=True) as mock:
+        mock.changes_note.return_value = ""
+        yield mock
+
+
 def with_placeholder(wiring, ts="placeholder-ts"):
     """Make the patched wiring's thinking service hand out a placeholder with this ts; returns the placeholder."""
     placeholder = wiring.thinking_service.return_value.start.return_value
