@@ -214,11 +214,14 @@ def open_data_access_pr(
     existing = check_open_pull_request(repo, ticket_id)
     github.ensure_branch(repo, branch)
 
-    wrote = _upsert_branch_rule(repo, branch, ticket_id, verified)
+    # The rule is written last: once it is on the branch of an open pull request it can be merged, so nothing that can still fail may come after
+    # it but the refresh of the pull request's text, which `_ensure_pull_request` tolerates. A snapshot that fails first leaves no rule published.
+    wrote = False
     if service_principals_yaml is not None:
-        wrote |= _write_snapshot(
+        wrote = _write_snapshot(
             repo, branch, service_principals_yaml, f"govern: {ticket_id} Update service principals audit snapshot for {verified.user_email}"
         )
+    wrote |= _upsert_branch_rule(repo, branch, ticket_id, verified)
     return _ensure_pull_request(repo, branch, ticket_id, existing, wrote, pr_title, pr_body)
 
 

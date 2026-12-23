@@ -230,29 +230,11 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
 
 
 def _publish_and_reply(approval: "_Approval", row: AccessRequest, approver_id: str, resolved: _Resolved, added_groups: dict[str, str]) -> str:
-    """Publish the approval and return the reply: the approval's, or the refusal of a request that adds nothing or whose rules file can't take
-    its rule (what the failed attempt made usable is undone, the request stays pending)."""
-    try:
-        pr_url = _open_pull_request(approval, row, resolved)
-    except NothingToChangeError:
-        # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
-        undo = _deactivate_again(row, resolved)
-        # A principal the request owns is not left with memberships this attempt added: the request stays pending and has no cancel. One it
-        # does not own keeps its setup, which the reply says (APPROVE_NOTHING_TO_CHANGE_PRINCIPAL).
-        groups = "" if undo is _Undo.NOT_OWNED else _groups_suffix(row, resolved, added_groups)
-        return _nothing_to_change_reply(row, resolved, approval.repo.base_branch, undo) + groups
-    except CheckUnavailableError:
-        # The file changed since the pre-flight read it, or the identity the principal gave the rule made it unreadable: nothing was opened.
-        repo = approval.repo
-        refusal = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch)
-        return refusal + _groups_suffix(row, resolved, added_groups) + _undo_suffix(_deactivate_again(row, resolved), resolved)
-    except Exception:
-        # Any other failure before the pull request is known to be open (the principals listing for the snapshot, GitHub): the request stays
-        # pending and has no cancel, so what this attempt made usable is taken back, as for a refusal, and the failure goes on to RQ. A failure of
-        # the records below is not handled this way: the pull request is open by then.
-        _groups_suffix(row, resolved, added_groups)
-        _deactivate_again(row, resolved)
-        raise
+    """Publish the approval, record it and return the reply: the approval's, or the refusal of a request that adds nothing or whose rules file
+    can't take its rule."""
+    pr_url, refusal = _open_pull_request_or_undo(approval, row, resolved, added_groups)
+    if refusal is not None:
+        return refusal
     _record_approval(approval, row, resolved, pr_url)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
@@ -262,6 +244,31 @@ def _publish_and_reply(approval: "_Approval", row: AccessRequest, approver_id: s
         f"{approval.repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
         "deploy step is needed; just approve and merge the PR itself once it looks right." + resolved.warning
     )
+
+
+def _open_pull_request_or_undo(approval: "_Approval", row: AccessRequest, resolved: _Resolved, added_groups: dict[str, str]) -> tuple[str | None, str | None]:
+    """Open the pull request: (its url, None), or (None, the refusal) after undoing what the failed attempt made usable (the request stays pending)."""
+    try:
+        return _open_pull_request(approval, row, resolved), None
+    except NothingToChangeError:
+        # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
+        undo = _deactivate_again(row, resolved)
+        # A principal the request owns is not left with memberships this attempt added: the request stays pending and has no cancel. One it
+        # does not own keeps its setup, which the reply says (APPROVE_NOTHING_TO_CHANGE_PRINCIPAL).
+        groups = "" if undo is _Undo.NOT_OWNED else _groups_suffix(row, resolved, added_groups)
+        return None, _nothing_to_change_reply(row, resolved, approval.repo.base_branch, undo) + groups
+    except CheckUnavailableError:
+        # The file changed since the pre-flight read it, or the identity the principal gave the rule made it unreadable: nothing was opened.
+        repo = approval.repo
+        refusal = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch)
+        return None, refusal + _groups_suffix(row, resolved, added_groups) + _undo_suffix(_deactivate_again(row, resolved), resolved)
+    except Exception:
+        # Any other failure before the pull request is known to be open (the principals listing for the snapshot, GitHub): the request stays
+        # pending and has no cancel, so what this attempt made usable is taken back, as for a refusal, and the failure goes on to RQ. A failure of
+        # the records is not handled this way: the pull request is open by then.
+        _groups_suffix(row, resolved, added_groups)
+        _deactivate_again(row, resolved)
+        raise
 
 
 def _resolved_identity_refusal(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> str | None:
@@ -497,6 +504,10 @@ def _groups_suffix(row: AccessRequest, resolved: _Resolved, added: dict[str, str
         return ""
     failed = service_principals.remove_from_groups(resolved.service_principal_id, added)
     if failed:
+        # The reply is dropped when the failure that called for this clean-up goes on to RQ, so what is still granted is logged here.
+        log.error(
+            "Could not take back the groups added for request %s from service principal %s: still granted %s", row.id, resolved.service_principal_id, ", ".join(failed)
+        )
         return AccessControlConfigs.APPROVE_GROUPS_NOT_REMOVED.format(name=resolved.display_name, groups=_names(failed))
     log.info("Took back the groups added for request %s: %s", row.id, ", ".join(added))
     return AccessControlConfigs.APPROVE_GROUPS_REMOVED.format(name=resolved.display_name, groups=_names(added))

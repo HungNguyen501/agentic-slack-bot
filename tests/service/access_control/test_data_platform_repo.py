@@ -82,10 +82,10 @@ def test_the_pull_request_opens_on_the_branch_files_and_base_of_the_settings():
     gh.ensure_branch.assert_called_once_with(REPO, "govern/CENG-1")
     gh.get_file.assert_called_once_with(REPO, "configs/rules.yaml", "govern/CENG-1")
     assert [c.args[:3] for c in gh.update_file.call_args_list] == [
-        (REPO, "configs/rules.yaml", "govern/CENG-1"),
         (REPO, "configs/principals.yaml", "govern/CENG-1"),
+        (REPO, "configs/rules.yaml", "govern/CENG-1"),
     ]
-    assert gh.update_file.call_args_list[0].kwargs["expected_sha"] == "sha"
+    assert gh.update_file.call_args_list[1].kwargs["expected_sha"] == "sha"
     assert url == "https://github.com/o/r/pull/9"
 
 
@@ -670,3 +670,16 @@ def test_a_failed_refresh_of_the_open_pull_requests_text_does_not_fail_the_appro
     gh.update_file.assert_called_once()
     assert url == "https://github.com/o/r/pull/9"
     assert "could not refresh the title and body" in caplog.text
+
+
+def test_a_failed_snapshot_write_leaves_the_rule_unpublished_on_an_open_pull_requests_branch():
+    with patch("service.access_control.data_platform_repo.github", autospec=True) as gh:
+        gh.get_file.return_value = ("rules:\n", "sha")
+        gh.find_open_pull_request.return_value = ("https://github.com/o/r/pull/9", 9, "trunk")
+        gh.try_get_file.return_value = ("old snapshot", "blob")
+        gh.update_file.side_effect = httpx.ConnectError("down")
+
+        with pytest.raises(httpx.ConnectError):
+            data_platform_repo.open_data_access_pr(REPO, "CENG-1", JANE, "snapshot", "title", "body")
+
+    assert [c.args[1] for c in gh.update_file.call_args_list] == ["configs/principals.yaml"]

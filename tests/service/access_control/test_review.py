@@ -965,6 +965,20 @@ def test_groups_the_bot_cannot_take_off_after_a_publication_refusal_are_named_in
     assert "were taken off again" not in reply
 
 
+def test_groups_still_granted_after_a_failed_publication_are_logged_because_the_failure_goes_on_to_rq_without_a_reply(world, caplog):
+    world.add_to_groups.return_value = {"gpt-users": "g-1", "other": "g-2"}
+    world.remove_from_groups.return_value = ["other"]
+    world.open_pr.side_effect = RuntimeError("github down")
+    row = access_request(status="pending", service_principal_provisioned=False)
+
+    with pytest.raises(RuntimeError):
+        review._approve(BOT, row, "UREV")
+
+    assert f"request {row.id}" in caplog.text
+    assert "sp-1" in caplog.text
+    assert "still granted other" in caplog.text
+
+
 def test_no_group_is_taken_off_when_this_attempt_added_none(world):
     world.open_pr.side_effect = CheckUnavailableError("no list to add to")
 
