@@ -8,6 +8,7 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
+from domain.access_control.emails import service_principal_emails, service_principal_names
 from domain.access_control.errors import DecisionBusyError
 from infra.db.connection import connect
 
@@ -218,17 +219,23 @@ def update_access_request_status(
         )
 
 
-def list_approved_by_email(email: str, exclude_id: str) -> list[AccessRequest]:
-    """Fetch the other approved requests for an email, oldest first, across bots, threads and tickets (a service principal is workspace-wide).
+def list_approved_for_principal(email: str, exclude_id: str, service_principal_id: str | None) -> list[AccessRequest]:
+    """Fetch the other approved requests that concern an email or a service principal, oldest first, across bots, threads and tickets (a
+    service principal is workspace-wide).
+
+    Two emails can name one principal (`a@x` and `svc-a@x` are both `svc-a@x`), so the principal's recorded id finds the requests of other
+    emails that use it, and the emails that can name the same principal (`service_principal_emails`) find the requests that recorded no id yet.
 
     Args:
         email: The requested person's email; compared ignoring letter case.
         exclude_id: The request being looked at, left out of the result.
+        service_principal_id: The principal this request recorded, or None when it has none.
     """
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            f"SELECT {_columns()} FROM access_requests WHERE lower(user_email) = lower(%s) AND status = 'approved' AND id <> %s ORDER BY created_at",
-            (email, exclude_id),
+            f"SELECT {_columns()} FROM access_requests WHERE (lower(user_email) = ANY(%s) OR service_principal_id = %s) "
+            "AND status = 'approved' AND id <> %s ORDER BY created_at",
+            (list(service_principal_emails(email)), service_principal_id, exclude_id),
         )
         return [_row_to_access_request(row) for row in cur.fetchall()]
 
@@ -244,19 +251,19 @@ def replace_ticket_pr_urls(ticket_id: str, old_urls: list[str], pr_url: str) -> 
         cur.execute("UPDATE access_requests SET pr_url = %s WHERE ticket_id = %s AND status = 'approved' AND pr_url = ANY(%s)", (pr_url, ticket_id, old_urls))
 
 
-def other_request_provisioned(email: str, exclude_id: str, service_principal_id: str) -> bool:
-    """Whether the bot created or reactivated this very service principal for another request for the email, whatever that request's status is now.
+def other_request_provisioned(exclude_id: str, service_principal_id: str) -> bool:
+    """Whether the bot created or reactivated this very service principal for another request, whatever that request's email or status is now.
 
     Ownership is of the principal, not of the email: a principal the bot made that was deleted and replaced by one an administrator made has
-    another id, so the old request's flag says nothing about the replacement. The flag is written before the Databricks change and the id
-    right after it (`record_principal_id`), so a request whose approval failed in between still counts. The price: an approval that set the flag
+    another id, so the old request's flag says nothing about the replacement, and a request for another email that names the same principal
+    (`a@x` and `svc-a@x`) is about the same one. The flag is written before the Databricks change and the id right after it
+    (`record_principal_id`), so a request whose approval failed in between still counts. The price: an approval that set the flag
     and then failed before the change has no id and counts for nothing, which leaves a principal active, never deactivates one that is not ours.
     """
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT EXISTS (SELECT 1 FROM access_requests WHERE lower(user_email) = lower(%s) AND id <> %s "
-            "AND service_principal_provisioned AND service_principal_id = %s) AS provisioned",
-            (email, exclude_id, service_principal_id),
+            "SELECT EXISTS (SELECT 1 FROM access_requests WHERE id <> %s AND service_principal_provisioned AND service_principal_id = %s) AS provisioned",
+            (exclude_id, service_principal_id),
         )
         return bool(cur.fetchone()["provisioned"])
 
@@ -295,19 +302,22 @@ def cancel_access_request(id: str, cancelled_by: str) -> bool:
 
 @contextmanager
 def decision_lock(ticket_id: str, email: str) -> Iterator[None]:
-    """Hold database locks on a ticket and on an email for the whole block, so approvals and cancels that touch the same pull request or
-    the same service principal never overlap, across workers.
+    """Hold database locks on a ticket and on the names of the email's service principal for the whole block, so approvals and cancels that
+    touch the same pull request or the same service principal never overlap, across workers.
 
     Without them a cancel could plan to close a pull request while an approval adds a request to it, or two requests could create and
     deactivate one principal at once. The locks are transaction-scoped (taken on a connection whose transaction stays open for the block,
-    which also works behind a transaction pooler) and non-blocking: the second caller is refused, not queued. Both are tried in the same
-    order every time, so two callers can't each wait for the other's.
+    which also works behind a transaction pooler) and non-blocking: the second caller is refused, not queued. The ticket's lock is taken
+    first, then one per name the email's principal can have, in sorted order, so two callers can't each wait for the other's.
 
     Raises:
         DecisionBusyError: another approval or cancel holds one of them.
     """
     with connect() as conn, conn.cursor() as cur:
-        for key in (f"access_ticket:{ticket_id}", f"access_principal:{email.lower()}"):
+        # By every name the email's principal can have, not by the email: two emails (`a@x`, `svc-a@x`, and `svc-svc-a@x` for a principal made
+        # before the prefix stopped being doubled) can name one service principal, and any two that can share at least one name.
+        names = sorted(service_principal_names(email.lower()))
+        for key in (f"access_ticket:{ticket_id}", *(f"access_principal:{name}" for name in names)):
             cur.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS locked", (key,))
             if not cur.fetchone()["locked"]:
                 raise DecisionBusyError(key)

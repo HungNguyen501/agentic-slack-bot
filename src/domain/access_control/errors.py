@@ -41,5 +41,19 @@ class PullRequestBaseError(Exception):
         self.base = base
 
 
+class NothingToChangeError(Exception):
+    """An approval would add nothing to the ticket's branch (the rules already hold everything asked for and no pull request is open), so there
+    is nothing to open a pull request for: GitHub refuses one whose branch has no commit the base lacks."""
+
+
 class DecisionBusyError(Exception):
     """Another approval or cancel for the same ticket or the same email is running; the caller refuses instead of waiting."""
+
+
+class GroupRollbackError(Exception):
+    """Adding a service principal to its groups failed part way, and the bot could not take it out of the groups it had been added to (`groups`,
+    the names): they stay granted until someone removes them. The failure that started it is the `__cause__`."""
+
+    def __init__(self, groups: list[str]) -> None:
+        super().__init__(f"could not take the principal out of {', '.join(groups)} after a failed grant")
+        self.groups = groups

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -100,6 +101,69 @@ def test_branch_exists_raises_on_another_error():
         github.branch_exists(REPO, "govern/CENG-1")
 
 
+def test_commits_ahead_compares_the_base_with_the_head_and_returns_how_many_commits_the_head_has_more():
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"ahead_by": 3, "behind_by": 5}
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=response) as get,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        assert github.commits_ahead(REPO, "main", "govern/CENG-1") == 3
+
+    assert get.call_args.args[0].endswith("/compare/main...govern/CENG-1")
+
+
+def test_commits_ahead_raises_when_github_refuses():
+    response = MagicMock(status_code=404)
+    response.raise_for_status.side_effect = httpx.HTTPStatusError("404", request=MagicMock(), response=response)
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=response),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        github.commits_ahead(REPO, "main", "govern/CENG-1")
+
+
+def _ref_response(sha="base-sha"):
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"object": {"sha": sha}}
+    return response
+
+
+def test_fast_forward_branch_moves_the_branch_to_the_base_commit_without_force():
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=_ref_response()) as get,
+        patch("infra.clients.github.httpx.patch", autospec=True, return_value=MagicMock(status_code=200)) as patch_ref,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        assert github.fast_forward_branch(REPO, "govern/CENG-1") is True
+
+    assert get.call_args.args[0].endswith(f"/git/ref/heads/{REPO.base_branch}")
+    assert patch_ref.call_args.args[0].endswith("/git/refs/heads/govern/CENG-1")
+    assert patch_ref.call_args.kwargs["json"] == {"sha": "base-sha", "force": False}
+
+
+def test_fast_forward_branch_leaves_a_branch_that_github_refuses_to_fast_forward():
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=_ref_response()),
+        patch("infra.clients.github.httpx.patch", autospec=True, return_value=MagicMock(status_code=422)),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        assert github.fast_forward_branch(REPO, "govern/CENG-1") is False
+
+
+def test_fast_forward_branch_raises_on_another_error():
+    response = MagicMock(status_code=403)
+    response.raise_for_status.side_effect = httpx.HTTPStatusError("403", request=MagicMock(), response=response)
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=_ref_response()),
+        patch("infra.clients.github.httpx.patch", autospec=True, return_value=response),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        github.fast_forward_branch(REPO, "govern/CENG-1")
+
+
 def test_update_file_writes_against_the_sha_the_caller_read_and_does_not_look_the_file_up():
     with (
         patch("infra.clients.github.httpx.put", autospec=True) as put,
@@ -161,6 +225,41 @@ def test_find_open_pull_request_is_none_without_one():
         patch("infra.clients.github._headers", autospec=True, return_value={}),
     ):
         assert github.find_open_pull_request(REPO, "govern/CENG-1") is None
+
+
+SINCE = datetime(2026, 12, 13, tzinfo=UTC)
+
+
+def _pr(number, merged_at="2026-12-14T00:00:00Z", base=None, created_at="2026-12-13T10:00:00Z"):
+    return {
+        "html_url": f"https://github.com/o/r/pull/{number}",
+        "number": number,
+        "merged_at": merged_at,
+        "created_at": created_at,
+        "base": {"ref": base or REPO.base_branch},
+    }
+
+
+def _landed(prs):
+    with (
+        patch("infra.clients.github.httpx.get", autospec=True, return_value=MagicMock(json=MagicMock(return_value=prs))) as get,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        return github.find_landed_pull_request(REPO, "govern/CENG-1", SINCE), get
+
+
+def test_find_landed_pull_request_skips_closed_unmerged_ones_other_bases_and_earlier_uses_of_the_ticket():
+    prs = [_pr(6, created_at="2026-12-12T10:00:00Z"), _pr(5, merged_at=None), _pr(4, base="other"), _pr(3)]
+
+    found, get = _landed(prs)
+
+    assert found == ("https://github.com/o/r/pull/3", 3)
+    assert get.call_args.kwargs["params"]["state"] == "closed"
+    assert get.call_args.kwargs["params"]["head"].endswith(":govern/CENG-1")
+
+
+def test_find_landed_pull_request_is_none_without_a_merged_one_since_the_request():
+    assert _landed([_pr(5, merged_at=None), _pr(6, created_at="2026-12-12T10:00:00Z")])[0] is None
 
 
 def test_delete_branch_accepts_a_branch_that_is_already_gone():
@@ -292,3 +391,39 @@ def test_try_get_file_raises_on_any_other_error():
 
     with patch("infra.clients.github.get_file", autospec=True, side_effect=error), pytest.raises(httpx.HTTPStatusError):
         github.try_get_file(REPO, "a.yaml", "main")
+
+
+def test_delete_file_deletes_the_version_it_found_on_the_branch():
+    with (
+        patch("infra.clients.github.httpx.request", autospec=True) as request,
+        patch("infra.clients.github.try_get_file", autospec=True, return_value=("old", "blob-now")),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        github.delete_file(REPO, "principals.yaml", "govern/CENG-1", "msg")
+
+    assert request.call_args.args[0] == "DELETE"
+    assert request.call_args.args[1].endswith("/contents/principals.yaml")
+    assert request.call_args.kwargs["json"] == {"message": "msg", "sha": "blob-now", "branch": "govern/CENG-1"}
+
+
+def test_delete_file_does_nothing_for_a_file_that_is_not_there():
+    with (
+        patch("infra.clients.github.httpx.request", autospec=True) as request,
+        patch("infra.clients.github.try_get_file", autospec=True, return_value=None),
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        github.delete_file(REPO, "principals.yaml", "govern/CENG-1", "msg")
+
+    request.assert_not_called()
+
+
+def test_delete_file_deletes_the_version_the_caller_names_without_looking_the_file_up():
+    with (
+        patch("infra.clients.github.httpx.request", autospec=True) as request,
+        patch("infra.clients.github.try_get_file", autospec=True) as lookup,
+        patch("infra.clients.github._headers", autospec=True, return_value={}),
+    ):
+        github.delete_file(REPO, "principals.yaml", "govern/CENG-1", "msg", expected_sha="blob-1")
+
+    lookup.assert_not_called()
+    assert request.call_args.kwargs["json"]["sha"] == "blob-1"

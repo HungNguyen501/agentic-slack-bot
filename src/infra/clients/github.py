@@ -3,6 +3,7 @@ paths come from the caller (`DataPlatformRepo`), not from this module."""
 import base64
 import json
 import time
+from datetime import datetime
 
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
@@ -114,6 +115,30 @@ def ensure_branch(repo: DataPlatformRepo, branch: str) -> None:
     resp.raise_for_status()
 
 
+def commits_ahead(repo: DataPlatformRepo, base: str, head: str) -> int:
+    """How many commits `head` has that `base` lacks (0 when `head` is the same as `base` or an ancestor of it): a pull request needs at least one."""
+    resp = httpx.get(f"{_api(repo)}/compare/{base}...{head}", headers=_headers(repo), timeout=30.0)
+    resp.raise_for_status()
+    return int(resp.json()["ahead_by"])
+
+
+def fast_forward_branch(repo: DataPlatformRepo, branch: str) -> bool:
+    """Move `branch` to the base branch's current commit, only as a fast-forward: False when GitHub refuses because the branch has a commit the
+    base lacks (someone pushed to it), in which case it is left as it is."""
+    base = httpx.get(f"{_api(repo)}/git/ref/heads/{repo.base_branch}", headers=_headers(repo), timeout=30.0)
+    base.raise_for_status()
+    resp = httpx.patch(
+        f"{_api(repo)}/git/refs/heads/{branch}",
+        headers=_headers(repo),
+        json={"sha": base.json()["object"]["sha"], "force": False},
+        timeout=30.0,
+    )
+    if resp.status_code == 422:
+        return False
+    resp.raise_for_status()
+    return True
+
+
 def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, message: str, expected_sha: str | None = None) -> None:
     """Create or overwrite a file on `branch` with `content` (a single commit on that branch).
 
@@ -139,6 +164,25 @@ def update_file(repo: DataPlatformRepo, path: str, branch: str, content: str, me
     resp.raise_for_status()
 
 
+def delete_file(repo: DataPlatformRepo, path: str, branch: str, message: str, expected_sha: str | None = None) -> None:
+    """Delete a file from `branch` (a single commit); a file that is not there is already deleted.
+
+    Args:
+        expected_sha: The blob sha of the version to delete. GitHub then refuses (409) when the file changed since, instead of deleting the newer
+            version; without it the file's current sha is looked up and used.
+    """
+    sha = expected_sha
+    if sha is None:
+        found = try_get_file(repo, path, branch)
+        if found is None:
+            return
+        sha = found[1]
+    resp = httpx.request(
+        "DELETE", f"{_api(repo)}/contents/{path}", headers=_headers(repo), json={"message": message, "sha": sha, "branch": branch}, timeout=30.0
+    )
+    resp.raise_for_status()
+
+
 def find_open_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, int, str] | None:
     """Return the (html_url, number, base branch) of an already-open PR for this branch, if one exists."""
     resp = httpx.get(
@@ -150,6 +194,23 @@ def find_open_pull_request(repo: DataPlatformRepo, branch: str) -> tuple[str, in
     resp.raise_for_status()
     prs = resp.json()
     return (prs[0]["html_url"], prs[0]["number"], prs[0]["base"]["ref"]) if prs else None
+
+
+def find_landed_pull_request(repo: DataPlatformRepo, branch: str, created_after: datetime) -> tuple[str, int] | None:
+    """Return the (html_url, number) of the most recently merged PR from this branch into the repo's base branch that was opened at or after
+    `created_after`, if any (the branch itself may be gone: GitHub keeps the head reference of a closed PR; a ticket id can be reused, and a PR of
+    an earlier use is no publication of a request made later)."""
+    resp = httpx.get(
+        f"{_api(repo)}/pulls",
+        headers=_headers(repo),
+        params={"head": f"{GithubConfigs.OWNER}:{branch}", "state": "closed", "sort": "updated", "direction": "desc", "per_page": 30},
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    for pr in resp.json():
+        if pr.get("merged_at") and pr["base"]["ref"] == repo.base_branch and datetime.fromisoformat(pr["created_at"]) >= created_after:
+            return pr["html_url"], pr["number"]
+    return None
 
 
 def create_pull_request(repo: DataPlatformRepo, title: str, head: str, body: str) -> str:

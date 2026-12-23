@@ -11,7 +11,7 @@ from domain.access_control.errors import CheckUnavailableError, RepoSettingsErro
 from domain.bots.models import BotConfig
 from infra.db.access_requests import add_access_request
 from service.access_control import submission
-from service.access_control.submission import _Lookups, _read_lookups, _request_notes, _resolve_principal, _review_message, _to_verified
+from service.access_control.submission import _Lookups, _principal_note, _read_lookups, _request_notes, _resolve_principal, _review_message, _to_verified
 
 
 def test_verified_fields_are_accepted_by_add_access_request():
@@ -30,6 +30,21 @@ def test_to_verified_defaults_missing_form_fields():
 
 def test_resolve_principal_service_principal_not_found_is_expected_not_missing():
     assert _resolve_principal("a@b.com", "Service principals", None) == ("svc-a@b.com", "(created on approval)", False)
+
+
+def test_resolve_principal_does_not_prefix_an_email_that_already_starts_with_svc():
+    assert _resolve_principal("svc-a@b.com", "Service principals", None) == ("svc-a@b.com", "(created on approval)", False)
+
+
+def test_the_principal_note_names_the_principal_without_doubling_the_prefix():
+    assert _principal_note("svc-a@b.com", None) == "service principal `svc-a@b.com` will be created on approval"
+    assert _principal_note("a@b.com", {"active": True}) == "service principal `svc-a@b.com` already exists"
+
+
+def test_the_principal_note_names_the_principal_an_approval_will_change_even_when_it_has_a_legacy_name():
+    legacy = {"active": False, "displayName": "svc-svc-a@b.com"}
+
+    assert _principal_note("svc-a@b.com", legacy) == AccessControlConfigs.NOTE_SERVICE_PRINCIPAL_INACTIVE.format(name="svc-svc-a@b.com")
 
 
 def test_resolve_principal_user_not_found_is_flagged_missing():

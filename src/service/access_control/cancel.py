@@ -17,11 +17,11 @@ from infra.db.access_requests import (
     decision_lock,
     get_access_request,
     list_approved_access_requests,
-    list_approved_by_email,
+    list_approved_for_principal,
     other_request_provisioned,
 )
 from service.access_control import data_platform_repo, service_principals
-from service.access_control.verified import to_verified
+from service.access_control.verified import verified_of
 from shared.configs import GithubConfigs
 
 log = logging.getLogger("service.access_control.cancel")
@@ -181,13 +181,14 @@ def _pull_request_mates(row: AccessRequest) -> list[AccessRequest]:
 
 
 def _principal_dependents(row: AccessRequest) -> list[AccessRequest]:
-    """The other approved requests that need this request's service principal: those for a service principal with the same email whose recorded
-    principal is this one. A request for a user is about another Databricks identity, and one that recorded another principal is about a
-    replacement of this one (the principal was deleted and made again). A request with no recorded id is kept as a dependent: it can't be told
-    from one that needs this principal, and deactivating a principal somebody uses is the harm to avoid."""
+    """The other approved requests that need this request's service principal: those for a service principal whose recorded principal is this
+    one, whatever their email (`a@x` and `svc-a@x` name one principal), and those with the same email that recorded none. A request for a user
+    is about another Databricks identity, and one that recorded another principal is about a replacement of this one (the principal was
+    deleted and made again). A request with no recorded id is kept as a dependent: it can't be told from one that needs this principal, and
+    deactivating a principal somebody uses is the harm to avoid."""
     return [
         r
-        for r in list_approved_by_email(row.user_email, row.id)
+        for r in list_approved_for_principal(row.user_email, row.id, row.service_principal_id)
         if r.principal_type == "Service principals" and r.service_principal_id in (None, row.service_principal_id)
     ]
 
@@ -196,39 +197,39 @@ def _provisioned(row: AccessRequest) -> bool:
     """Whether the bot made the principal this request records: this request's approval did, or another request's did for the same principal."""
     if row.service_principal_provisioned:
         return True
-    return bool(row.service_principal_id) and other_request_provisioned(row.user_email, row.id, row.service_principal_id)
+    return bool(row.service_principal_id) and other_request_provisioned(row.id, row.service_principal_id)
 
 
 def _entry(row: AccessRequest) -> str:
-    return format_rules_entry(to_verified(row, row.display_name, row.principal))
+    return format_rules_entry(verified_of(row))
 
 
 def _rule_still_needed(repo: DataPlatformRepo, row: AccessRequest, others_on_ticket: list[AccessRequest]) -> bool:
-    """Whether the rule must stay on the branch: approvals append an entry only when its exact text is not in the file yet, so two requests can
-    share one block, and an entry the base branch already has was never appended at all."""
-    entry = _entry(row)
-    return any(_entry(other) == entry for other in others_on_ticket) or data_platform_repo.rule_on_base_branch(repo, entry, row.user_email)
+    """Whether the rule must stay as it is: approvals upsert into a rule (its groups and tags are added to the one with the same key), so
+    two requests can share one rule, and a rule the base branch already has was never appended at all. It stays when everything this request
+    asked for is also granted by the base branch's rule or by another request on the pull request; otherwise the cancel takes off what only
+    this request granted."""
+    return data_platform_repo.granted_by_others(repo, verified_of(row), [verified_of(other) for other in others_on_ticket])
 
 
 def _settle_rule(repo: DataPlatformRepo, row: AccessRequest, plan: CancelPlan) -> None:
-    """Take the rule off the ticket's branch, or, when it stays (shared with another request, or already on the base branch), check that the
-    branch holds nothing else for this person that no approval accounts for.
+    """Take what this request added off the ticket's branch (its groups and tags, or the whole rule when it is new), or, when everything it asked
+    for is granted by the base branch or another request, only check that the branch holds nothing else for this person that no approval
+    accounts for.
 
     Raises:
         RuleNotRemovableError: See `data_platform_repo.remove_rule`.
     """
     if plan.rule_action == "none":
         return
-    others = [_entry(other) for other in _pull_request_mates(row)]
-    if plan.rule_action == "keep":
-        data_platform_repo.check_retained_rules(repo, row.ticket_id, row.user_email, others)
-    elif not data_platform_repo.remove_rule(repo, row.ticket_id, _entry(row), row.user_email, others):
-        log.info("Rule of access request %s is not on the ticket's branch: an earlier attempt removed it, or the branch is gone", row.id)
+    others = [verified_of(other) for other in _pull_request_mates(row)]
+    if not data_platform_repo.remove_rule(repo, row.ticket_id, verified_of(row), others) and plan.rule_action == "remove":
+        log.info("Nothing of access request %s is on the ticket's branch: an earlier attempt took it off, or the branch is gone", row.id)
 
 
 def _refresh_pull_request(repo: DataPlatformRepo, row: AccessRequest, pr_number: int) -> None:
     """Rewrite the title, body and (for a service principal) the snapshot of a pull request that stays open for the other requests on it."""
     snapshot = format_service_principals_snapshot(service_principals.list_service_principals()) if row.principal_type == "Service principals" else None
-    members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in _pull_request_mates(row)]
+    members = [(verified_of(r), r.requester_id) for r in _pull_request_mates(row)]
     title, body = data_platform_repo.pull_request_text(row.ticket_id, members, data_platform_repo.base_rule_emails(repo))
     data_platform_repo.refresh_pull_request(repo, row.ticket_id, pr_number, snapshot, row.user_email, title, body)

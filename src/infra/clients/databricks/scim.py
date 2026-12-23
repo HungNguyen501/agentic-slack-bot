@@ -122,6 +122,20 @@ def add_group_member(group_id: str, member_id: str) -> None:
     raise_for_status_with_body(resp)
 
 
+def remove_group_member(group_id: str, member_id: str) -> None:
+    """Take a principal out of an account-level SCIM group (through the account SCIM proxy, as `add_group_member`)."""
+    resp = httpx.patch(
+        f"{DatabricksConfigs.HOST}/api/2.0/account/scim/v2/Groups/{group_id}",
+        headers={**auth_headers(), "Content-Type": "application/json"},
+        json={
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "remove", "path": f'members[value eq "{member_id}"]'}],
+        },
+        timeout=30.0,
+    )
+    raise_for_status_with_body(resp)
+
+
 def set_service_principal_active(service_principal_id: str, active: bool) -> None:
     """Activate or deactivate a workspace service principal (the principal stays, it just can't be used while inactive).
 

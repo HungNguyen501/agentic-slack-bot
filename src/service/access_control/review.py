@@ -5,15 +5,24 @@ user chose exact-keyword detection over LLM-inferred intent, so this is plain, t
 control flow rather than another agent tool.
 """
 import logging
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from enum import Enum
 from typing import NamedTuple
 
-from domain.access_control.access_control_rules import format_rules_entry, format_service_principals_snapshot
+from domain.access_control.access_control_rules import format_service_principals_snapshot
 from domain.access_control.access_request_submission import VerifiedAccessRequest
 from domain.access_control.cancel_plan import pull_request_in_repo, pull_request_number
 from domain.access_control.configs import AccessControlConfigs
-from domain.access_control.errors import CredentialStoreError, DecisionBusyError, PullRequestBaseError
+from domain.access_control.errors import (
+    CheckUnavailableError,
+    CredentialStoreError,
+    DecisionBusyError,
+    GroupRollbackError,
+    NothingToChangeError,
+    PullRequestBaseError,
+)
 from domain.access_control.repo_settings import DataPlatformRepo
 from domain.bots.models import BotConfig
 from infra.db.access_request_categories import channel_authorized, get_access_request_category
@@ -23,14 +32,14 @@ from infra.db.access_requests import (
     decision_lock,
     get_access_request,
     list_approved_access_requests,
-    list_approved_by_email,
+    list_approved_for_principal,
     mark_provisioned,
     record_principal_id,
     replace_ticket_pr_urls,
     update_access_request_status,
 )
 from service.access_control import cancel, data_platform_repo, principals, service_principal_credentials, service_principals
-from service.access_control.verified import to_verified
+from service.access_control.verified import to_verified, verified_of
 from shared.configs import GithubConfigs
 
 log = logging.getLogger("service.access_control.review")
@@ -200,7 +209,8 @@ class _Resolved:
 
 def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     """Resolve the principal, store a service principal's credentials, add its groups, open the data-platform PR, and mark the request approved.
-    Everything that can refuse runs first (`_preflight`), before the principal is touched."""
+    Everything that can refuse runs first (`_preflight`), before the principal is touched, except the rules file check that depends on the
+    principal's resolved name (`_resolved_identity_refusal`), which runs before credentials are stored or groups granted."""
     preflight = _preflight(bot, row)
     if isinstance(preflight, str):
         return preflight
@@ -208,19 +218,115 @@ def _approve(bot: BotConfig, row: AccessRequest, approver_id: str) -> str:
     resolved = _resolve_principal(row)
     if isinstance(resolved, str):
         return resolved
+    refusal = _resolved_identity_refusal(preflight.repo, row, resolved)
+    if refusal:
+        return refusal
+    added_groups: dict[str, str] = {}
     if resolved.service_principal is not None:
-        refusal = _store_credentials_and_grant(row, resolved)
+        refusal, added_groups = _store_credentials_and_grant(preflight.repo, row, resolved)
         if refusal:
             return refusal
-    pr_url = _publish(preflight, row, resolved)
+    return _publish_and_reply(preflight, row, approver_id, resolved, added_groups)
+
+
+def _publish_and_reply(approval: "_Approval", row: AccessRequest, approver_id: str, resolved: _Resolved, added_groups: dict[str, str]) -> str:
+    """Publish the approval, record it and return the reply: the approval's, or the refusal of a request that adds nothing or whose rules file
+    can't take its rule."""
+    pr_url, refusal, merged = _open_pull_request_or_undo(approval, row, resolved, added_groups)
+    if refusal is not None:
+        return refusal
+    _record_approval(approval, row, resolved, pr_url)
 
     log.info("Access request %s approved by %s; PR: %s", row.id, approver_id, pr_url)
+    if merged:
+        return AccessControlConfigs.APPROVE_ALREADY_MERGED.format(id=row.id, approver=approver_id, url=pr_url) + resolved.warning
     return (
         f"Request `{row.id}` approved by <@{approver_id}>. PR opened: {pr_url}\n"
         "Merging this PR on GitHub applies the change — merging to the base branch triggers "
-        f"{preflight.repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
+        f"{approval.repo.name}'s CI/CD, which deploys it to production (GA) automatically. No separate "
         "deploy step is needed; just approve and merge the PR itself once it looks right." + resolved.warning
     )
+
+
+def _open_pull_request_or_undo(
+    approval: "_Approval", row: AccessRequest, resolved: _Resolved, added_groups: dict[str, str]
+) -> tuple[str | None, str | None, bool]:
+    """Open the pull request: (its url, None, False), or (None, the refusal, False) after undoing what the failed attempt made usable (the request
+    stays pending). (the url of a merged pull request, None, True) when an earlier attempt already published the request and it was merged."""
+    try:
+        return _open_pull_request(approval, row, resolved), None, False
+    except NothingToChangeError:
+        merged_url = _merged_publication(approval.repo, row, resolved)
+        if merged_url is not None:
+            return merged_url, None, True
+        # A pending request has no cancel to take back a principal this request made usable, so it is deactivated again, as after any failure.
+        undo = _deactivate_again(row, resolved)
+        # A principal the request owns is not left with memberships this attempt added: the request stays pending and has no cancel. One it
+        # does not own keeps its setup, which the reply says (APPROVE_NOTHING_TO_CHANGE_PRINCIPAL).
+        groups = "" if undo is _Undo.NOT_OWNED else _groups_suffix(row, resolved, added_groups)
+        return None, _nothing_to_change_reply(row, resolved, approval.repo.base_branch, undo) + groups, False
+    except CheckUnavailableError:
+        # The file changed since the pre-flight read it, or the identity the principal gave the rule made it unreadable: nothing was opened.
+        repo = approval.repo
+        refusal = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE.format(id=row.id, path=repo.rules_path, base=repo.base_branch)
+        return None, refusal + _groups_suffix(row, resolved, added_groups) + _undo_suffix(_deactivate_again(row, resolved), resolved), False
+    except Exception:
+        # Any other failure before the pull request is known to be open (the principals listing for the snapshot, GitHub): the request stays
+        # pending and has no cancel, so what this attempt made usable is taken back, as for a refusal, and the failure goes on to RQ. A failure of
+        # the records is not handled this way: the pull request is open by then.
+        if _publication_may_exist(approval.repo, row, resolved):
+            raise
+        _groups_suffix(row, resolved, added_groups)
+        _deactivate_again(row, resolved)
+        raise
+
+
+def _merged_publication(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> str | None:
+    """The merged pull request that already carries the request, which an earlier attempt published and failed to record: the rule is live, so
+    the approval is recorded against that pull request instead of being refused and taking back what the rule needs. Whether the request owns
+    its principal does not matter here, only the deactivation depends on it. A lookup that fails is not an answer: it propagates, with nothing
+    taken back, and the retry asks again."""
+    url = data_platform_repo.merged_publication(repo, row.ticket_id, to_verified(row, resolved.display_name, resolved.principal), row.created_at)
+    if url:
+        log.warning("Request %s: its rule is already merged in %s; the approval is recorded against it", row.id, url)
+    return url
+
+
+def _publication_may_exist(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> bool:
+    """Whether what a failed attempt made usable must stay: the request's rule is already in the ticket's open pull request, or in a merged one
+    (an earlier attempt published it and failed to record it), so it grants through that principal and its groups; or whether it can't be told,
+    since taking access back from a live rule costs more than leaving a failed approval's principal active until the retry. Only a confirmed
+    absence of any publication lets the caller undo."""
+    verified = to_verified(row, resolved.display_name, resolved.principal)
+    try:
+        published = data_platform_repo.rule_in_open_pull_request(repo, row.ticket_id, verified) or bool(
+            data_platform_repo.merged_publication(repo, row.ticket_id, verified, row.created_at)
+        )
+    except Exception:
+        log.exception("Request %s failed and whether its rule is published could not be checked: its principal and groups are kept", row.id)
+        return True
+    if published:
+        log.warning("Request %s failed, but its rule is already published: its principal and groups are kept", row.id)
+    return published
+
+
+def _resolved_identity_refusal(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> str | None:
+    """The reply that refuses the approval because the rule under the identity the principal resolved to can't be written, or None. The
+    pre-flight can't know that identity (a principal is resolved by creating or reactivating it), so what depends on it is decided here: a rule
+    that is edited under one name may have to be appended under another (a flow list, a block list followed by another key). Run before
+    credentials are stored and groups granted, so what is left to undo is a principal this attempt made or reactivated (`_deactivate_again`)."""
+    try:
+        problem = data_platform_repo.rules_problem(repo, to_verified(row, resolved.display_name, resolved.principal))
+    except Exception:
+        # A GitHub read that fails here leaves the principal this attempt made or reactivated usable, with a request that stays pending, unless a
+        # retry of an approval that was already published (its rule is in a pull request) failed: that principal makes the rule grant.
+        if not _publication_may_exist(repo, row, resolved):
+            _deactivate_again(row, resolved)
+        raise
+    if not problem:
+        return None
+    reply = problem.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
+    return reply + _undo_suffix(_deactivate_again(row, resolved), resolved)
 
 
 class _TicketCheck(NamedTuple):
@@ -294,10 +400,46 @@ def _channel_refusal(bot: BotConfig, row: AccessRequest) -> str | None:
     )
 
 
+def _nothing_to_change_reply(row: AccessRequest, resolved: _Resolved, base: str, undo: "_Undo") -> str:
+    """The refusal for a request that adds nothing, and what became of a principal this request made usable (`_deactivate_again`; none: a service
+    principal request says the principal and its groups stay set up)."""
+    if undo is _Undo.NOT_OWNED:
+        message = AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_PRINCIPAL if resolved.service_principal else AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE
+        return message.format(id=row.id, base=base)
+    return AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE.format(id=row.id, base=base) + _undo_suffix(undo, resolved)
+
+
+def _undo_suffix(undo: "_Undo", resolved: _Resolved) -> str:
+    """The sentence that tells a reviewer what became of the principal a refused approval had made usable."""
+    if undo is _Undo.DEACTIVATED:
+        return AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_DEACTIVATED
+    if undo is _Undo.KEPT:
+        return AccessControlConfigs.APPROVE_NOTHING_TO_CHANGE_KEPT.format(name=resolved.display_name)
+    if undo is _Undo.FAILED:
+        return AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
+    return ""
+
+
+def _refresh_branch_and_check_rules(repo: DataPlatformRepo, row: AccessRequest, has_open_pull_request: bool) -> str | None:
+    """The reply that refuses the approval because of the rules file, or None. It may fast-forward the ticket's kept branch.
+
+    With no pull request open, a kept branch that has nothing of its own is brought up to the base branch first, so the rules checked are the ones
+    the publication will edit. Refused here, before a service principal is created, only what the principal's name can't change: a file that is
+    not rules YAML, an unreadable rule of the email, a file a new email's rule can't be appended to. Whether the request's own rule can be written
+    depends on that name and is decided after the principal is resolved (`_resolved_identity_refusal`).
+    """
+    if not has_open_pull_request:
+        data_platform_repo.refresh_stale_branch(repo, row.ticket_id)
+    problem = data_platform_repo.rules_problem_before_principal(repo, row.ticket_id, row.user_email)
+    if problem:
+        return problem.format(id=row.id, path=repo.rules_path, base=repo.base_branch, email=row.user_email)
+    return None
+
+
 def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
-    """What the approval needs, or the reply that refuses it. Every read of GitHub the approval needs is made here: nothing is created or
-    written before this returns, so a refusal, or a repository that can't be read, leaves nothing to clean up and no published pull request
-    without its record."""
+    """What the approval needs, or the reply that refuses it. Every read of GitHub the approval needs is made here: nothing is created before
+    this returns (a kept ticket branch with nothing of its own is only brought up to the base branch), so a refusal, or a repository that can't
+    be read, leaves nothing to clean up and no published pull request without its record."""
     refusal = _channel_refusal(bot, row)
     if refusal:
         return refusal
@@ -315,6 +457,9 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     # The base branch's rules file is read here too, so a wrong path in the skill fails the approval while there is nothing to clean up
     # (opening the pull request reads it again later only to classify entries).
     emails = data_platform_repo.base_rule_emails(repo)
+    problem = _refresh_branch_and_check_rules(repo, row, has_open_pull_request=check.open_pull_request is not None)
+    if problem:
+        return problem
     # A pull request closed by hand is replaced by a new one on the same branch, so the earlier requests that name one found closed without
     # merging are repointed at the new one after it is opened (a merged pull request's requests keep theirs, since their access is live).
     closed = data_platform_repo.closed_pull_request_urls(repo, {r.pr_url for r in earlier if r.pr_url})
@@ -329,8 +474,8 @@ def _preflight(bot: BotConfig, row: AccessRequest) -> _Approval | str:
     return _Approval(repo, emails, closed, on_pull_request)
 
 
-def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> str:
-    """Open (or update) the ticket's pull request with this request's rule, then record the approval; returns the pull request's url."""
+def _open_pull_request(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> str:
+    """Open (or update) the ticket's pull request with this request's rule; returns its url. Nothing of the approval is recorded yet."""
     repo = approval.repo
     verified = to_verified(row, resolved.display_name, resolved.principal)
     sp_snapshot = (
@@ -339,8 +484,11 @@ def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> st
         else None
     )
     pr_title, pr_body = _pull_request_text(row, verified, approval)
+    return data_platform_repo.open_data_access_pr(repo, row.ticket_id, verified, sp_snapshot, pr_title, pr_body)
 
-    pr_url = data_platform_repo.open_data_access_pr(repo, row.ticket_id, row.user_email, format_rules_entry(verified), sp_snapshot, pr_title, pr_body)
+
+def _record_approval(approval: _Approval, row: AccessRequest, resolved: _Resolved, pr_url: str) -> None:
+    """Record the approval once its pull request is open."""
     # Repointed before the approval is recorded: the database writes are the only steps left, and a failure of either leaves a request that
     # can be approved again (the repoint is repeated, finding nothing left to do), where the reverse order could leave an approved request
     # naming a closed pull request, whose cancel would then take the ticket's branch away from the new one.
@@ -355,14 +503,13 @@ def _publish(approval: _Approval, row: AccessRequest, resolved: _Resolved) -> st
         service_principal_id=resolved.service_principal_id,
         principal=resolved.principal,
         display_name=resolved.display_name,
-        repo_settings=asdict(repo),
+        repo_settings=asdict(approval.repo),
     )
-    return pr_url
 
 
-def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str | None:
+def _store_credentials_and_grant(repo: DataPlatformRepo, row: AccessRequest, resolved: _Resolved) -> tuple[str | None, dict[str, str]]:
     """Store the credentials of the request's service principal, then add it to the requested groups. Returns the reply that refuses the
-    approval, or None.
+    approval (or None) and the group memberships this attempt added ({name: id}), which a later refusal takes back (`_groups_suffix`).
 
     Before the pull request: a failure leaves the request pending and nothing opened, and the retry finds no expiry recorded and stores
     again. A principal this request owns (this attempt created or reactivated it, or an earlier attempt of it did) is deactivated again, on
@@ -373,36 +520,72 @@ def _store_credentials_and_grant(row: AccessRequest, resolved: _Resolved) -> str
         service_principal_credentials.store_credentials(
             row.user_email, resolved.service_principal_id, resolved.display_name, resolved.principal, resolved.changed_now
         )
-        service_principals.add_to_groups(resolved.service_principal, row.groups)
+        added = service_principals.add_to_groups(resolved.service_principal, row.groups)
     except CredentialStoreError as exc:
         log.warning("Credentials of %s not stored for request %s: %s", resolved.display_name, row.id, exc)
         reply = AccessControlConfigs.APPROVE_CREDENTIALS_NOT_STORED.format(id=row.id, scope=AccessControlConfigs.CREDENTIAL_SCOPE, detail=exc)
-        if not _deactivate_again(row, resolved):
+        if _deactivate_again(row, resolved) is _Undo.FAILED:
             reply += AccessControlConfigs.APPROVE_STILL_ACTIVE.format(name=resolved.display_name)
-        return reply
+        return reply, {}
+    except GroupRollbackError as exc:
+        log.error("Request %s: groups of %s left granted after a failed grant (%s)", row.id, resolved.display_name, exc.groups, exc_info=exc.__cause__)
+        reply = AccessControlConfigs.APPROVE_GROUPS_ROLLBACK_FAILED.format(id=row.id, name=resolved.display_name, groups=_names(exc.groups))
+        return reply + _undo_suffix(_deactivate_again(row, resolved), resolved), {}
     except Exception:
-        _deactivate_again(row, resolved)
+        # Not for a retry of an approval whose rule is already published: that principal makes the rule grant (`_publication_may_exist`).
+        if not _publication_may_exist(repo, row, resolved):
+            _deactivate_again(row, resolved)
         raise
-    return None
+    return None, added
 
 
-def _deactivate_again(row: AccessRequest, resolved: _Resolved) -> bool:
+def _groups_suffix(row: AccessRequest, resolved: _Resolved, added: dict[str, str]) -> str:
+    """Take back the group memberships this attempt added and say what became of them: a refusal after the grant must not leave them usable while
+    the request stays pending and, having no pull request, can't be cancelled. Memberships the principal had before are not touched, nor is the
+    principal's active state (see `_deactivate_again`)."""
+    if not added:
+        return ""
+    failed = service_principals.remove_from_groups(resolved.service_principal_id, added)
+    if failed:
+        # The reply is dropped when the failure that called for this clean-up goes on to RQ, so what is still granted is logged here.
+        log.error(
+            "Could not take back the groups added for request %s from service principal %s: still granted %s", row.id, resolved.service_principal_id, ", ".join(failed)
+        )
+        return AccessControlConfigs.APPROVE_GROUPS_NOT_REMOVED.format(name=resolved.display_name, groups=_names(failed))
+    log.info("Took back the groups added for request %s: %s", row.id, ", ".join(added))
+    return AccessControlConfigs.APPROVE_GROUPS_REMOVED.format(name=resolved.display_name, groups=_names(added))
+
+
+def _names(names: Iterable[str]) -> str:
+    return ", ".join(f"`{name}`" for name in names)
+
+
+class _Undo(Enum):
+    """What `_deactivate_again` did: nothing to undo (the request does not own the principal), deactivated it, left it because another approved
+    request uses it, or failed and may have left it active."""
+
+    NOT_OWNED = "not owned"
+    DEACTIVATED = "deactivated"
+    KEPT = "kept"
+    FAILED = "failed"
+
+
+def _deactivate_again(row: AccessRequest, resolved: _Resolved) -> _Undo:
     """Undo what the failed attempt may have made usable: deactivate a principal the request owns (see `_Resolved.owned`), unless another
-    approved request for the same email uses it. Returns False when the principal may still be active because the undo itself failed: the
-    caller's own error is the one to report, so a failure here is logged and not raised."""
+    approved request uses it. A failure of the undo itself is logged and not raised: the caller's own error is the one to report."""
     if not resolved.owned:
-        return True
+        return _Undo.NOT_OWNED
     try:
-        others = list_approved_by_email(row.user_email, row.id)
+        others = list_approved_for_principal(row.user_email, row.id, resolved.service_principal_id)
         if any(r.principal_type == "Service principals" and r.service_principal_id in (None, resolved.service_principal_id) for r in others):
             log.info("Not deactivating %s after a failed approval of %s: another approved request uses it", resolved.display_name, row.id)
-            return True
+            return _Undo.KEPT
         service_principals.deactivate_service_principal(resolved.service_principal_id)
     except Exception:
         log.exception("Could not deactivate %s after a failed approval of %s", resolved.display_name, row.id)
-        return False
+        return _Undo.FAILED
     service_principals.remember_inactive(row.user_email)
-    return True
+    return _Undo.DEACTIVATED
 
 
 def _resolve_principal(row: AccessRequest) -> _Resolved | str:
@@ -479,6 +662,6 @@ def _pull_request_text(row: AccessRequest, verified: VerifiedAccessRequest, appr
     holds (not those of an earlier, merged one, whose changes are in the base branch) plus this one (not yet marked approved, hence added
     explicitly). "Existing" means already in the base branch's rules, so earlier entries on this pull request stay classified the same on each
     refresh."""
-    members = [(to_verified(r, r.display_name, r.principal), r.requester_id) for r in approval.on_pull_request]
+    members = [(verified_of(r), r.requester_id) for r in approval.on_pull_request]
     members.append((verified, row.requester_id))
     return data_platform_repo.pull_request_text(row.ticket_id, members, approval.existing_emails)

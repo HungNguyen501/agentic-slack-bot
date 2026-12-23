@@ -3,6 +3,11 @@ from domain.access_control.access_request_submission import VerifiedAccessReques
 from infra.db.access_requests import AccessRequest
 
 
+def verified_of(row: AccessRequest) -> VerifiedAccessRequest:
+    """The request as stored: its own display name and principal (an approval passes the ones it resolved to `to_verified` instead)."""
+    return to_verified(row, row.display_name, row.principal)
+
+
 def to_verified(row: AccessRequest, display_name: str, principal: str) -> VerifiedAccessRequest:
     return VerifiedAccessRequest(
         ticket_id=row.ticket_id,

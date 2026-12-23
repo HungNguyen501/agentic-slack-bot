@@ -15,7 +15,7 @@ Documents `001` to `006` describe features that were built before this workflow.
 | # | Feature | PRD | RFC | FR / NFR / AC | RFC depends on |
 |---|---|---|---|---|---|
 | 001 | Scheduled reports: cron questions the bot asks itself | [PRD-001](prd/PRD-001-scheduled-reports.md) | [RFC-001](rfc/RFC-001-scheduled-reports.md) | 16 / 10 / 15 | none |
-| 002 | Data access request form, review and approval PR; synced datasets that feed the form | [PRD-002](prd/PRD-002-data-access-request-form.md) | [RFC-002](rfc/RFC-002-data-access-request-form.md) | 35 / 18 / 36 | RFC-001 (scheduled dataset sync only) |
+| 002 | Data access request form, review and approval PR; synced datasets that feed the form | [PRD-002](prd/PRD-002-data-access-request-form.md) | [RFC-002](rfc/RFC-002-data-access-request-form.md) | 37 / 18 / 39 | RFC-001 (scheduled dataset sync only) |
 | 003 | Service principal secret generation and one-time view link | [PRD-003](prd/PRD-003-service-principal-secrets.md) | [RFC-003](rfc/RFC-003-service-principal-secrets.md) | 13 / 9 / 17 | none |
 | 004 | PR review reminders: one-off check, recurring reminder, reactions | [PRD-004](prd/PRD-004-pr-review-reminders.md) | [RFC-004](rfc/RFC-004-pr-review-reminders.md) | 16 / 12 / 16 | RFC-001 |
 | 005 | Characters: voices for PR reminders and agent replies | [PRD-005](prd/PRD-005-characters.md) | [RFC-005](rfc/RFC-005-characters.md) | 14 / 11 / 16 | RFC-004 |

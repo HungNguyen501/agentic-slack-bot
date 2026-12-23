@@ -47,9 +47,9 @@ class AccessControlConfigs:
     # up to its own limit, and one that would get less than the minimum is skipped ("could not check"). The rest is for recording and Slack.
     NOTE_LOOKUPS_DEADLINE_SECONDS = 70.0
     NOTE_LOOKUP_MIN_SECONDS = 2.0
-    NOTE_SERVICE_PRINCIPAL_EXISTS = "service principal `svc-{email}` already exists"
-    NOTE_SERVICE_PRINCIPAL_INACTIVE = ":warning: service principal `svc-{email}` exists but is inactive (for example after a cancel); approving will reactivate it"
-    NOTE_SERVICE_PRINCIPAL_NEW = "service principal `svc-{email}` will be created on approval"
+    NOTE_SERVICE_PRINCIPAL_EXISTS = "service principal `{name}` already exists"
+    NOTE_SERVICE_PRINCIPAL_INACTIVE = ":warning: service principal `{name}` exists but is inactive (for example after a cancel); approving will reactivate it"
+    NOTE_SERVICE_PRINCIPAL_NEW = "service principal `{name}` will be created on approval"
     NOTE_RULE_EXISTING = "already has an access rule on the base branch (the pull request will say Existing)"
     NOTE_RULE_NEW = "no access rule yet (the pull request will say New)"
     NOTE_GROUP_MISSING = ":warning: group `{group}` does not exist in the workspace and will be skipped on approval"
@@ -92,7 +92,7 @@ class AccessControlConfigs:
     )
     CANCEL_RULE_NOT_REMOVABLE = (
         "Request `{id}` was not cancelled: its rule can't be taken off the branch of {pr_url} safely. The branch holds a rule for this person "
-        "that the approval did not add (someone edited it), or the rules file the `data-platform-repo` skill names now is not on that branch "
+        "or values that the approval did not add (someone edited it), or the rules file the `data-platform-repo` skill names now is not on that branch "
         "(its `rules_path` changed since the approval). Nothing was changed. Fix the pull request by hand, then confirm again."
     )
     APPROVE_PR_BASE_CHANGED = (
@@ -103,6 +103,25 @@ class AccessControlConfigs:
         "Cannot approve `{id}`: ticket `{ticket}` has a branch that earlier requests were approved on against the base branch `{old}`, and the "
         "settings now name `{expected}`. A new pull request from that branch would carry the old base's commits along. Delete the ticket's branch on "
         "GitHub (its earlier pull request is merged) or use another ticket id, then approve again. Nothing was changed."
+    )
+    APPROVE_NOTHING_TO_CHANGE = (
+        "Cannot approve `{id}`: everything it asks for is already in the rules file of `{base}` (or on the ticket's branch), so there is nothing to "
+        "put in a pull request. Nothing was changed and the request is still pending. Reject it, or ask for something the rules do not hold yet."
+    )
+    APPROVE_RULES_UNREADABLE = (
+        "Cannot approve `{id}`: the rules file `{path}` (on the ticket's branch, or on `{base}` when the ticket has none) has a rule for `{email}` "
+        "whose `groups` or `tags` are not a list of texts, so an "
+        "approval could not be taken back by a cancel. Fix that rule in the data-platform repository, then approve again. Nothing was changed."
+    )
+    APPROVE_RULES_NOT_EDITABLE = (
+        "Cannot approve `{id}`: the rules file `{path}` (on the ticket's branch, or on `{base}` when the ticket has none) is not in a shape a rule can "
+        "be added to or edited in (for example its rules are a flow list such as `rules: []`, or it ends with another key). Fix the file in the "
+        "data-platform repository, then approve again. No pull request was opened and the request is still pending."
+    )
+    APPROVE_NOTHING_TO_CHANGE_PRINCIPAL = (
+        "Cannot approve `{id}`: everything it asks for is already in the rules file and the principals snapshot of `{base}` (or on the ticket's branch), "
+        "so there is nothing to put in a pull request. Nothing was written to GitHub and the request is still pending; the service principal and "
+        "its groups are set up and stay as they are. Reject the request, or ask for something the rules do not hold yet."
     )
     APPROVE_BRANCH_GONE = (
         "Cannot approve `{id}`: request(s) {others} of ticket `{ticket}` were approved on a pull request that was closed without merging, and the "
@@ -133,9 +152,28 @@ class AccessControlConfigs:
         "Cannot approve `{id}`: the credentials of the service principal could not be stored in the Databricks secret scope `{scope}` ({detail}). "
         "The request is still pending and no pull request was opened. Check that the scope exists and the bot may write to it, then approve again."
     )
+    APPROVE_ALREADY_MERGED = (
+        "Request `{id}` approved by <@{approver}>. An earlier attempt had already published it and its pull request is merged: {url}\n"
+        "Nothing more to merge; the change is on the base branch."
+    )
+    APPROVE_NOTHING_TO_CHANGE_DEACTIVATED = (
+        "\nThe service principal this request had created or reactivated was deactivated again, so nothing stays usable while it is pending."
+    )
+    APPROVE_NOTHING_TO_CHANGE_KEPT = (
+        "\n`{name}` stays active: another approved request uses the same service principal."
+    )
     APPROVE_STILL_ACTIVE = (
         "\n:warning: `{name}` may still be active: the bot could not deactivate it after this failure. Deactivate it in Databricks if it should "
         "not be used yet."
+    )
+    APPROVE_GROUPS_REMOVED = "\nThe groups this attempt had added to `{name}` ({groups}) were taken off again."
+    APPROVE_GROUPS_NOT_REMOVED = (
+        "\n:warning: `{name}` is still a member of {groups}, which this attempt added and the bot could not take off. Remove it from them in "
+        "Databricks if they should not apply while this request is pending."
+    )
+    APPROVE_GROUPS_ROLLBACK_FAILED = (
+        "Request `{id}` stays pending: adding `{name}` to its groups failed part way, and the bot could not take it out of {groups} again. Remove "
+        "it from them in Databricks, then approve again."
     )
     APPROVE_REACTIVATED_GROUPS = (
         "\n:warning: `{name}` was inactive and is active again; it is still a member of {kept} from earlier requests (cancelling a request leaves "
@@ -159,8 +197,8 @@ class AccessControlConfigs:
     CANCEL_ALREADY_DONE = "Request `{id}` was already cancelled."
     CANCEL_PREVIEW = "Cancelling request `{id}` would:\n{steps}\nNothing has changed yet. Reply `confirm cancel {id}` to do it."
     CANCEL_DONE = "Request `{id}` cancelled by <@{user}>. Steps taken:\n{steps}"
-    CANCEL_RULE_REMOVE = "remove its rule from the ticket's branch"
-    CANCEL_RULE_KEEP = "leave its rule in place (an identical rule is needed by another approved request on the ticket, or is already on the base branch)"
+    CANCEL_RULE_REMOVE = "take what it added off the ticket's branch (its tags and groups that nothing else grants, and the whole rule when the rule is new)"
+    CANCEL_RULE_KEEP = "leave its rule in place (everything it asked for is also granted by the base branch or by another approved request on the ticket)"
     CANCEL_PR_CLOSE = "close pull request {pr_url} (without merging) and delete its branch"
     CANCEL_PR_REFRESH = "refresh the description of pull request {pr_url} (other approved requests stay on it)"
     CANCEL_PR_CLOSED_ALREADY = "leave pull request {pr_url} as it is (already closed, not merged) and delete its leftover branch"
@@ -235,9 +273,22 @@ class AccessControlConfigs:
     )
     GOVERNANCE_CHECKBOX = "- [ ] \U0001f5c2 Data governance (changes to data access, ownership, classification, or compliance)"
 
+    SERVICE_PRINCIPAL_PREFIX = "svc-"  # the display name of a service principal is this and the email, unless the email already starts with it
+    # What identifies a rule in rules_v2.yaml (in this order; the email is read ignoring case) and the two lists an approval adds to.
+    RULE_KEY_FIELDS = ("display_name", "user_email", "principal", "filter_column", "allowed_value", "scope_column", "scope_value", "principal_type")
+    RULE_VALUE_FIELDS = ("groups", "tags")
+    RULES_KEY = "rules"  # the top-level key of a rules file whose list holds the rules
+    YAML_NULL_TAG = "tag:yaml.org,2002:null"
+    YAML_STR_TAG = "tag:yaml.org,2002:str"
+    YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+    # What an identity field that is a YAML null (`null`, `NULL`, `~`, or nothing) counts as in a rule's key: not a text any request names, so a
+    # request for the text "null" is never the rule of a null, while two null rules (a base rule and its copy on a branch) still match each other.
+    NULL_IDENTITY = "\x00null"
+    RULE_PARSE_CACHE_SIZE = 4  # parsed rules texts kept (positions only, about 25 MB per MB of file): one cancel reads the same texts several times
+    RULES_MAX_NESTING = 200  # a rules file is a flat list of rules; far deeper than this is not one
+
     # Where the data-platform repo, its base branch and the two files the flow edits are named: the `config` block of this agent skill
     # (`src/resources/skills/18_data_platform_repo.md`), read by code on every approval, cancel and note so a change needs a skill sync, not a deploy.
-    RULES_MAX_NESTING = 200  # a rules file is a flat list of rules; far deeper than this is not one
     REPO_SETTINGS_SKILL = "data-platform-repo"
     REPO_SETTINGS_FENCE = re.compile(r"^```config[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL | re.MULTILINE)
     REPO_SETTINGS_KEYS = ("repo", "base_branch", "rules_path", "service_principals_path")

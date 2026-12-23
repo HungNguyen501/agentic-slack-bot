@@ -1,4 +1,27 @@
-"""Parsing the data access form's free-text email field."""
+"""Parsing the data access form's free-text email field, and the service principal name an email gives."""
+from domain.access_control.configs import AccessControlConfigs
+
+
+def service_principal_name(email: str) -> str:
+    """The display name of the service principal for an email: `svc-<email>`, or the email itself when it already starts with `svc-` (the
+    prefix is not doubled)."""
+    prefix = AccessControlConfigs.SERVICE_PRINCIPAL_PREFIX
+    return email if email.startswith(prefix) else f"{prefix}{email}"
+
+
+def service_principal_names(email: str) -> tuple[str, ...]:
+    """Every display name that counts as the service principal of an email, the one `service_principal_name` gives first: also `svc-<email>`
+    for an email that starts with `svc-` (principals made before the prefix stopped being doubled) and the email as it is."""
+    names = (service_principal_name(email), f"{AccessControlConfigs.SERVICE_PRINCIPAL_PREFIX}{email}", email)
+    return tuple(dict.fromkeys(names))
+
+
+def service_principal_emails(email: str) -> tuple[str, ...]:
+    """Every email (lower-cased) whose service principal can be the one of this email: those that share a name with it in
+    `service_principal_names` (`a@x`, `svc-a@x` and `svc-svc-a@x` can all name the principal `svc-a@x` or `svc-svc-a@x`)."""
+    prefix = AccessControlConfigs.SERVICE_PRINCIPAL_PREFIX
+    candidates = [form for name in service_principal_names(email.lower()) for form in (name, name.removeprefix(prefix))]
+    return tuple(dict.fromkeys(candidates))
 
 
 def parse_emails(raw: str) -> list[str]:

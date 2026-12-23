@@ -6,8 +6,16 @@ than being swallowed — this is called from the reviewer-approval workflow, not
 import logging
 from collections.abc import Callable
 
-from domain.access_control.errors import PrincipalCacheError, ServicePrincipalNotFoundError
-from infra.clients.databricks import add_group_member, create_service_principal, get_service_principal, list_scim_resources, set_service_principal_active
+from domain.access_control.emails import service_principal_name, service_principal_names
+from domain.access_control.errors import GroupRollbackError, PrincipalCacheError, ServicePrincipalNotFoundError
+from infra.clients.databricks import (
+    add_group_member,
+    create_service_principal,
+    get_service_principal,
+    list_scim_resources,
+    remove_group_member,
+    set_service_principal_active,
+)
 from infra.db import service_principals as principal_cache
 from service.access_control.principals import find_service_principal_by_email
 
@@ -44,9 +52,9 @@ def _find_group_ids(group_names: list[str]) -> dict[str, str]:
     return resolved
 
 
-def _find_via_pointer(email: str, display_name: str) -> dict | None:
+def _find_via_pointer(email: str) -> dict | None:
     """The principal the Supabase pointer names, read from Databricks by id (live `active` and groups), or None when there is no pointer, it is
-    unreadable, or the principal it names is gone or no longer has this display name (the stale pointer is dropped)."""
+    unreadable, or the principal it names is gone or no longer has a display name of this email (the stale pointer is dropped)."""
     try:
         cached = principal_cache.get(email)
     except PrincipalCacheError:
@@ -58,8 +66,12 @@ def _find_via_pointer(email: str, display_name: str) -> dict | None:
         sp = get_service_principal(cached.databricks_id)
     except ServicePrincipalNotFoundError:
         sp = None
-    if sp is not None and str(sp.get("displayName", "")).lower() == display_name.lower():
+    name = str(sp.get("displayName", "")).lower() if sp is not None else ""
+    if name == service_principal_name(email.lower()):
         return sp
+    if name in service_principal_names(email.lower()):
+        # An older name (`svc-svc-a@x`, the bare email) may sit next to the canonical principal: the listing decides which one the email means.
+        return None
     try:
         principal_cache.delete(email)
     except PrincipalCacheError:
@@ -83,7 +95,7 @@ def remember_inactive(email: str) -> None:
 
 
 def find_or_create_service_principal(email: str, before_change: Callable[[], None]) -> dict:
-    """Find the "svc-<email>" service principal and make sure it is active, creating it if it doesn't exist.
+    """Find the service principal of an email (named by `service_principal_name`) and make sure it is active, creating it if it doesn't exist.
 
     Args:
         email: The verified user_email the access request was submitted for.
@@ -101,8 +113,8 @@ def find_or_create_service_principal(email: str, before_change: Callable[[], Non
     Raises:
         PrincipalCacheError: The recorded credential expiry could not be cleared before reactivating a principal (nothing was changed).
     """
-    display_name = f"svc-{email}"
-    sp = _find_via_pointer(email, display_name) or find_service_principal_by_email(email)
+    display_name = service_principal_name(email)
+    sp = _find_via_pointer(email) or find_service_principal_by_email(email)
     if sp is None:
         before_change()
         sp = create_service_principal(display_name)
@@ -119,14 +131,60 @@ def find_or_create_service_principal(email: str, before_change: Callable[[], Non
     return sp
 
 
-def add_to_groups(sp: dict, groups: list[str]) -> None:
-    """Add a service principal to the requested groups it is not in yet (a name the workspace lacks is skipped with a warning)."""
+def add_to_groups(sp: dict, groups: list[str]) -> dict[str, str]:
+    """Add a service principal to the requested groups it is not in yet (a name the workspace lacks is skipped with a warning). All or none: when
+    one group fails, the ones this call had added, and that one (its add may have been applied), are taken off again before the error propagates.
+
+    Returns:
+        The memberships this call added, {group name: group id}, so a later failed approval can take back those and no others.
+
+    Raises:
+        GroupRollbackError: A group failed and some of the memberships could not be taken off again, or are still there when read (chained from the failure).
+    """
     current_group_ids = {g.get("value") for g in sp.get("groups", [])}
+    added: dict[str, str] = {}
     for name, group_id in _find_group_ids(groups).items():
         if group_id in current_group_ids:
             continue
-        add_group_member(group_id, sp["id"])
+        try:
+            add_group_member(group_id, sp["id"])
+        except Exception as exc:
+            # The failing add may have been applied with its reply lost, or may still complete after a timeout, so that group is rolled back
+            # with the others whatever a read of it says now: `remove_from_groups` then checks the live groups and names what is still granted.
+            failed = remove_from_groups(sp["id"], {**added, name: group_id})
+            if failed:
+                raise GroupRollbackError(failed) from exc
+            raise
+        added[name] = group_id
         log.info("Added %s to group %s", sp.get("displayName"), name)
+    return added
+
+
+def remove_from_groups(service_principal_id: str, memberships: dict[str, str]) -> list[str]:
+    """Take a service principal out of the given groups ({group name: group id}: the ones `add_to_groups` added it to, and the one whose add
+    failed without telling whether it was applied; the groups it was in before are not in it), then read its live groups to see what is left. A
+    failure of one removal is logged and does not stop the others.
+
+    Returns:
+        The names of the groups it is still in, or may still be in: one that shows in the live read, or whose removal failed when the read
+        failed too. A removal that failed but that the read shows had no effect to undo (the principal was never in that group) is not named.
+        A membership whose add is still in flight at the time of the read can't be seen: the reply to the reviewer says what is known.
+    """
+    errored = []
+    for name, group_id in memberships.items():
+        try:
+            remove_group_member(group_id, service_principal_id)
+        except Exception:
+            log.exception("Could not remove service principal id=%s from group %s", service_principal_id, name)
+            errored.append(name)
+        else:
+            log.info("Removed service principal id=%s from group %s", service_principal_id, name)
+    try:
+        live = {g.get("value") for g in get_service_principal(service_principal_id).get("groups", [])}
+    except Exception:
+        log.warning("Could not read the groups of service principal id=%s to confirm the removals", service_principal_id)
+        return errored
+    return [name for name, group_id in memberships.items() if group_id in live]
 
 
 def deactivate_service_principal(service_principal_id: str) -> None:

@@ -1,66 +1,25 @@
-from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 from tests.support.access_requests import REPO, access_request
 
-from domain.access_control.errors import CredentialStoreError, DecisionBusyError, PullRequestBaseError, RepoSettingsError
+from domain.access_control.configs import AccessControlConfigs
+from domain.access_control.errors import (
+    CheckUnavailableError,
+    CredentialStoreError,
+    DecisionBusyError,
+    GroupRollbackError,
+    NothingToChangeError,
+    PullRequestBaseError,
+    RepoSettingsError,
+)
 from domain.bots.models import BotConfig
 from service.access_control import review
 
 BOT = MagicMock(spec=BotConfig, bot_id="data-nerd")
-
-
-@pytest.fixture(name="world")
-def world_fixture():
-    """Every outside call of an approval, stubbed; the request is a pending service principal one."""
-    names = {
-        "category": "get_access_request_category",
-        "authorized": "channel_authorized",
-        "settings": "data_platform_repo.repo_settings",
-        "find_or_create": "service_principals.find_or_create_service_principal",
-        "add_to_groups": "service_principals.add_to_groups",
-        "store_credentials": "service_principal_credentials.store_credentials",
-        "deactivate": "service_principals.deactivate_service_principal",
-        "remember_inactive": "service_principals.remember_inactive",
-        "approved_by_email": "list_approved_by_email",
-        "list_principals": "service_principals.list_service_principals",
-        "base_emails": "data_platform_repo.base_rule_emails",
-        "open_pr": "data_platform_repo.open_data_access_pr",
-        "approved_on_ticket": "list_approved_access_requests",
-        "mark_provisioned": "mark_provisioned",
-        "replace_urls": "replace_ticket_pr_urls",
-        "record_principal": "record_principal_id",
-        "clear_flag": "clear_provisioned",
-        "closed_urls": "data_platform_repo.closed_pull_request_urls",
-        "check_open_pr": "data_platform_repo.check_open_pull_request",
-        "pr_merged": "data_platform_repo.request_pull_request_merged",
-        "branch_exists": "data_platform_repo.ticket_branch_exists",
-        "branch_lacks_rules": "data_platform_repo.ticket_branch_lacks_rules_file",
-        "set_status": "update_access_request_status",
-        "lock": "decision_lock",
-        "get_request": "get_access_request",
-    }
-    with ExitStack() as stack:
-        mocks = {key: stack.enter_context(patch(f"service.access_control.review.{target}", autospec=True)) for key, target in names.items()}
-        w = SimpleNamespace(**mocks)
-        w.authorized.return_value = True
-        w.settings.return_value = REPO
-        w.find_or_create.return_value = {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1"}
-        w.list_principals.return_value = []
-        w.base_emails.return_value = set()
-        w.approved_on_ticket.return_value = []
-        w.approved_by_email.return_value = []
-        w.closed_urls.return_value = []
-        w.pr_merged.return_value = False
-        w.branch_exists.return_value = True
-        w.branch_lacks_rules.return_value = False
-        w.open_pr.return_value = "https://github.com/100xteam-ai/data-platform/pull/9"
-        yield w
 
 
 def test_unusable_repository_settings_refuse_the_approval_before_a_service_principal_is_created(world):
@@ -274,6 +233,13 @@ def test_an_approval_opens_the_pull_request_with_the_settings_and_names_the_repo
     world.set_status.assert_called_once()
 
 
+def test_an_approval_hands_the_whole_request_to_the_rules_upsert(world):
+    review._approve(BOT, access_request(status="pending", groups=["g1"], tags=["t1", "t2"]), "UREV")
+
+    verified = world.open_pr.call_args.args[2]
+    assert (verified.user_email, verified.groups, verified.tags) == ("jane@example.com", ["g1"], ["t1", "t2"])
+
+
 def test_an_unreadable_base_branch_refuses_the_approval_before_a_service_principal_is_created(world):
     world.base_emails.side_effect = httpx.ConnectTimeout("github is down")
 
@@ -346,7 +312,7 @@ def test_the_earlier_requests_are_repointed_before_the_approval_is_recorded(worl
 
 
 def _body_of_the_opened_pull_request(world):
-    return world.open_pr.call_args.args[6]
+    return world.open_pr.call_args.args[5]
 
 
 def test_the_pull_request_text_covers_the_requests_on_the_open_pull_request_and_not_those_of_an_earlier_merged_one(world):
@@ -704,6 +670,121 @@ def test_a_principal_another_approved_request_uses_is_not_deactivated_after_a_fa
     assert "may still be active" not in reply
 
 
+def test_the_approved_requests_of_other_emails_are_looked_up_by_the_principal_the_failed_approval_made(world):
+    reactivating(world)
+    world.approved_by_email.return_value = [access_request(id="other", status="approved", user_email="svc-jane@example.com", service_principal_id="sp-1")]
+
+    review._approve(BOT, access_request(status="pending", user_email="jane@example.com"), "UREV")
+
+    world.approved_by_email.assert_called_with("jane@example.com", "11111111-1111-4111-8111-111111111111", "sp-1")
+    world.deactivate.assert_not_called()
+
+
+def test_a_base_rule_the_bot_cannot_read_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.preflight_rules_problem.return_value = AccessControlConfigs.APPROVE_RULES_UNREADABLE
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "not a list of texts" in reply
+    world.find_or_create.assert_not_called()
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_an_approval_that_would_change_nothing_is_refused_and_the_request_stays_pending(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "nothing to put in a pull request" in reply
+    assert "still pending" in reply
+    world.set_status.assert_not_called()
+
+
+def test_an_approval_whose_rule_an_earlier_attempt_published_and_merged_is_recorded_and_keeps_the_principal(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.merged_publication.return_value = "https://github.com/o/r/pull/7"
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=True), "UREV")
+
+    world.deactivate.assert_not_called()
+    assert world.set_status.call_args.kwargs["pr_url"] == "https://github.com/o/r/pull/7"
+    assert "already published" in reply and "pull/7" in reply
+
+
+def test_a_failed_merged_publication_lookup_propagates_and_takes_nothing_back(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.merged_publication.side_effect = httpx.ReadTimeout("github slow")
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending", service_principal_provisioned=True), "UREV")
+
+    world.deactivate.assert_not_called()
+    world.remove_from_groups.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+@pytest.mark.parametrize("provisioned", [True, False], ids=["owned-principal", "principal-already-set-up"])
+def test_a_merged_publication_is_recorded_whether_or_not_the_request_owns_its_principal(world, provisioned):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.merged_publication.return_value = "https://github.com/o/r/pull/7"
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=provisioned), "UREV")
+
+    world.deactivate.assert_not_called()
+    assert world.set_status.call_args.kwargs["pr_url"] == "https://github.com/o/r/pull/7"
+    assert "pull/7" in reply
+
+
+def test_a_request_for_a_user_is_recorded_against_the_merged_pull_request_that_published_it(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.merged_publication.return_value = "https://github.com/o/r/pull/7"
+
+    with patch("service.access_control.review.principals.find_user_by_email", autospec=True, return_value={"userName": "jane@example.com"}):
+        review._approve(BOT, access_request(status="pending", principal_type="Users", user_email="jane@example.com"), "UREV")
+
+    assert world.set_status.call_args.kwargs["pr_url"] == "https://github.com/o/r/pull/7"
+
+
+def test_the_refusal_to_open_an_empty_pull_request_says_the_principal_stays_when_one_was_already_set_up(world):
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    assert "service principal and its groups are set up" in reply
+    world.deactivate.assert_not_called()
+
+
+def test_the_refusal_to_open_an_empty_pull_request_deactivates_a_principal_this_attempt_reactivated(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")
+    world.set_status.assert_not_called()
+    assert "deactivated again" in reply
+    assert "service principal and its groups are set up" not in reply
+
+
+def test_the_refusal_to_open_an_empty_pull_request_warns_when_the_reactivated_principal_could_not_be_deactivated(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.deactivate.side_effect = httpx.ReadTimeout("databricks slow")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "may still be active" in reply
+
+
 def test_a_request_for_a_user_among_the_approved_ones_does_not_stop_the_deactivation(world):
     reactivating(world)
     world.approved_by_email.return_value = [access_request(id="other", status="approved", principal_type="Users", service_principal_id=None)]
@@ -728,3 +809,319 @@ def test_a_group_update_that_fails_after_the_credentials_are_stored_deactivates_
     world.deactivate.assert_called_once_with("sp-1")
     world.open_pr.assert_not_called()
     world.set_status.assert_not_called()
+
+
+def test_a_kept_branch_is_brought_up_to_the_base_branch_before_its_rules_are_checked_when_no_pull_request_is_open(world):
+    order = []
+    world.check_open_pr.return_value = None
+    world.refresh_branch.side_effect = lambda *a: order.append("refresh")
+    world.preflight_rules_problem.side_effect = lambda *a: order.append("check")
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert order == ["refresh", "check"]
+    assert world.refresh_branch.call_args.args[1] == access_request().ticket_id
+
+
+def test_the_branch_is_left_alone_while_a_pull_request_is_open(world):
+    world.check_open_pr.return_value = ("https://github.com/o/r/pull/9", 9)
+
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.refresh_branch.assert_not_called()
+
+
+def test_the_refusal_to_open_an_empty_pull_request_says_when_another_request_keeps_the_reactivated_principal_active(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.approved_by_email.return_value = [access_request(status="approved", id="22222222-2222-4222-8222-222222222222")]
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
+    assert "stays active" in reply
+    assert "deactivated again" not in reply
+
+
+def test_a_file_no_rule_can_be_added_to_refuses_the_approval_before_a_service_principal_is_created(world):
+    world.preflight_rules_problem.return_value = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert "not in a shape a rule can be added to" in reply
+    world.find_or_create.assert_not_called()
+
+
+def test_a_rules_file_that_cannot_be_edited_at_publication_deactivates_the_principal_this_attempt_made_and_leaves_the_request_pending(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.open_pr.side_effect = CheckUnavailableError("no list to add to")
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")
+    world.set_status.assert_not_called()
+    assert "not in a shape a rule can be added to" in reply
+    assert "deactivated again" in reply
+
+
+def _principal_with_another_identity(world, made_now=True):
+    def find(email, before_change):
+        if made_now:
+            before_change()
+        return {"displayName": "svc-legacy", "applicationId": "app-9", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = find
+
+
+def test_the_rule_is_checked_again_under_the_identity_the_principal_resolved_to_before_credentials_and_groups(world):
+    _principal_with_another_identity(world)
+    world.resolved_problem.return_value = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    checked = world.resolved_problem.call_args.args[1]
+    assert (checked.display_name, checked.principal) == ("svc-legacy", "app-9")
+    assert "not in a shape a rule can be added to" in reply
+    assert "deactivated again" in reply
+    world.deactivate.assert_called_once_with("sp-1")
+    world.store_credentials.assert_not_called()
+    world.add_to_groups.assert_not_called()
+    world.open_pr.assert_not_called()
+
+
+def test_a_principal_that_was_already_set_up_keeps_its_state_when_the_resolved_identity_cannot_be_written(world):
+    _principal_with_another_identity(world, made_now=False)
+    world.resolved_problem.return_value = AccessControlConfigs.APPROVE_RULES_NOT_EDITABLE
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    assert "not in a shape a rule can be added to" in reply
+    world.deactivate.assert_not_called()
+    world.store_credentials.assert_not_called()
+    world.add_to_groups.assert_not_called()
+
+
+def test_the_rule_is_checked_under_the_resolved_identity_even_when_it_is_the_one_the_form_stored(world):
+    review._approve(BOT, access_request(status="pending"), "UREV")
+
+    assert world.preflight_rules_problem.call_count == 1
+    assert world.resolved_problem.call_count == 1
+
+
+def test_a_github_failure_while_checking_the_resolved_identity_deactivates_the_principal_this_attempt_made_and_still_propagates(world):
+    _principal_with_another_identity(world)
+    world.resolved_problem.side_effect = httpx.ConnectError("down")
+
+    with pytest.raises(httpx.ConnectError):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")
+    world.store_credentials.assert_not_called()
+    world.add_to_groups.assert_not_called()
+
+
+def test_a_rules_file_that_cannot_be_edited_at_publication_takes_back_the_groups_this_attempt_added_and_no_others(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.open_pr.side_effect = CheckUnavailableError("no list to add to")
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    world.deactivate.assert_not_called()
+    world.set_status.assert_not_called()
+    assert "were taken off again" in reply
+    assert "`gpt-users`" in reply
+
+
+def test_groups_the_bot_cannot_take_off_after_a_publication_refusal_are_named_in_the_reply(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1", "other": "g-2"}
+    world.remove_from_groups.return_value = ["other"]
+    world.open_pr.side_effect = CheckUnavailableError("no list to add to")
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    assert "still a member of `other`" in reply
+    assert "were taken off again" not in reply
+
+
+def test_groups_still_granted_after_a_failed_publication_are_logged_because_the_failure_goes_on_to_rq_without_a_reply(world, caplog):
+    world.add_to_groups.return_value = {"gpt-users": "g-1", "other": "g-2"}
+    world.remove_from_groups.return_value = ["other"]
+    world.open_pr.side_effect = RuntimeError("github down")
+    row = access_request(status="pending", service_principal_provisioned=False)
+
+    with pytest.raises(RuntimeError):
+        review._approve(BOT, row, "UREV")
+
+    assert f"request {row.id}" in caplog.text
+    assert "sp-1" in caplog.text
+    assert "still granted other" in caplog.text
+
+
+def test_no_group_is_taken_off_when_this_attempt_added_none(world):
+    world.open_pr.side_effect = CheckUnavailableError("no list to add to")
+
+    review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    world.remove_from_groups.assert_not_called()
+
+
+def test_the_refusal_to_open_an_empty_pull_request_takes_back_the_groups_added_when_another_request_keeps_the_principal_active(world):
+    def reactivate(email, before_change):
+        before_change()
+        return {"displayName": "svc-jane@example.com", "applicationId": "app-1", "id": "sp-1", "active": True, "groups": []}
+
+    world.find_or_create.side_effect = reactivate
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+    world.approved_by_email.return_value = [access_request(status="approved", id="22222222-2222-4222-8222-222222222222")]
+
+    reply = review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
+    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    assert "stays active" in reply
+    assert "were taken off again" in reply
+
+
+def test_the_refusal_to_open_an_empty_pull_request_keeps_the_groups_of_a_principal_the_request_does_not_own(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.open_pr.side_effect = NothingToChangeError("CENG-1")
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    world.remove_from_groups.assert_not_called()
+    assert "service principal and its groups are set up" in reply
+
+
+def test_groups_that_could_not_be_taken_off_after_a_failed_grant_refuse_the_approval_and_name_them(world):
+    world.add_to_groups.side_effect = GroupRollbackError(["a"])
+
+    reply = review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    assert "could not take it out of `a`" in reply
+    world.open_pr.assert_not_called()
+    world.set_status.assert_not_called()
+
+
+def test_a_failure_before_the_pull_request_is_open_takes_back_what_this_attempt_made_usable_and_still_propagates(world):
+    _principal_with_another_identity(world)
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.list_principals.side_effect = httpx.ReadTimeout("databricks slow")
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    world.deactivate.assert_called_once_with("sp-1")
+    world.set_status.assert_not_called()
+
+
+def test_a_retry_that_fails_after_an_earlier_attempt_published_the_rule_keeps_the_principal_and_groups(world, caplog):
+    # Attempt one opened the pull request and failed to record it; on the retry the principals listing fails.
+    _principal_with_another_identity(world)
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.list_principals.side_effect = httpx.ReadTimeout("databricks slow")
+    world.published.return_value = True
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.remove_from_groups.assert_not_called()
+    world.deactivate.assert_not_called()
+    world.set_status.assert_not_called()
+    assert "its principal and groups are kept" in caplog.text
+
+
+def test_a_failed_check_for_a_published_rule_keeps_the_principal_and_groups_since_the_rule_may_be_live(world, caplog):
+    _principal_with_another_identity(world)
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.list_principals.side_effect = httpx.ReadTimeout("databricks slow")
+    world.published.side_effect = httpx.ConnectError("github down")
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.remove_from_groups.assert_not_called()
+    world.deactivate.assert_not_called()
+    assert "could not be checked" in caplog.text
+
+
+def test_a_retry_that_fails_after_the_published_pull_request_was_merged_keeps_the_principal_and_groups(world):
+    _principal_with_another_identity(world)
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.list_principals.side_effect = httpx.ReadTimeout("databricks slow")
+    world.merged_publication.return_value = "https://github.com/o/r/pull/7"
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.remove_from_groups.assert_not_called()
+    world.deactivate.assert_not_called()
+
+
+def test_a_retry_whose_credential_store_fails_keeps_the_principal_of_a_published_rule(world):
+    world.store_credentials.side_effect = httpx.ReadTimeout("databricks slow")
+    world.published.return_value = True
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
+
+
+def test_a_first_attempt_whose_credential_store_fails_still_deactivates_the_principal(world):
+    world.store_credentials.side_effect = httpx.ReadTimeout("databricks slow")
+
+    with pytest.raises(httpx.ReadTimeout):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_called_once_with("sp-1")
+
+
+@pytest.mark.parametrize("published", ["open", "merged", "unknown"])
+def test_a_retry_whose_identity_check_fails_keeps_the_principal_when_the_rule_is_or_may_be_published(world, published):
+    _principal_with_another_identity(world)
+    world.resolved_problem.side_effect = httpx.ConnectError("down")
+    if published == "open":
+        world.published.return_value = True
+    elif published == "merged":
+        world.merged_publication.return_value = "https://github.com/o/r/pull/7"
+    else:
+        world.published.side_effect = httpx.ConnectError("down")
+
+    with pytest.raises(httpx.ConnectError):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.deactivate.assert_not_called()
+
+
+def test_a_github_failure_leaves_the_groups_of_a_principal_the_request_does_not_own_taken_back_but_its_state_alone(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.open_pr.side_effect = httpx.ConnectError("github down")
+
+    with pytest.raises(httpx.ConnectError):
+        review._approve(BOT, access_request(status="pending", service_principal_provisioned=False), "UREV")
+
+    world.remove_from_groups.assert_called_once_with("sp-1", {"gpt-users": "g-1"})
+    world.deactivate.assert_not_called()
+
+
+def test_a_failure_to_record_the_approval_after_the_pull_request_is_open_does_not_roll_anything_back(world):
+    world.add_to_groups.return_value = {"gpt-users": "g-1"}
+    world.set_status.side_effect = RuntimeError("database down")
+
+    with pytest.raises(RuntimeError):
+        review._approve(BOT, access_request(status="pending"), "UREV")
+
+    world.open_pr.assert_called_once()
+    world.remove_from_groups.assert_not_called()
+    world.deactivate.assert_not_called()
