@@ -1,5 +1,4 @@
 """Add, re-key and remove MCP connections. A credential is checked against Linear before it is stored."""
-import uuid
 from dataclasses import replace
 
 from domain.mcp.configs import McpConfigs
@@ -28,10 +27,8 @@ def check_new(name: str, owner_bot_id: str, auth_type: str, client_id: str | Non
     """Refuse a new connection that can't be stored, before its secret is asked for."""
     if not McpConfigs.NAME_RE.fullmatch(name):
         raise McpError("A name is 2 to 40 characters: a lower-case letter, then lower-case letters, digits or hyphens.")
-    try:
-        uuid.UUID(owner_bot_id)
-    except ValueError:
-        raise McpError("The bot must be given by its id (a UUID from the bots table).") from None
+    if not owner_bot_id:
+        raise McpError("A bot id is required (the id column of the bots table).")
     if auth_type not in McpConfigs.AUTH_TYPES:
         raise McpError(f"The type must be one of: {', '.join(McpConfigs.AUTH_TYPES)}.")
     if (auth_type == McpConfigs.CLIENT_CREDENTIALS) != bool(client_id):

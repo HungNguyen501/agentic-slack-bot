@@ -89,7 +89,7 @@ The owner is the bot named when the connection is pushed (`MCP_BOT=`). Another b
 ```sql
 create table if not exists public.mcp_grants (
     connection_id uuid not null references public.mcp_connections (id) on delete cascade,
-    bot_id uuid not null references public.bots (id) on delete cascade,
+    bot_id text not null references public.bots (id) on delete cascade,
     access text not null default 'read' check (access in ('read', 'write')),
     audience text not null default 'admins' check (audience in ('admins', 'channels')),
     channel_ids text[] not null default '{}',
@@ -102,7 +102,7 @@ create table if not exists public.mcp_grants (
 
 create table if not exists public.mcp_audit_log (
     id bigint generated always as identity primary key,
-    bot_id uuid not null,
+    bot_id text not null,
     connection_id uuid not null,             -- no FK: records outlive the connection
     user_id text not null,
     channel text not null,

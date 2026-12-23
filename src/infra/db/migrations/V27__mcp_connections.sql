@@ -13,7 +13,7 @@ create table if not exists public.mcp_connections (
     name text not null unique,
     server text not null default 'linear',
     auth_type text not null check (auth_type in ('api_key', 'client_credentials')),
-    owner_bot_id uuid not null references public.bots (id),
+    owner_bot_id text not null references public.bots (id),
     secret_id uuid not null,
     client_id text,
     scopes text[] not null default '{}',

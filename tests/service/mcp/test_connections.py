@@ -7,7 +7,7 @@ from domain.mcp.errors import McpError
 from domain.mcp.models import McpConnection, Workspace
 from service.mcp import connections
 
-BOT = "00000000-0000-0000-0000-000000000001"
+BOT = "data-nerd"
 STORED = McpConnection("eng", "api_key", BOT, "org-1", "Eng")
 
 
@@ -46,7 +46,7 @@ def test_add_client_credentials_uses_default_scopes(db, linear):
     "name, bot, auth_type, secret, client_id",
     [
         ("Bad Name", BOT, "api_key", "lin_api_x", None),
-        ("eng", "not-a-uuid", "api_key", "lin_api_x", None),
+        ("eng", "", "api_key", "lin_api_x", None),
         ("eng", BOT, "password", "lin_api_x", None),
         ("eng", BOT, "api_key", "", None),
         ("eng", BOT, "api_key", "not-a-linear-key", None),

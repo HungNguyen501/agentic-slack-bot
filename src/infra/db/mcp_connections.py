@@ -13,7 +13,7 @@ def _columns() -> str:
 
 
 def _row_to_connection(row: dict) -> McpConnection:
-    return McpConnection(**{**row, "owner_bot_id": str(row["owner_bot_id"]), "scopes": tuple(row["scopes"] or ())})
+    return McpConnection(**{**row, "scopes": tuple(row["scopes"] or ())})
 
 
 def _failed(exc: psycopg.Error) -> McpError:
