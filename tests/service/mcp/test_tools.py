@@ -212,7 +212,7 @@ def test_the_changes_shown_are_only_those_of_connections_the_requester_may_use_h
 
     tools.changes_note("bot-a", ADMINS, "UOTHER", "C1", "1.0")
 
-    assert world["mcp_grants"].changes.call_args.args[:3] == ("bot-a", "1.0", ["c-2"])
+    assert world["mcp_grants"].changes.call_args.args[:4] == ("bot-a", "C1", "1.0", ["c-2"])
 
 
 def test_a_requester_with_no_connection_here_is_told_of_no_change(world):

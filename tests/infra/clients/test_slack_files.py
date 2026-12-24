@@ -93,3 +93,9 @@ def test_an_html_file_is_downloaded_with_html_allowed_and_any_other_is_not(slack
     assert SlackChannelFiles().text("F1", TOKEN) == "1"
 
     assert slack.download_file.call_args.kwargs["allow_html"] is True
+
+
+def test_a_linear_key_in_a_file_is_replaced_before_it_is_read(slack):
+    slack.download_file.return_value = b"id,key\n1,lin_api_abcDEF123456\n"
+
+    assert SlackChannelFiles().text("F1", TOKEN) == "id,key\n1,[Linear credential removed]\n"

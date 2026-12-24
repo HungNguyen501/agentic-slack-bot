@@ -8,6 +8,8 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 from domain.access_control.configs import AccessControlConfigs
 from domain.agent.tools import UnattendedRun
 from domain.characters.models import Character
+from domain.mcp.linear.configs import LinearConfigs
+from domain.mcp.linear.policy import holds_credential
 from infra.cache.chat_history import record_thread_messages
 from infra.clients import slack
 from service.access_control import review, submission
@@ -84,6 +86,10 @@ def reply_to_mention(
         The Slack message timestamp (ts) of the last posted reply chunk.
     """
     bot = wiring.bot_repository().get_by_id(bot_id)
+    # First, so that no model, router or history sees it.
+    if holds_credential(text):
+        log.warning("Refused a mention holding a Linear credential (bot_id=%s)", bot_id)
+        return slack.post_message(channel, LinearConfigs.CREDENTIAL_REFUSAL, thread_ts, token=bot.bot_token)
     question = _strip_bot_mention(text, bot.bot_token)
 
     review_command = review.parse_review_command(question)

@@ -32,8 +32,8 @@ def test_a_revoke_removes_only_that_bots_grant(rowcount, done):
 
 def test_the_changes_of_a_thread_are_limited_to_the_given_connections():
     with connected(fetchall=[]) as cur:
-        assert mcp_grants.changes("bot-a", "1.0", ["c-2"], "save_.+", ("ok",), 20) == []
+        assert mcp_grants.changes("bot-a", "C1", "1.0", ["c-2"], "save_.+", ("ok",), 20) == []
 
     sql, params = cur.execute.call_args.args
-    assert "c.id = ANY(%s::uuid[])" in sql and "l.created_at >= c.created_at" in sql
-    assert params == ("bot-a", "1.0", ["c-2"], "^(save_.+)$", ["ok"], 20)
+    assert "c.id = ANY(%s::uuid[])" in sql and "l.channel = %s" in sql and "l.created_at >= c.created_at" in sql
+    assert params == ("bot-a", "C1", "1.0", ["c-2"], "^(save_.+)$", ["ok"], 20)

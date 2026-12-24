@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Owner | hungnguyen |
 | Reviewers | Engineers of this repo, the Linear workspace admin, the Supabase project admin |
-| Last updated | 2026-12-23 |
+| Last updated | 2026-12-24 |
 | Related | [RFC-012](../rfc/RFC-012-linear-mcp-access.md) |
 
 ## 1. Overview
@@ -107,7 +107,7 @@ A Linear workspace admin to create the OAuth app. Ship read access first, then w
 
 ## 13. Open questions and assumptions
 
-- (open) Which Linear actions must the first release include? - owner: hungnguyen, needed by: before approval
+- (open) Which Linear actions must the first release include? - owner: hungnguyen, needed by: before release
 - (open) Success target and date - owner: hungnguyen
 - (assumption) API key connections only read, since their permissions are unknown to the bot - confirm with: hungnguyen
 - (assumption) "Permitted" users default to bot admins only - confirm with: hungnguyen
@@ -120,3 +120,4 @@ A Linear workspace admin to create the OAuth app. Ship read access first, then w
 | 2026-12-23 | First draft | Requested by hungnguyen |
 | 2026-12-23 | G3, FR-1 to FR-3, D1: credentials are managed with commands, not in chat | hungnguyen's revision |
 | 2026-12-23 | FR-3, FR-4, FR-8, NFR-2, D2 withdrawn; FR-6 rewritten; FR-10, FR-11, NFR-6, D3, D4 added | hungnguyen: grants by command, edits allowed by scope |
+| 2026-12-24 | Status Approved; the needed-by of the open question on first-release actions moved to before release | Approval by hungnguyen |

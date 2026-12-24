@@ -100,7 +100,7 @@ def test_the_changes_of_a_thread_come_only_from_the_given_connections(db):
     for name in ("eng", "admin-only"):
         mcp_grants.record("bot-a", name, "U1", "C1", "1.0", "save_issue", "ok", "ENG-1")
 
-    assert mcp_grants.changes("bot-a", "1.0", [eng], "save_.+", ("ok",), 20) == [McpChange("eng", "save_issue", "ENG-1", "ok")]
+    assert mcp_grants.changes("bot-a", "C1", "1.0", [eng], "save_.+", ("ok",), 20) == [McpChange("eng", "save_issue", "ENG-1", "ok")]
 
     # The same name used again for another connection does not inherit what was done through the first.
     db("delete from mcp_connections")
@@ -108,4 +108,13 @@ def test_the_changes_of_a_thread_come_only_from_the_given_connections(db):
         "insert into mcp_connections (name, auth_type, secret_id, external_workspace_id, external_workspace_name) "
         "values ('eng', 'api_key', gen_random_uuid(), 'org-2', 'Other') returning id::text"
     )
-    assert mcp_grants.changes("bot-a", "1.0", [again], "save_.+", ("ok",), 20) == []
+    assert mcp_grants.changes("bot-a", "C1", "1.0", [again], "save_.+", ("ok",), 20) == []
+
+
+def test_the_changes_of_a_thread_do_not_include_another_channels_thread_with_the_same_timestamp(db):
+    ((eng,),) = db("select id::text from mcp_connections")
+    mcp_grants.record("bot-a", "eng", "U1", "C1", "1.0", "save_issue", "ok", "ENG-1")
+    mcp_grants.record("bot-a", "eng", "U1", "C2", "1.0", "save_issue", "ok", "ENG-2")
+
+    for channel, target in (("C1", "ENG-1"), ("C2", "ENG-2")):
+        assert mcp_grants.changes("bot-a", channel, "1.0", [eng], "save_.+", ("ok",), 20) == [McpChange("eng", "save_issue", target, "ok")]

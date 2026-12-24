@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Accepted |
 | Authors | hungnguyen |
 | Reviewers | Engineers of this repo; Linear workspace admin; Supabase project admin; Slack app admin |
 | Created | 2026-12-23 |
-| Review deadline | not set (silence is not approval) |
+| Review deadline | n/a (accepted 2026-12-24) |
 | Serves | PRD-009 FR-1, FR-2, FR-5 to FR-7, FR-9 to FR-11, NFR-1, NFR-3 to NFR-6 |
 | Depends on | none |
 | Supersedes | none |
@@ -179,7 +179,7 @@ Rollback of the runtime: remove `linear` from `settings.skills` (immediate), the
 | AC-3 | A mention containing a Linear credential gets a refusal and no model call is made | PRD-009 NFR-1 |
 | AC-4 | (withdrawn) Only an owner bot's admin can grant | PRD-009 FR-3 |
 | AC-5 | Update replaces the secret; after delete, every bot's next Linear request says there is no access | PRD-009 FR-2 |
-| AC-6 | A bot with no grant is offered no Linear tool; after a grant it is, without a deploy | PRD-009 FR-4 |
+| AC-6 | A bot with no grant is offered no Linear tool; after a grant it is, without a deploy | PRD-009 FR-10 |
 | AC-7 | A user or channel outside the grant gets no Linear data | PRD-009 FR-5 |
 | AC-8 | A grant without write, an API key connection or a connection without a write scope changes nothing in Linear | PRD-009 FR-6 |
 | AC-9 | An allowed user asking about an issue gets its title, state and link | PRD-009 FR-7 |
@@ -199,19 +199,30 @@ Release checklist (needs a person or another machine):
 
 | Item | Type | Owner | Needed by |
 |---|---|---|---|
-| Is reaching all public teams acceptable for `client_credentials`, or should only restricted API keys be used? | open | hungnguyen | before Accepted |
-| Is the two-message limitation (section 6) acceptable? | open | hungnguyen | before Accepted |
+| Is reaching all public teams acceptable for `client_credentials`, or should only restricted API keys be used? | open | hungnguyen | before release |
+| Is the two-message limitation (section 6) acceptable? | open | hungnguyen | before release |
 | Database statement logging could record Vault write parameters | risk | Supabase project admin | before rollout |
 | Linear's write tools may not all be named `create_*` / `save_*` / `update_*`, or one may archive or trash; check the real list | risk | hungnguyen | before rollout |
 
 ## 10. Decision
 
-Not reviewed. PRD-009 must be `Approved` before this can be `Accepted`.
+- Status: Accepted
+- Approved by: hungnguyen, 2026-12-24. No other reviewer is recorded; the Linear workspace admin, Supabase project admin and Slack app admin have not reviewed it. No cold read was done
+- Deciders: hungnguyen
+- Rationale: option A of section 5: tokens stay with us and every call passes our checks
+- Dissent: none recorded
+- PRD requirements updated: none by the decision. PRD-009 was `Approved` the same day. The two open questions of section 9 stay open, to be settled before release
 
 ## 11. Implementation notes
 
 - 2026-12-23: built before this RFC was accepted, at hungnguyen's request, and revised to match (sections 1 and 4).
-- A mention holding a Linear credential is not yet refused (AC-3).
+- Not built, although the text above says or implies it (found 2026-12-24):
+  - There is no log line per Linear call (section 6, "Observability"); only failures are logged. The audit log records each call.
+  - A new app token is not requested under a per-connection lock (section 4.4). A token obtained with a replaced secret is not cached (`secret_version`), but two requests may each ask for a token.
+  - No list in the skill bounds the tool schemas (section 6, "Performance and capacity").
+- The comparison in section 5 still mentions confirmation, NFR-2 and FR-3, FR-4, which were withdrawn before acceptance.
+- 2026-12-24: the refusal of section 4.4 (AC-3) is built. Unlike section 4.7, the receiver changes too: it replaces a `lin_api_` or `lin_oauth_` value before queueing the mention, because job arguments sit in Redis and RQ logs them (NFR-1). It stays free of I/O. A client secret has no prefix and is not recognised. The same replacement runs on channel messages, thread replies and files the channel tools read, so a key left in Slack does not reach a model that way either.
+- 2026-12-24: V32 indexes `mcp_audit_log` by bot, channel and thread.
 - Checked against a stand-in MCP server, not against Linear; the write endpoint and its tools are unchecked.
 
 ## 12. Revision log
@@ -222,3 +233,5 @@ Not reviewed. PRD-009 must be `Approved` before this can be `Accepted`.
 | 2026-12-23 | Credentials are managed with `make`, not Slack; OAuth becomes `client_credentials`; the callback route and modal are gone | hungnguyen's revision |
 | 2026-12-23 | Grants by `make` instead of chat; writes without confirmation (section 11) | hungnguyen's revision |
 | 2026-12-23 | Body rewritten to match the build; writing opt-in per grant; write safety from code review | Code review findings 1 to 9 |
+| 2026-12-24 | Status Accepted; Decision filled; the open questions' needed-by moved to before release; implementation notes list what is not built | Approval by hungnguyen |
+| 2026-12-24 | AC-6 traces to FR-10 (FR-4 is withdrawn); AC-3 built; V32 | Code review findings; hungnguyen's request |

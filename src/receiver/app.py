@@ -17,6 +17,7 @@ from rq import Queue, Retry
 from api.access_request_view import build_access_request_view, validate_submission
 from domain.access_control.access_request_options import FormOptions, options_redis_key
 from domain.bots.models import BotConfig
+from domain.mcp.linear.policy import redact_credentials
 from infra.clients import slack
 from receiver import wiring
 from shared.configs import Configs
@@ -147,7 +148,8 @@ async def slack_events(request: Request) -> dict:
                 channel=event["channel"],
                 thread_ts=event.get("thread_ts") or event["ts"],
                 user=event.get("user"),
-                text=event.get("text", ""),
+                # Replaced before it is queued: a job's arguments sit in Redis and RQ logs them. The worker refuses such a message.
+                text=redact_credentials(event.get("text", "")),
                 bot_id=bot.bot_id,
                 # A channel analysis reads several pages with a model call between them and can take minutes.
                 job_timeout=600,

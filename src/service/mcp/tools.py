@@ -221,6 +221,7 @@ def changes_note(bot_id: str, admin_users: frozenset[str], user_id: str, channel
             return ""
         made = mcp_grants.changes(
             bot_id,
+            channel,
             thread_ts,
             connection_ids,
             LinearConfigs.WRITE_TOOL_RE.pattern,

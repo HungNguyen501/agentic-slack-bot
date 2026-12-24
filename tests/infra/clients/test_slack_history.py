@@ -500,3 +500,13 @@ def test_a_thread_that_cannot_be_read_is_none(slack):
     slack.conversations_replies.side_effect = api_error("thread_not_found")
 
     assert SlackChannelHistory().fetch_thread(CHANNEL, "5.0", TOKEN) is None
+
+
+def test_a_linear_key_in_a_message_or_a_reply_is_replaced_before_it_is_read(slack):
+    slack.conversations_history.return_value = ([{"ts": "5.0", "thread_ts": "5.0", "reply_count": 1, "text": "key lin_api_abcDEF123456"}], False)
+    slack.conversations_replies.return_value = [{"ts": "5.0", "text": "root"}, {"ts": "6.0", "text": "and lin_oauth_abcDEF123456"}]
+
+    (message,) = read_batch(SlackChannelHistory(), CHANNEL, 0.0, None, 1, True, TOKEN).messages
+
+    assert message.text == "key [Linear credential removed]"
+    assert [reply.text for reply in message.replies] == ["and [Linear credential removed]"]

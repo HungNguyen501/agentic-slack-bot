@@ -6,6 +6,13 @@ class LinearConfigs:
     """Linear's endpoints, the scopes of its app tokens and which of its tools may change something."""
 
     API_KEY_PREFIX = "lin_api_"
+    # An API key or an OAuth token pasted into a message. A client secret has no prefix, so it can't be told from any other string.
+    CREDENTIAL_RE = re.compile(r"lin_(?:api|oauth)_[A-Za-z0-9_-]{8,}")
+    CREDENTIAL_PLACEHOLDER = "[Linear credential removed]"
+    CREDENTIAL_REFUSAL = (
+        "Your message holds a Linear key or token, so I didn't read it. Delete the message and revoke the key in Linear: others may have seen it. "
+        "An operator adds credentials with `make mcp-secret-push`, never in chat."
+    )
     # Linear replaces an app's existing tokens when a request names another scope set, so every request for one app must use the stored scopes.
     DEFAULT_SCOPES = ("read", "write")
     GRAPHQL_URL = "https://api.linear.app/graphql"
