@@ -135,7 +135,7 @@ def reply_to_mention(
     except Exception as exc:
         log.exception("Agent error: %s", exc)
         # A change made before the failure stays made, so say which before anyone asks for it again.
-        changes = mcp_tools.changes_note(bot_id, thread_ts)
+        changes = mcp_tools.changes_note(bot_id, bot.settings.admin_users, user, channel, thread_ts)
         apology = "Sorry, I ran into an error while processing your question. Please try again :hugging_face:."
         answer, character = AgentReply("\n\n".join(filter(None, [apology, changes])))
     finally:

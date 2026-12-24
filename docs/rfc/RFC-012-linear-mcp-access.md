@@ -108,7 +108,7 @@ A create or edit runs inside the agent loop, without a confirmation step.
 - Once one connection has been read in a run, writes through any other are refused.
 - A write gets its audit row (`attempted`) before it is sent; if that fails, nothing is sent. The row is then finished as `ok`, `error`, `failed` or `unknown`.
 - A write that went out is never retried. A failure after that point is reported as "may or may not have been made".
-- The audit rows of a thread's writes (tool, issue, connection) are given to the model on the next request in the thread and added to the error reply, so a retry or follow-up does not repeat them.
+- The audit rows of a thread's writes (tool, issue, connection) through connections the requester may use there are given to the model on the next request in the thread and added to the error reply, so a retry or follow-up does not repeat them. Someone without that connection is not told, so could repeat the change through another one.
 
 **Residual risk:** text in an issue can steer the model into an unwanted edit in the same workspace, which others may then see wherever Linear syncs it.
 

@@ -1,5 +1,7 @@
 """The Linear tools a request may use, and running one. The grant is checked when the tools are offered and again on every call."""
+import functools
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from domain.mcp.configs import McpConfigs
@@ -144,49 +146,70 @@ def call(bot_id: str, admin_users: frozenset[str], user_id: str, channel: str, t
     tool = tool_name.removeprefix(LinearConfigs.TOOL_PREFIX)
     name = str(args.get(McpConfigs.CONNECTION_ARGUMENT))
     arguments = {k: v for k, v in args.items() if k != McpConfigs.CONNECTION_ARGUMENT}
-    writes = is_write_tool(tool)
-    record_id = None
-
-    def record(outcome: str, target: str = "") -> int:
-        return mcp_grants.record(bot_id, name, user_id, channel, thread_ts, tool, outcome, target)
-
     try:
         grant = _admitted(bot_id, admin_users, user_id, channel).get(name)
-        if not grant:
-            return "This bot has no access to that Linear connection for this person in this channel."
-        if writes:
-            # Before the change, so there is none without a record: if this fails, nothing is sent.
-            record_id = record(McpConfigs.ATTEMPTED, _target(arguments))
-        text, is_error = _call_linear(grant, tool, arguments, writes)
     except McpError as exc:
-        unknown = writes and exc.request_sent
-        if record_id is not None:
-            _finish(record_id, McpConfigs.UNKNOWN if unknown else "failed", _target(arguments))
-        elif not writes:
-            _record_read(record, "failed")
-        return f"{exc} The change may or may not have been made: check in Linear before trying again." if unknown else str(exc)
-    outcome = "error" if is_error else McpConfigs.DONE
-    if record_id is None:
-        _record_read(record, outcome)
-    else:
-        _finish(record_id, outcome, _target(arguments, text))
+        return str(exc)
+    if not grant:
+        return "This bot has no access to that Linear connection for this person in this channel."
+    audit = functools.partial(mcp_grants.record, bot_id, name, user_id, channel, thread_ts, tool)
+    run = _audited_write if is_write_tool(tool) else _audited_read
+    return run(audit, grant, tool, arguments)
+
+
+def _audited_read(audit: Callable[..., int], grant: McpGrant, tool: str, arguments: dict) -> str:
+    try:
+        text, is_error = _call_linear(grant, tool, arguments, writes=False)
+    except McpError as exc:
+        _record_read(audit, "failed")
+        return str(exc)
+    _record_read(audit, "error" if is_error else McpConfigs.DONE)
     return _cut(text)
 
 
-def _record_read(record, outcome: str) -> None:
+def _record_read(audit: Callable[..., int], outcome: str) -> None:
     # Nothing was changed, so a failed record is logged and the answer is still given.
     try:
-        record(outcome)
+        audit(outcome)
     except McpError:
         log.warning("Could not record a Linear read", exc_info=True)
 
 
-def changes_note(bot_id: str, thread_ts: str) -> str:
-    """The creates and edits already made from this thread, from the audit log, or empty. Built from checked names only, so it can be
-    given to the model as fact; it is what keeps a retried or follow-up request from doing a change twice."""
+def _audited_write(audit: Callable[..., int], grant: McpGrant, tool: str, arguments: dict) -> str:
+    """Record the change as attempted, make it, then record how it ended."""
     try:
+        # Before the change, so there is none without a record: if this fails, nothing is sent.
+        record_id = audit(McpConfigs.ATTEMPTED, _target(arguments))
+        try:
+            text, is_error = _call_linear(grant, tool, arguments, writes=True)
+        except McpError as exc:
+            _finish(record_id, McpConfigs.UNKNOWN if exc.request_sent else "failed", _target(arguments))
+            if exc.request_sent:
+                return f"{exc} The change may or may not have been made: check in Linear before trying again."
+            raise
+    except McpError as exc:
+        return str(exc)
+    _finish(record_id, "error" if is_error else McpConfigs.DONE, _target(arguments, text))
+    return _cut(text)
+
+
+def changes_note(bot_id: str, admin_users: frozenset[str], user_id: str, channel: str, thread_ts: str) -> str:
+    """The creates and edits already made from this thread, from the audit log, or empty. Built from checked names only, so it can be
+    given to the model as fact; it is what keeps a retried or follow-up request from doing a change twice.
+
+    Only changes through connections this requester may use here: a thread is shared by people whose grants differ.
+    """
+    try:
+        connection_ids = [grant.connection_id for grant in _admitted(bot_id, admin_users, user_id, channel).values()]
+        if not connection_ids:
+            return ""
         made = mcp_grants.changes(
-            bot_id, thread_ts, LinearConfigs.WRITE_TOOL_RE.pattern, (McpConfigs.DONE, McpConfigs.UNKNOWN, McpConfigs.ATTEMPTED), McpConfigs.CHANGES_LIMIT
+            bot_id,
+            thread_ts,
+            connection_ids,
+            LinearConfigs.WRITE_TOOL_RE.pattern,
+            (McpConfigs.DONE, McpConfigs.UNKNOWN, McpConfigs.ATTEMPTED),
+            McpConfigs.CHANGES_LIMIT,
         )
     except McpError:
         log.warning("Could not read the Linear changes of thread %s", thread_ts, exc_info=True)

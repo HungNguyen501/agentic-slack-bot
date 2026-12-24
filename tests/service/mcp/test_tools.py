@@ -57,7 +57,7 @@ def test_a_call_uses_the_cached_token_and_is_recorded(world):
 
     world["linear"].request_token.assert_not_called()
     assert world["mcp_client"].call_tool.call_args.args[1:] == ("cached", "get_issue", {"id": "ENG-1"})
-    world["mcp_grants"].record.assert_called_once_with("bot-a", "eng", "UADMIN", "C1", "1.0", "get_issue", "ok", "")
+    world["mcp_grants"].record.assert_called_once_with("bot-a", "eng", "UADMIN", "C1", "1.0", "get_issue", "ok")
 
 
 def test_a_refused_cached_token_is_replaced_once(world):
@@ -197,7 +197,33 @@ def test_the_read_tools_stay_when_the_write_tools_cannot_be_listed(world):
 def test_the_changes_of_a_thread_are_listed_for_the_model(world):
     world["mcp_grants"].changes.return_value = [McpChange("eng", "save_issue", "ENG-7", "ok"), McpChange("eng", "save_comment", "", "attempted")]
 
-    note = tools.changes_note("bot-a", "1.0")
+    note = tools.changes_note("bot-a", ADMINS, "UADMIN", "C1", "1.0")
 
     assert "- save_issue ENG-7 via eng: done" in note
     assert "- save_comment (issue not known) via eng: may have been made" in note
+
+
+def test_the_changes_shown_are_only_those_of_connections_the_requester_may_use_here(world):
+    world["mcp_grants"].for_bot.return_value = [
+        McpGrant("admin-only", "bot-a", "admins", connection_id="c-1"),
+        McpGrant("team", "bot-a", "channels", ("C1",), connection_id="c-2"),
+    ]
+
+    tools.changes_note("bot-a", ADMINS, "UOTHER", "C1", "1.0")
+
+    assert world["mcp_grants"].changes.call_args.args[:3] == ("bot-a", "1.0", ["c-2"])
+
+
+def test_a_requester_with_no_connection_here_is_told_of_no_change(world):
+    assert tools.changes_note("bot-a", ADMINS, "UOTHER", "C1", "1.0") == ""
+
+    world["mcp_grants"].changes.assert_not_called()
+
+
+def test_a_write_whose_outcome_cannot_be_recorded_still_answers(world):
+    world["mcp_client"].list_tools.side_effect = _two_endpoints
+    world["mcp_client"].call_tool.return_value = ('{"identifier": "ENG-7"}', False)
+    world["mcp_grants"].set_outcome.side_effect = McpError("The database request failed (OperationalError).")
+
+    assert "ENG-7" in call(tool="linear__save_issue")
+    assert world["mcp_grants"].record.call_count == 1

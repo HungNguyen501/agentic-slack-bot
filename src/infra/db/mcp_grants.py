@@ -43,7 +43,6 @@ def _change_and_audit(change: str, tool: str, params: dict) -> bool:
         "INSERT INTO mcp_audit_log (bot_id, connection_name, user_id, channel, thread_ts, tool, outcome, detail) "
         f"SELECT bot_id, %(name)s, %(operator)s, '', '', '{tool}', 'ok', "
         "'audience=' || audience || ' write=' || can_write || ' channels=' || array_to_string(channel_ids, ',') FROM changed"
-        "FROM changed"
     )
     try:
         with connect() as conn, conn.cursor() as cur:
@@ -97,14 +96,17 @@ def set_outcome(record_id: int, outcome: str, target: str) -> None:
         raise _failed(exc) from None
 
 
-def changes(bot_id: str, thread_ts: str, tool_pattern: str, outcomes: tuple[str, ...], limit: int) -> list[McpChange]:
-    """The latest audited calls of a thread whose tool matches the pattern and that ended in one of the outcomes, oldest first."""
+def changes(bot_id: str, thread_ts: str, connection_ids: list[str], tool_pattern: str, outcomes: tuple[str, ...], limit: int) -> list[McpChange]:
+    """The latest audited calls of a thread through the given connections whose tool matches the pattern and that ended in one of the
+    outcomes, oldest first. A row older than its connection belongs to an earlier one of the same name and is left out."""
     try:
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT connection_name, tool, target, outcome FROM mcp_audit_log "
-                "WHERE bot_id = %s AND thread_ts = %s AND tool ~ %s AND outcome = ANY(%s) ORDER BY id DESC LIMIT %s",
-                (bot_id, thread_ts, f"^({tool_pattern})$", list(outcomes), limit),
+                "SELECT l.connection_name, l.tool, l.target, l.outcome FROM mcp_audit_log l "
+                "JOIN mcp_connections c ON c.name = l.connection_name AND l.created_at >= c.created_at "
+                "WHERE l.bot_id = %s AND l.thread_ts = %s AND c.id = ANY(%s::uuid[]) AND l.tool ~ %s AND l.outcome = ANY(%s) "
+                "ORDER BY l.id DESC LIMIT %s",
+                (bot_id, thread_ts, connection_ids, f"^({tool_pattern})$", list(outcomes), limit),
             )
             return [McpChange(**row) for row in reversed(cur.fetchall())]
     except psycopg.Error as exc:

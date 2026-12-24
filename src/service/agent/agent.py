@@ -299,7 +299,7 @@ def run_agent(
     linear_tools = []
     if LinearConfigs.SKILL_NAME in prompt.loaded and user_id is not None and unattended is None:
         linear_tools = mcp_tools.offered_tools(bot.bot_id, admin_users, user_id, channel)
-    changes = mcp_tools.changes_note(bot.bot_id, thread_ts) if linear_tools else ""
+    changes = mcp_tools.changes_note(bot.bot_id, admin_users, user_id, channel, thread_ts) if linear_tools else ""
     note = f"{changes}\n" if changes else ""
     messages.append({"role": "user", "content": f"{_authorization_note(user_id, admin_users, unattended)}\n{note}{_request_context(channel, thread_ts)}{question}"})
 
