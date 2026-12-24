@@ -4,17 +4,13 @@ from dataclasses import fields
 import psycopg
 
 from domain.mcp.configs import McpConfigs
-from domain.mcp.errors import McpError
 from domain.mcp.models import McpChange, McpGrant
 from infra.db.connection import connect
+from infra.db.mcp_errors import database_failed
 
 
 def _columns() -> str:
     return ", ".join("c.name AS connection_name" if f.name == "connection_name" else f"g.{f.name}" for f in fields(McpGrant))
-
-
-def _failed(exc: psycopg.Error) -> McpError:
-    return McpError(f"The database request failed ({type(exc).__name__}).")
 
 
 def _select(where: str, params: tuple) -> list[McpGrant]:
@@ -23,7 +19,7 @@ def _select(where: str, params: tuple) -> list[McpGrant]:
             cur.execute(f"SELECT {_columns()} FROM mcp_grants g JOIN mcp_connections c ON c.id = g.connection_id WHERE {where} ORDER BY c.name, g.bot_id", params)
             return [McpGrant(**{**row, "connection_id": str(row["connection_id"]), "channel_ids": tuple(row["channel_ids"] or ())}) for row in cur.fetchall()]
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def for_bot(bot_id: str) -> list[McpGrant]:
@@ -49,7 +45,7 @@ def _change_and_audit(change: str, tool: str, params: dict) -> bool:
             cur.execute(f"WITH changed AS ({change}) {audit}", {**params, "operator": McpConfigs.OPERATOR})
             return cur.rowcount > 0
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def upsert(grant: McpGrant) -> bool:
@@ -85,7 +81,7 @@ def record(bot_id: str, connection_name: str, user_id: str, channel: str, thread
             )
             return cur.fetchone()["id"]
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def set_outcome(record_id: int, outcome: str, target: str) -> None:
@@ -93,7 +89,7 @@ def set_outcome(record_id: int, outcome: str, target: str) -> None:
         with connect() as conn, conn.cursor() as cur:
             cur.execute("UPDATE mcp_audit_log SET outcome = %s, target = %s WHERE id = %s", (outcome, target, record_id))
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def changes(
@@ -113,4 +109,4 @@ def changes(
             )
             return [McpChange(**row) for row in reversed(cur.fetchall())]
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None

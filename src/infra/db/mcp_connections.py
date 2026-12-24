@@ -7,6 +7,7 @@ import psycopg
 from domain.mcp.errors import McpError
 from domain.mcp.models import McpConnection, McpCredential
 from infra.db.connection import connect
+from infra.db.mcp_errors import database_failed
 
 
 def _columns() -> str:
@@ -17,18 +18,13 @@ def _row_to_connection(row: dict) -> McpConnection:
     return McpConnection(**{**row, "id": str(row["id"]), "scopes": tuple(row["scopes"] or ())})
 
 
-def _failed(exc: psycopg.Error) -> McpError:
-    # Only the error's class: a database message can quote the values of the statement, and one of them is the secret.
-    return McpError(f"The database request failed ({type(exc).__name__}).")
-
-
 def bot_exists(bot_id: str) -> bool:
     try:
         with connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT 1 FROM bots WHERE id = %s", (bot_id,))
             return cur.fetchone() is not None
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def get(name: str) -> McpConnection | None:
@@ -37,7 +33,7 @@ def get(name: str) -> McpConnection | None:
             cur.execute(f"SELECT {_columns()} FROM mcp_connections WHERE name = %s", (name,))
             row = cur.fetchone()
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
     return _row_to_connection(row) if row else None
 
 
@@ -47,7 +43,7 @@ def list_all() -> list[McpConnection]:
             cur.execute(f"SELECT {_columns()} FROM mcp_connections ORDER BY name")
             return [_row_to_connection(row) for row in cur.fetchall()]
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def get_by_id(connection_id: str) -> McpConnection | None:
@@ -56,7 +52,7 @@ def get_by_id(connection_id: str) -> McpConnection | None:
             cur.execute(f"SELECT {_columns()} FROM mcp_connections WHERE id = %s", (connection_id,))
             row = cur.fetchone()
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
     return _row_to_connection(row) if row else None
 
 
@@ -71,7 +67,7 @@ def list_for_bot(bot_id: str) -> list[McpConnection]:
             )
             return [_row_to_connection(row) for row in cur.fetchall()]
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def add(connection: McpConnection, secret: str) -> None:
@@ -97,7 +93,7 @@ def add(connection: McpConnection, secret: str) -> None:
     except psycopg.errors.UniqueViolation:
         raise McpError(f"A connection named {connection.name!r} already exists; use update.") from None
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def _delete_vault_secrets(cur, *ids) -> None:
@@ -122,7 +118,7 @@ def update_secret(name: str, secret: str) -> bool:
                 _delete_vault_secrets(cur, row["token_secret_id"])
             return row is not None
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def delete(name: str) -> bool:
@@ -135,7 +131,7 @@ def delete(name: str) -> bool:
                 _delete_vault_secrets(cur, row["secret_id"], row["token_secret_id"])
             return row is not None
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
 
 
 def read_secret(connection_id: str) -> McpCredential | None:
@@ -148,7 +144,7 @@ def read_secret(connection_id: str) -> McpCredential | None:
             )
             row = cur.fetchone()
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
     return McpCredential(row["decrypted_secret"], row["secret_version"]) if row else None
 
 
@@ -163,7 +159,7 @@ def read_token(connection_id: str) -> tuple[str, datetime] | None:
             )
             row = cur.fetchone()
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
     return (row["decrypted_secret"], row["token_expires_at"]) if row and row["token_expires_at"] else None
 
 
@@ -186,4 +182,4 @@ def store_token(connection_id: str, secret_version: int, token: str, expires_at:
                 )
             return True
     except psycopg.Error as exc:
-        raise _failed(exc) from None
+        raise database_failed(exc) from None
