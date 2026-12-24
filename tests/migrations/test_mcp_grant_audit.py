@@ -1,4 +1,5 @@
-"""The grant, revoke and audit statements of `infra/db/mcp_grants.py`, run against a real Postgres with every migration applied.
+"""The grant, revoke and audit statements of `infra/db/mcp_grants.py` and the secret rotation of `mcp_connections.py`, run against
+a real Postgres with every migration applied.
 
 A mocked cursor accepts any text, so only this finds a statement Postgres can't run. It needs a throwaway Postgres: set
 MIGRATION_TEST_DB_URL to one, whose user may create databases (see `test_v12_schedules_timezone.py`). It creates its own database,
@@ -15,7 +16,7 @@ from psycopg.conninfo import make_conninfo
 
 from domain.mcp.errors import McpError
 from domain.mcp.models import McpChange, McpGrant
-from infra.db import mcp_grants
+from infra.db import mcp_connections, mcp_grants
 from shared.configs import Configs
 
 MIGRATIONS = Path(__file__).parents[2] / "src" / "infra" / "db" / "migrations"
@@ -118,3 +119,20 @@ def test_the_changes_of_a_thread_do_not_include_another_channels_thread_with_the
 
     for channel, target in (("C1", "ENG-1"), ("C2", "ENG-2")):
         assert mcp_grants.changes("bot-a", channel, "1.0", [eng], "save_.+", ("ok",), 20) == [McpChange("eng", "save_issue", target, "ok")]
+
+
+def test_a_rotation_never_lands_on_a_connection_that_took_over_the_name(db):
+    add = (
+        "insert into mcp_connections (name, auth_type, secret_id, external_workspace_id, external_workspace_name) "
+        "values ('eng', 'api_key', vault.create_secret(%s), %s, 'W') returning id::text"
+    )
+    db("delete from mcp_connections")
+    ((checked,),) = db(add, ("old-secret", "org-1"))
+    db("delete from mcp_connections")
+    ((replacement,),) = db(add, ("replacement-secret", "org-2"))
+
+    assert mcp_connections.update_secret(checked, "rotated-secret") is False
+    assert mcp_connections.read_secret(replacement).secret == "replacement-secret"
+
+    assert mcp_connections.update_secret(replacement, "rotated-secret") is True
+    assert mcp_connections.read_secret(replacement).secret == "rotated-secret"

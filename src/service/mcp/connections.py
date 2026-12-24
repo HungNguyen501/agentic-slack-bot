@@ -70,8 +70,8 @@ def update(name: str, secret: str) -> McpConnection:
     if workspace.id != connection.external_workspace_id:
         # Bots granted this connection would silently start reading another workspace.
         raise McpError(f"That secret opens the workspace {workspace.name!r}, not {connection.external_workspace_name!r}. Delete and add instead.")
-    if not mcp_connections.update_secret(name, secret):
-        raise McpError(f"No connection named {name!r}.")
+    if not mcp_connections.update_secret(connection.id, secret):
+        raise McpError(f"The connection {name!r} was removed or replaced while the secret was checked, so nothing was stored. Run the update again.")
     # The stored row was marked active with the new secret; the one read before it may say broken.
     return replace(connection, status="active")
 

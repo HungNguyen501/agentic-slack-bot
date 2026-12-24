@@ -102,17 +102,20 @@ def _delete_vault_secrets(cur, *ids) -> None:
             cur.execute("DELETE FROM vault.secrets WHERE id = %s", (secret_id,))
 
 
-def update_secret(name: str, secret: str) -> bool:
-    """Replace the connection's secret, drop the token obtained with the old one and mark it active; False when there is no such connection."""
+def update_secret(connection_id: str, secret: str) -> bool:
+    """Replace the connection's secret, drop the token obtained with the old one and mark it active; False when there is no such connection.
+
+    By id: a name can be deleted and added again for another workspace while the new secret is being checked.
+    """
     try:
         with connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT secret_id, token_secret_id FROM mcp_connections WHERE name = %s FOR UPDATE", (name,))
+            cur.execute("SELECT secret_id, token_secret_id FROM mcp_connections WHERE id = %s FOR UPDATE", (connection_id,))
             row = cur.fetchone()
             if row:
                 cur.execute(
                     "UPDATE mcp_connections SET status = 'active', secret_version = secret_version + 1, token_secret_id = NULL, token_expires_at = NULL "
-                    "WHERE name = %s",
-                    (name,),
+                    "WHERE id = %s",
+                    (connection_id,),
                 )
                 cur.execute("SELECT vault.update_secret(%s, %s)", (row["secret_id"], secret))
                 _delete_vault_secrets(cur, row["token_secret_id"])

@@ -76,11 +76,11 @@ def test_update_refuses_a_key_of_another_workspace(db, linear):
 
 
 def test_update_replaces_the_secret(db, linear):
-    db.get.return_value = STORED
+    db.get.return_value = replace(STORED, id="c-1")
 
     connections.update("eng", "lin_api_y")
 
-    db.update_secret.assert_called_once_with("eng", "lin_api_y")
+    db.update_secret.assert_called_once_with("c-1", "lin_api_y")
 
 
 def test_update_of_a_broken_connection_returns_it_as_active(db, linear):
@@ -111,3 +111,11 @@ def test_add_refuses_scopes_for_an_api_key(db, linear):
         connections.add("eng", "api_key", "lin_api_x", scopes=("read",))
 
     db.add.assert_not_called()
+
+
+def test_an_update_whose_connection_was_replaced_meanwhile_is_refused(db, linear):
+    db.get.return_value = replace(STORED, id="c-1")
+    db.update_secret.return_value = False
+
+    with pytest.raises(McpError, match="nothing was stored"):
+        connections.update("eng", "lin_api_y")

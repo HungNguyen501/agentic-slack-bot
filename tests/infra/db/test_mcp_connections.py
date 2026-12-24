@@ -43,7 +43,7 @@ def test_delete_removes_the_vault_secret():
 
 def test_update_secret_of_unknown_connection():
     with connected(fetchone=None) as cur:
-        assert mcp_connections.update_secret("eng", "lin_api_x") is False
+        assert mcp_connections.update_secret("c-1", "lin_api_x") is False
 
     assert cur.execute.call_count == 1
 
