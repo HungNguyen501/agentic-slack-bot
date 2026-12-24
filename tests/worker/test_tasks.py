@@ -13,6 +13,13 @@ from worker import tasks
 BOT = BotConfig(bot_id="bot-a", bot_token="xoxb-test", signing_secret=b"secret")
 
 
+@pytest.fixture(autouse=True)
+def mcp_tools():
+    with patch("worker.tasks.mcp_tools", autospec=True) as mock:
+        mock.changes_note.return_value = ""
+        yield mock
+
+
 def with_placeholder(wiring, ts="placeholder-ts"):
     """Make the patched wiring's thinking service hand out a placeholder with this ts; returns the placeholder."""
     placeholder = wiring.thinking_service.return_value.start.return_value
@@ -393,3 +400,21 @@ def test_several_request_ids_in_one_review_message_are_answered_with_a_prompt():
 
     handle.assert_not_called()
     assert "one request id at a time" in slack.post_message.call_args.args[1]
+
+
+@pytest.mark.parametrize("text", ["<@UBOT> use lin_api_abcDEF123456", "<@UBOT> use [Linear credential removed]"])
+def test_a_mention_holding_a_linear_credential_is_refused_without_a_model_call(text):
+    with (
+        patch("worker.tasks.wiring", autospec=True) as wiring,
+        patch("worker.tasks.slack", autospec=True) as slack,
+        patch("worker.tasks.run_agent", autospec=True) as run_agent,
+        patch("worker.tasks.review", autospec=True) as review,
+    ):
+        wiring.bot_repository.return_value.get_by_id.return_value = BOT
+        tasks.reply_to_mention("C1", "1.0", "bot-a", user="U9", text=text)
+
+    run_agent.assert_not_called()
+    review.parse_review_command.assert_not_called()
+    wiring.thinking_service.assert_not_called()
+    assert "lin_api_" not in slack.post_message.call_args.args[1]
+    assert "didn't read it" in slack.post_message.call_args.args[1]

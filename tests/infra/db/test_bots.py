@@ -8,7 +8,8 @@ from tests.support.db import fake_connect as shared_fake_connect
 from domain.bots.configs import BotsConfigs
 from domain.bots.errors import BotNotFoundError
 from domain.bots.models import BotSettings, BotSettingsChange, ThinkingAnimation, ThinkingChange
-from infra.db.bots import SupabaseBotRepository
+from domain.bots.skills import BotSummary
+from infra.db.bots import SupabaseBotRepository, add_skills, list_summaries
 
 repo = SupabaseBotRepository()
 
@@ -168,3 +169,29 @@ def test_a_thinking_update_never_names_the_skills_admins_or_app_keys_in_its_stat
 
     sql = cur.execute.call_args.args[0]
     assert "'skills'" not in sql and "'admin_users'" not in sql and "'app_id'" not in sql
+
+
+def test_the_summaries_cover_every_bot_and_read_no_secret():
+    rows = [
+        {"id": "a", "active": True, "settings": {"skills": ["jobs"], "admin_users": ["U1"]}},
+        {"id": "b", "active": False, "settings": {}},
+    ]
+    with fake_connect(fetchall=rows) as cur:
+        assert list_summaries() == [BotSummary("a", True, frozenset({"jobs"}), frozenset({"U1"})), BotSummary("b", False, frozenset(), frozenset())]
+
+    (sql,) = cur.execute.call_args.args
+    assert "vault" not in sql and "WHERE" not in sql
+
+
+def test_adding_skills_appends_in_one_statement_and_returns_the_list():
+    with fake_connect(fetchone={"settings": {"skills": ["jobs", "linear"]}}) as cur:
+        assert add_skills("a", ["linear"]) == frozenset({"jobs", "linear"})
+
+    sql, params = cur.execute.call_args.args
+    assert "jsonb_set(settings, '{skills}'" in sql and "unnest(%(names)s::text[])" in sql and "RETURNING settings" in sql
+    assert params == {"names": ["linear"], "bot_id": "a"}
+
+
+def test_adding_skills_to_an_unknown_bot_returns_none():
+    with fake_connect(fetchone=None):
+        assert add_skills("nope", ["linear"]) is None

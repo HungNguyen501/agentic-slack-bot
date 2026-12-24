@@ -6,6 +6,6 @@ exclude_rules = capitalisation, layout, references.from, structure.using, refere
 max_line_length = 0
 
 [sqlfluff:rules:references.keywords]
-# "groups" is a real, already-migrated column on access_requests (V4) -- Flyway
+# "groups" (V4), "name" and "server" (V27) are real column names -- Flyway
 # migrations are checksummed and must never be edited after they've run.
-ignore_words = groups
+ignore_words = groups,name,server

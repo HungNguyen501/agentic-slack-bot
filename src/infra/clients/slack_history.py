@@ -9,6 +9,7 @@ from slack_sdk.errors import SlackApiError
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ChannelAccessError
 from domain.channel_analysis.models import ChannelInfo, ChannelMessage, HistoryBatch
+from domain.mcp.linear.policy import redact_credentials
 from infra.clients import message_text, slack
 
 log = logging.getLogger("channel_analysis.slack_history")
@@ -198,7 +199,8 @@ class SlackChannelHistory:
         return ChannelMessage(
             ts=raw["ts"],
             author=message_text.author_of(raw),
-            text=message_text.flatten_text(raw),
+            # A key pasted in the channel stays in Slack; it must not go on to a model.
+            text=redact_credentials(message_text.flatten_text(raw)),
             reactions=message_text.reactions_of(raw),
             files=message_text.files_of(raw),
             **extra,

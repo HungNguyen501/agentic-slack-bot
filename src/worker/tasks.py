@@ -8,9 +8,12 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 from domain.access_control.configs import AccessControlConfigs
 from domain.agent.tools import UnattendedRun
 from domain.characters.models import Character
+from domain.mcp.linear.configs import LinearConfigs
+from domain.mcp.linear.policy import holds_credential
 from infra.cache.chat_history import record_thread_messages
 from infra.clients import slack
 from service.access_control import review, submission
+from service.mcp import tools as mcp_tools
 from service.agent.agent import AgentReply, run_agent, summarize_answer
 from service.pr_reminders import run_reminder
 from worker import wiring
@@ -83,6 +86,10 @@ def reply_to_mention(
         The Slack message timestamp (ts) of the last posted reply chunk.
     """
     bot = wiring.bot_repository().get_by_id(bot_id)
+    # First, so that no model, router or history sees it.
+    if holds_credential(text):
+        log.warning("Refused a mention holding a Linear credential (bot_id=%s)", bot_id)
+        return slack.post_message(channel, LinearConfigs.CREDENTIAL_REFUSAL, thread_ts, token=bot.bot_token)
     question = _strip_bot_mention(text, bot.bot_token)
 
     review_command = review.parse_review_command(question)
@@ -133,7 +140,10 @@ def reply_to_mention(
         answer, character = run_agent(question, thread_ts, channel, user_id=user, bot=bot, characters=wiring.character_service(), tool_runner=wiring.tool_dispatcher())
     except Exception as exc:
         log.exception("Agent error: %s", exc)
-        answer, character = AgentReply("Sorry, I ran into an error while processing your question. Please try again :hugging_face:.")
+        # A change made before the failure stays made, so say which before anyone asks for it again.
+        changes = mcp_tools.changes_note(bot_id, bot.settings.admin_users, user, channel, thread_ts)
+        apology = "Sorry, I ran into an error while processing your question. Please try again :hugging_face:."
+        answer, character = AgentReply("\n\n".join(filter(None, [apology, changes])))
     finally:
         # Stop and join before touching thinking.ts ourselves — otherwise a final animation
         # edit still in flight could land after (and clobber) the real answer below.

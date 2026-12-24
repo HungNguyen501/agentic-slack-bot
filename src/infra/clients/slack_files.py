@@ -3,6 +3,7 @@ from slack_sdk.errors import SlackApiError
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.errors import ChannelAnalysisError, FileUnreadableError
 from domain.channel_analysis.models import FileMeta
+from domain.mcp.linear.policy import redact_credentials
 from infra.clients import slack
 from infra.clients.slack_history import slack_access_errors
 from infra.files import file_parser
@@ -44,7 +45,8 @@ class SlackChannelFiles:
             data = slack.download_file(url, token=token, max_bytes=ChannelAnalysisConfigs.FILE_MAX_BYTES, allow_html=is_html)
         except slack.FileDownloadError as exc:
             raise FileUnreadableError(str(exc)) from exc
-        text = file_parser.extract_text_isolated(str(raw.get("name") or ""), str(raw.get("filetype") or ""), data, ChannelAnalysisConfigs.FILE_MAX_CHARS)
+        extracted = file_parser.extract_text_isolated(str(raw.get("name") or ""), str(raw.get("filetype") or ""), data, ChannelAnalysisConfigs.FILE_MAX_CHARS)
+        text = redact_credentials(extracted)
         self._last = (file_id, text)
         return text
 

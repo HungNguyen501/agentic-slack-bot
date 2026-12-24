@@ -8,15 +8,18 @@ from typing import NamedTuple
 
 from domain.access_control.configs import AccessControlConfigs
 from domain.agent.ports import ToolRunner
-from domain.agent.tools import ToolPolicy, UnattendedRun, get_agent_tools, tool_category
+from domain.agent.tools import ToolPolicy, UnattendedRun, get_agent_tools, is_linear_write, is_read_only, is_untrusted_content, tool_category
 from domain.bots.models import BotConfig
 from domain.channel_analysis.configs import ChannelAnalysisConfigs
 from domain.channel_analysis.read_scope import ReadScope
 from domain.characters.models import Character
 from domain.characters.persona import build_voice_block
+from domain.mcp.configs import McpConfigs
+from domain.mcp.linear.configs import LinearConfigs
 from infra.cache.chat_history import load_history, save_history
 from infra.clients import openai_client
 from service.characters import CharacterService
+from service.mcp import tools as mcp_tools
 from service.skills.loader import load_system_prompt
 from shared.configs import AgentConfigs, Configs
 
@@ -44,6 +47,10 @@ class AgentLoopConfigs:
     READ_ONLY_REFUSAL_MESSAGE = (
         "Refused: channel or file content was read in this request, so only read-only tools may run now. Ask the admin to request this in a new message."
     )
+    # What one Linear connection holds must not decide, or end up in, a change made through another.
+    OTHER_CONNECTION_REFUSAL_MESSAGE = (
+        "Refused: another Linear connection was read in this request, so this one can't be changed now. Ask for the change in a new message."
+    )
 
 
 def _leaves_trust_open(message: dict, requester: str | None) -> bool:
@@ -66,7 +73,8 @@ class _ReadGuard:
     holds an answer (an earlier query result may have echoed a stranger's text into it) or another user's question (it stays in the
     model's input), a channel is allowed only if the admin
     pointed at it, in this request or an earlier one of the thread that the same person asked (see `ReadScope`). Once channel content has been read, only
-    the read-only tools may run at all.
+    the read-only tools may run at all. Text read from Linear stops the same tools, except Linear's own create and edit ones: an edit usually
+    needs a read first (which issue, which team), and they reach nothing outside Linear.
     """
 
     def __init__(self, request: str, channel: str | None, history: list[dict], requester: str | None) -> None:
@@ -74,6 +82,8 @@ class _ReadGuard:
         # have put a private channel's ID there.
         admin_messages = [m["content"] for m in history if m.get("role") == "user" and requester and m.get("author") == requester and isinstance(m.get("content"), str)]
         self.read_content = False
+        self.read_channel = False
+        self._linear_read: set[str] = set()
         self._trusting = all(_leaves_trust_open(message, requester) for message in history)
         self._scope = ReadScope("\n".join([*admin_messages, request]), channel)
 
@@ -86,8 +96,11 @@ class _ReadGuard:
 
     def _refusal(self, tool_name: str, args: dict) -> str | None:
         """Why the call may not run, or None."""
-        if self.read_content and tool_name not in ToolPolicy.READ_ONLY_TOOLS:
+        linear_write_allowed = is_linear_write(tool_name) and not self.read_channel
+        if self.read_content and not is_read_only(tool_name) and not linear_write_allowed:
             return AgentLoopConfigs.READ_ONLY_REFUSAL_MESSAGE
+        if is_linear_write(tool_name) and self._linear_read - {str(args.get(McpConfigs.CONNECTION_ARGUMENT))}:
+            return AgentLoopConfigs.OTHER_CONNECTION_REFUSAL_MESSAGE
         if tool_name in ChannelAnalysisConfigs.CHANNEL_TOOLS and not self._trusting and not self._scope.permits(args.get("channel")):
             return AgentLoopConfigs.CHANNEL_OUT_OF_SCOPE_MESSAGE
         return None
@@ -102,9 +115,13 @@ class _ReadGuard:
                 self._scope.trust_resolved(result)
         if tool_name not in ChannelAnalysisConfigs.CHANNEL_TOOLS and tool_name not in ToolPolicy.ADMIN_AUTHORED_TOOLS:
             self._trusting = False
-        if tool_name in ToolPolicy.UNTRUSTED_CONTENT_TOOLS:
+        if is_untrusted_content(tool_name):
             self.read_content = True
             self._trusting = False
+        if tool_name in ToolPolicy.UNTRUSTED_CONTENT_TOOLS:
+            self.read_channel = True
+        if ran and tool_name.startswith(LinearConfigs.TOOL_PREFIX):
+            self._linear_read.add(str(args.get(McpConfigs.CONNECTION_ARGUMENT)))
 
 
 def _without_untrusted_answers(history: list[dict]) -> list[dict]:
@@ -278,7 +295,13 @@ def run_agent(
 
     # Prepend the current user's authorization status so the LLM re-evaluates
     # permissions for this request rather than echoing a prior refusal from history.
-    messages.append({"role": "user", "content": f"{_authorization_note(user_id, admin_users, unattended)}\n{_request_context(channel, thread_ts)}{question}"})
+    # Linear tools are offered only to a person, when the bot's Linear skill is loaded and a grant admits them here.
+    linear = mcp_tools.OfferedTools([], {})
+    if LinearConfigs.SKILL_NAME in prompt.loaded and user_id is not None and unattended is None:
+        linear = mcp_tools.offered_tools(bot.bot_id, admin_users, user_id, channel)
+    changes = mcp_tools.changes_note(bot.bot_id, admin_users, user_id, channel, thread_ts) if linear.schemas else ""
+    note = f"{changes}\n" if changes else ""
+    messages.append({"role": "user", "content": f"{_authorization_note(user_id, admin_users, unattended)}\n{note}{_request_context(channel, thread_ts)}{question}"})
 
     guard = _ReadGuard(question, channel, history, user_id)
     for _ in range(10):
@@ -286,7 +309,7 @@ def run_agent(
             model=AgentConfigs.GPT_MODEL,
             instructions=instructions,
             input=messages,
-            tools=get_agent_tools(read_only=guard.read_content),
+            tools=[*get_agent_tools(read_only=guard.read_content), *(t for t in linear.schemas if not (guard.read_channel and is_linear_write(t["name"])))],
             reasoning_effort=AgentConfigs.REASONING_EFFORT,
         )
         tool_calls = [item for item in response.output if item.type == "function_call"]
@@ -300,7 +323,10 @@ def run_agent(
         messages.extend(item.model_dump(exclude_none=True) for item in response.output)
 
         posted = _run_tool_calls(
-            tool_calls, messages, guard, lambda name, args: partial(tool_runner, name, args, user_id, admin_users, bot, channel, thread_ts, unattended)
+            tool_calls,
+            messages,
+            guard,
+            lambda name, args: partial(tool_runner, name, args, user_id, admin_users, bot, channel, thread_ts, unattended, linear.connection_ids),
         )
         if posted is not None:
             _save_turn(thread_ts, history, question, user_id, posted)

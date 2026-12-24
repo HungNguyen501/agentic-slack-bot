@@ -23,6 +23,41 @@ skills-sync:
 	@if [ -z "$$SUPABASE_DB_URL" ] && [ -f ./.env ]; then set -a; . ./.env; set +a; fi; \
 		PYTHONPATH=src uv run python -m service.skills.sync
 
+# MCP credentials (RFC-012). The secret is asked for on a hidden prompt (or piped on stdin), never passed as a make variable.
+# The MCP_* variables reach the recipe through the environment, so they are not expanded into the shell text. The prefix keeps an
+# unrelated exported variable (CLIENT_ID, YES, ...) from being taken as one.
+MCP_SECRET = if [ -z "$$SUPABASE_DB_URL" ] && [ -f ./.env ]; then set -a; . ./.env; set +a; fi; PYTHONPATH=src uv run python -m worker.mcp_secrets
+
+mcp-secret-push:
+	@$(MCP_SECRET) push --name="$$MCP_NAME" --type="$${MCP_TYPE:-api_key}" --client-id="$$MCP_CLIENT_ID" --scopes="$$MCP_SCOPES"
+
+mcp-secret-update:
+	@$(MCP_SECRET) update --name="$$MCP_NAME"
+
+mcp-secret-delete:
+	@$(MCP_SECRET) delete --name="$$MCP_NAME" --yes="$$MCP_YES"
+
+mcp-secret-list:
+	@$(MCP_SECRET) list
+
+mcp-grant:
+	@$(MCP_SECRET) grant --name="$$MCP_NAME" --bot="$$MCP_BOT" --channels="$$MCP_CHANNELS" --write="$$MCP_WRITE"
+
+mcp-revoke:
+	@$(MCP_SECRET) revoke --name="$$MCP_NAME" --bot="$$MCP_BOT"
+
+# Bots and the skills they may use. BOT_ID and BOT_SKILLS reach the recipe through the environment, as the MCP_* variables do.
+BOT_ADMIN = if [ -z "$$SUPABASE_DB_URL" ] && [ -f ./.env ]; then set -a; . ./.env; set +a; fi; PYTHONPATH=src uv run python -m worker.bot_admin
+
+bot-list:
+	@$(BOT_ADMIN) bots
+
+skill-list:
+	@$(BOT_ADMIN) skills
+
+bot-skill-add:
+	@$(BOT_ADMIN) add-skills --bot="$$BOT_ID" --skills="$$BOT_SKILLS"
+
 lint-sql:
 	@sqlfluff lint src/infra/db/migrations/
 
@@ -83,6 +118,19 @@ help:
 	@echo "Agent skills:"
 	@echo "  make skills-sync             Replace the Supabase agent_skills table with src/resources/skills/"
 	@echo "                                 (SUPABASE_DB_URL from the env or .env; CI runs it on merge)"
+	@echo ""
+	@echo "Bots and skills (SUPABASE_DB_URL from the env or .env):"
+	@echo "  make bot-list                              List bots with their admins and skills"
+	@echo "  make skill-list                            List the skills in the agent_skills table"
+	@echo "  make bot-skill-add BOT_ID=<bot id> BOT_SKILLS=a,b  Let a bot use more skills"
+	@echo ""
+	@echo "MCP credentials (stored in Supabase Vault; SUPABASE_DB_URL from the env or .env):"
+	@echo "  make mcp-secret-push   MCP_NAME=<name> [MCP_TYPE=client_credentials MCP_CLIENT_ID=<id> MCP_SCOPES=read,write]"
+	@echo "  make mcp-secret-update MCP_NAME=<name>         Replace the secret (same Linear workspace)"
+	@echo "  make mcp-secret-delete MCP_NAME=<name> [MCP_YES=1] Delete the connection and its secret"
+	@echo "  make mcp-secret-list                       List connections and their grants (no secrets)"
+	@echo "  make mcp-grant  MCP_NAME=<name> MCP_BOT=<bot id> [MCP_CHANNELS=C1,C2] [MCP_WRITE=1]  Read only unless MCP_WRITE=1"
+	@echo "  make mcp-revoke MCP_NAME=<name> MCP_BOT=<bot id>"
 	@echo ""
 	@echo "Image publishing:"
 	@echo "  make docker-login         docker login -u hungwnguyen"

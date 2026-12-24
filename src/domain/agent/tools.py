@@ -1,6 +1,8 @@
 """Which tools the agent may use and when: the tool schemas it is offered, the categories they belong to, and the policy for untrusted content."""
 from dataclasses import dataclass
 
+from domain.mcp.linear.configs import LinearConfigs
+from domain.mcp.linear.policy import is_write_tool
 from shared.configs import AgentConfigs
 
 
@@ -16,9 +18,24 @@ class ToolPolicy:
     # `execute_query` is not here on purpose: infra/clients/databricks/sql.py only checks that a statement starts with SELECT or WITH,
     # so it can't be relied on to stop a statement a post asked for. It comes back to this set only once it is read-only for sure.
     READ_ONLY_TOOLS = frozenset(
-        {"get_job_run_details", "list_schedules", "list_synced_datasets", "list_characters", "check_channel_access", "get_thinking_animation"}
+        {"get_job_run_details", "list_schedules", "list_synced_datasets", "list_characters", "check_channel_access", "get_thinking_animation", "list_mcp_connections"}
         | UNTRUSTED_CONTENT_TOOLS
     )
+
+
+def is_untrusted_content(name: str) -> bool:
+    """Whether a tool returns text others wrote: channels and files, and whatever Linear holds."""
+    return name in ToolPolicy.UNTRUSTED_CONTENT_TOOLS or name.startswith(LinearConfigs.TOOL_PREFIX)
+
+
+def is_linear_write(name: str) -> bool:
+    return name.startswith(LinearConfigs.TOOL_PREFIX) and is_write_tool(name.removeprefix(LinearConfigs.TOOL_PREFIX))
+
+
+def is_read_only(name: str) -> bool:
+    if name.startswith(LinearConfigs.TOOL_PREFIX):
+        return not is_linear_write(name)
+    return name in ToolPolicy.READ_ONLY_TOOLS
 
 
 @dataclass(frozen=True)

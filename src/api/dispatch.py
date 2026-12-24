@@ -1,15 +1,19 @@
 """Per-call routing of the agent's tool calls to the feature handlers, behind the admin / channel category gates."""
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from api.access_control import dispatch_data_access_tool
 from api.bots import dispatch_bot_settings_tool
 from api.channel_analysis import dispatch_channel_analysis_tool
 from api.characters import dispatch_character_tool
 from api.dataset_sync import dispatch_dataset_sync_tool
+from api.mcp import dispatch_mcp_tool
 from api.pr_reminders import dispatch_pr_reminder_tool
 from api.schedules import dispatch_schedule_tool
 from domain.agent.tools import UnattendedRun, tool_category
 from domain.bots.models import BotConfig
+from domain.mcp.linear.configs import LinearConfigs
 from domain.schedules.ports import ScheduleRepository
 from service import databricks_tools
 from service.access_control.request_form import DataAccessFormService
@@ -17,6 +21,7 @@ from service.bots.settings import BotSettingsService
 from service.channel_analysis.service import ChannelAnalysisService
 from service.characters import CharacterService
 from service.dataset_sync import DatasetSyncService
+from service.mcp import tools as mcp_tools
 
 
 @dataclass(frozen=True)
@@ -41,6 +46,7 @@ def dispatch_tool(
     thread_ts: str,
     services: ToolServices,
     unattended: UnattendedRun | None = None,
+    linear_connection_ids: Mapping[str, str] = MappingProxyType({}),
 ) -> str:
     """Route a single tool call to the correct handler, enforcing the per-bot admin whitelist.
 
@@ -55,6 +61,7 @@ def dispatch_tool(
         services: Use cases and stores for the tools that run on them.
         unattended: Set for a run with no requester (`user_id` None, a scheduled question): the only admin-only categories it may
             use, and the admin (`run_as`) whose access they run with. Every other admin-only category stays refused for it.
+        linear_connection_ids: The connection name -> id the request was offered Linear tools for; a Linear call is held to it.
 
     Returns:
         String result to pass back to the LLM as the tool response.
@@ -86,6 +93,16 @@ def dispatch_tool(
         if user_id not in admin_users:
             return "You are not authorized to change this bot's settings."
         return dispatch_bot_settings_tool(name, args, user_id, bot, services.bot_settings)
+
+    if tool_category(name) == "mcp_admin":
+        if user_id not in admin_users:
+            return "You are not authorized to see MCP connections."
+        return dispatch_mcp_tool(name, bot.bot_id)
+
+    if name.startswith(LinearConfigs.TOOL_PREFIX):
+        if user_id is None:
+            return "Scheduled runs can't use Linear."
+        return mcp_tools.call(bot.bot_id, admin_users, user_id, channel, thread_ts, name, args, linear_connection_ids)
 
     if tool_category(name) == "channel_analysis":
         requester = user_id
@@ -122,5 +139,6 @@ class ToolDispatcher:
         channel: str,
         thread_ts: str,
         unattended: UnattendedRun | None,
+        linear_connection_ids: Mapping[str, str],
     ) -> str:
-        return dispatch_tool(name, args, user_id, admin_users, bot, channel, thread_ts, self.services, unattended)
+        return dispatch_tool(name, args, user_id, admin_users, bot, channel, thread_ts, self.services, unattended, linear_connection_ids)

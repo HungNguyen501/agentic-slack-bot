@@ -36,6 +36,8 @@ class SystemPrompt(NamedTuple):
     text: str
     routed: tuple[str, ...]
     always: tuple[str, ...]
+    # Every skill whose text is in the prompt, the router's fallback included.
+    loaded: tuple[str, ...] = ()
 
 
 def load_system_prompt(
@@ -73,4 +75,4 @@ def load_system_prompt(
         f"180-day window cutoff: {cutoff.isoformat()} — any date on or after this is within the allowed window.\n\n"
         f"{base}"
     )
-    return SystemPrompt(text, routed, tuple(s.name for s in always_skills))
+    return SystemPrompt(text, routed, tuple(s.name for s in always_skills), tuple(s.name for s in active))

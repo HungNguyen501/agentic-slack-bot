@@ -216,6 +216,12 @@ def test_a_mention_from_a_user_is_enqueued_for_the_bot(events):
     assert events.enqueue.call_args.kwargs["bot_id"] == "bot-a"
 
 
+def test_a_linear_credential_is_never_put_on_the_queue(events):
+    asyncio.run(app.slack_events(FakeRequest(mention(text="<@UBOT> use lin_api_abcDEF123456"))))
+
+    assert events.enqueue.call_args.kwargs["text"] == "<@UBOT> use [Linear credential removed]"
+
+
 def test_an_event_posted_by_the_bots_own_slack_app_is_ignored(events):
     asyncio.run(app.slack_events(FakeRequest(mention(app_id="A_BOT"))))
 

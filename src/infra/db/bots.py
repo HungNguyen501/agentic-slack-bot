@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 from domain.bots.configs import BotsConfigs
 from domain.bots.errors import BotNotFoundError
 from domain.bots.models import BotConfig, BotSettings, BotSettingsChange, ThinkingAnimation
+from domain.bots.skills import BotSummary
 from infra.db.connection import connect
 
 log = logging.getLogger("bots.infra")
@@ -82,6 +83,36 @@ def _row_to_config(row: Any) -> BotConfig:
         signing_secret=str(row["signing_secret"]).encode(),
         settings=_settings_from_document(bot_id, row.get("settings")),
     )
+
+
+def _summary(bot_id: str, active: bool, document: Any) -> BotSummary:
+    settings = _settings_from_document(bot_id, document)
+    return BotSummary(bot_id, active, settings.skills, settings.admin_users)
+
+
+def list_summaries() -> list[BotSummary]:
+    """Every bot, inactive ones included, without its secrets."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, active, settings FROM bots ORDER BY id")
+        return [_summary(str(row["id"]), row["active"], row["settings"]) for row in cur.fetchall()]
+
+
+def add_skills(bot_id: str, names: list[str]) -> frozenset[str] | None:
+    """Append the names the bot's list doesn't hold yet and return the list, or None when there is no such bot.
+
+    One statement, so a change made to the settings at the same time is kept.
+    """
+    key = BotsConfigs.SETTINGS_SKILLS_KEY
+    current = f"COALESCE(settings -> '{key}', '[]'::jsonb)"
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            f"UPDATE bots SET settings = jsonb_set(settings, '{{{key}}}', {current} || "
+            f"(SELECT COALESCE(jsonb_agg(name), '[]'::jsonb) FROM unnest(%(names)s::text[]) AS name WHERE NOT {current} ? name), true) "
+            "WHERE id = %(bot_id)s RETURNING settings",
+            {"names": names, "bot_id": bot_id},
+        )
+        row = cur.fetchone()
+    return _settings_from_document(bot_id, row["settings"]).skills if row else None
 
 
 class SupabaseBotRepository:

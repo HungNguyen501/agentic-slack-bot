@@ -61,7 +61,7 @@ class AgentTool:
     name: str
     description: str
     parameters: dict
-    category: Literal["core", "schedule", "data_access", "pr_reminder", "dataset_sync", "characters", "channel_analysis", "bot_settings"] = "core"
+    category: Literal["core", "schedule", "data_access", "pr_reminder", "dataset_sync", "characters", "channel_analysis", "bot_settings", "mcp_admin"] = "core"
 
     def to_openai_schema(self) -> dict:
         # Responses API tools are flat (no nested "function" key) and default to strict=True,
@@ -627,6 +627,16 @@ class AgentConfigs:
                 },
             },
             category="bot_settings",
+        ),
+        AgentTool(
+            name="list_mcp_connections",
+            description=(
+                "List the MCP (Model Context Protocol) connections granted to this bot, such as Linear: name, workspace, credential type, status "
+                "and who may use it. Use it when asked to show or list MCP connections, 'mcp conns' or Linear connections. Admin-only. It never "
+                "shows a secret. Connections are added, granted and revoked by an operator with make commands, not in chat."
+            ),
+            parameters={"type": "object", "properties": {}},
+            category="mcp_admin",
         ),
     )
 
