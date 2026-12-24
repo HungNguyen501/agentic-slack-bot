@@ -223,7 +223,9 @@ Release checklist (needs a person or another machine):
 - The comparison in section 5 still mentions confirmation, NFR-2 and FR-3, FR-4, which were withdrawn before acceptance.
 - 2026-12-24: the refusal of section 4.4 (AC-3) is built. Unlike section 4.7, the receiver changes too: it replaces a `lin_api_` or `lin_oauth_` value before queueing the mention, because job arguments sit in Redis and RQ logs them (NFR-1). It stays free of I/O. A client secret has no prefix and is not recognised. The same replacement runs on channel messages, thread replies and files the channel tools read, so a key left in Slack does not reach a model that way either.
 - 2026-12-24: V32 indexes `mcp_audit_log` by bot, channel and thread.
-- Checked against a stand-in MCP server, not against Linear; the write endpoint and its tools are unchecked.
+- 2026-12-24: the write rule of section 4.2 is replaced. Linear names its tools `CreateIssue`, `ListIssues` and so on, so `create_*` / `save_*` / `update_*` matched nothing. The writes offered are now named one by one: `CreateIssue`, `UpdateIssue`, `PostComment`, `EditComment` (hungnguyen's choice: issues and comments), which also answers the last risk of section 9 and the PRD's open question on first-release actions. `PostComment` is refused on anything but an issue or a comment, so nothing is written to a GitHub pull request. `UpdateIssue` can change an issue's state, including to cancelled, and its team. The `sharedWith` and `delegate` arguments of both issue tools are removed from what the model is offered and refused when sent: they widen who sees an issue or start an agent on it.
+- 2026-12-24: tool names were read from Linear's server. The read-only endpoint lists 58 tools and the full one 103 more. No write tool has been run against Linear.
+- Checked against a stand-in MCP server, not against Linear.
 
 ## 12. Revision log
 
@@ -235,3 +237,4 @@ Release checklist (needs a person or another machine):
 | 2026-12-23 | Body rewritten to match the build; writing opt-in per grant; write safety from code review | Code review findings 1 to 9 |
 | 2026-12-24 | Status Accepted; Decision filled; the open questions' needed-by moved to before release; implementation notes list what is not built | Approval by hungnguyen |
 | 2026-12-24 | AC-6 traces to FR-10 (FR-4 is withdrawn); AC-3 built; V32 | Code review findings; hungnguyen's request |
+| 2026-12-24 | Writes are an explicit list of four tools (section 11) | The assumed tool names did not exist; hungnguyen's choice |

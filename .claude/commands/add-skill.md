@@ -24,17 +24,14 @@ Scaffold a new **agent** skill file in `src/resources/skills/` (not a Claude Cod
 
 3. Verify the frontmatter is valid YAML and `name` is unique across all skill files.
 
-4. A bot uses a routed (`always: false`) skill only when its name is in the bot's `settings.skills` list in the Supabase `bots` table, and the list is a snapshot: **a new skill is in no bot's list until you add it**, and nothing reports a skill that is in none. After the skill is synced (step 5), add it to the bots that should use it:
+4. A bot uses a routed (`always: false`) skill only when its name is in the bot's `settings.skills` list in the Supabase `bots` table, and the list is a snapshot: **a new skill is in no bot's list until you add it**, and nothing reports a skill that is in none. After the skill is synced (step 5), add it to each bot that should use it:
 
-   ```sql
-   UPDATE bots
-   SET settings = jsonb_set(settings, '{skills}', coalesce(settings -> 'skills', '[]'::jsonb) || '"<skill-name>"')
-   WHERE NOT coalesce(settings -> 'skills', '[]'::jsonb) @> '"<skill-name>"'
-     -- AND id IN ('<bot-id>', ...)   -- only some bots
-   ;
+   ```bash
+   make bot-list                                             # the bots and what they list now
+   make bot-skill-add BOT_ID=<bot-id> BOT_SKILLS=<skill-name>   # comma-separated for several skills
    ```
 
-   An `always: true` skill loads for every bot and needs no listing.
+   It only appends, and refuses a skill that is not in the table or one that only the code reads. An `always: true` skill loads for every bot and needs no listing.
 
 5. No image rebuild needed, but the file alone does nothing: services read the Supabase `agent_skills` table. Merging to `master` syncs it (CI runs `make skills-sync` after the migrations); to try it earlier, run `make skills-sync` against your own database.
 

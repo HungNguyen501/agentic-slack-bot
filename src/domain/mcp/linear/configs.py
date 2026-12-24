@@ -24,11 +24,20 @@ class LinearConfigs:
     MCP_URL = "https://mcp.linear.app/mcp/readonly"
     MCP_WRITE_URL = "https://mcp.linear.app/mcp"
     WRITE_SCOPES = frozenset({"write", "issues:create", "comments:create", "admin"})
-    WRITE_TOOL_RE = re.compile(r"(create|save|update)_[a-zA-Z0-9_-]+")
+    # Named one by one: the full endpoint also deletes, merges pull requests, changes team roles and creates automations.
+    WRITE_TOOLS = ("CreateIssue", "UpdateIssue", "PostComment", "EditComment")
+    WRITE_TOOL_RE = re.compile("|".join(WRITE_TOOLS))
+    # Arguments of those tools that do more than edit an issue: who else may see it, and handing it to an agent, which then acts on it.
+    REFUSED_ARGUMENTS = ("sharedWith", "delegate")
+    ARGUMENT_REFUSED = "Refused: the bot may not set {names}. Make the change without it."
+    # `PostComment` can also write on a pull request, which Linear sends on to GitHub.
+    COMMENT_TOOL = "PostComment"
+    COMMENT_TARGETS = ("Issue", "Comment")
+    COMMENT_TARGET_REFUSED = "Refused: the bot may only comment on a Linear issue or reply to a comment."
     TOOL_PREFIX = "linear__"
-    ISSUE_ID_RE = re.compile(r"[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}")
+    UUID_RE = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
     # The identifier of the issue in a tool's JSON answer.
     RESULT_ID_RE = re.compile(r'"(?:identifier|id)"\s*:\s*"([A-Z][A-Z0-9]{0,9}-[0-9]{1,7})"')
-    # Arguments that name the issue a change is about.
-    TARGET_ARGUMENTS = ("id", "issueId")
+    # Arguments of the write tools that name what a change is about, each an object with an `id`.
+    TARGET_ARGUMENTS = ("issue", "target")
     SKILL_NAME = "linear"

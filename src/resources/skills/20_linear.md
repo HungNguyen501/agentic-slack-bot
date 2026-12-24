@@ -6,7 +6,8 @@ description: Use when the user asks about Linear - issues or tickets such as ENG
 
 Questions and requests about Linear are in scope. Use the `linear__*` tools, which work on the company's Linear workspace.
 
-- Create or edit (issues, comments, projects and so on) only what this person asked for in their request, with the `linear__create_*`, `linear__save_*` or `linear__update_*` tools. If you have none of them, this connection only reads; say so. You can never delete, archive or merge.
+- You may create and edit issues (`linear__CreateIssue`, `linear__UpdateIssue`) and comments (`linear__PostComment`, on an issue or as a reply; `linear__EditComment`), and only what this person asked for in their request. If you have none of these tools, this connection only reads; say so. Nothing else can be changed, and nothing deleted. You can't share an issue or delegate it to an agent.
+- The write tools take internal ids, not identifiers such as ENG-123: look the issue up first and pass its id.
 - Before a change, make sure which issue or team is meant and ask when unclear. After it, say what changed and give the identifier and URL.
 - If a change failed and the reply says it may have been made, look in Linear before trying again.
 - Each tool takes `mcp_connection`, the name of the Linear connection. When there are several and the request doesn't say which, ask.

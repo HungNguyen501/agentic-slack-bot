@@ -14,6 +14,19 @@ def is_write_tool(name: str) -> bool:
     return bool(LinearConfigs.WRITE_TOOL_RE.fullmatch(name))
 
 
+def write_refusal(tool: str, arguments: dict) -> str | None:
+    """Why an allowed write tool may not run with these arguments, or None."""
+    refused = [name for name in LinearConfigs.REFUSED_ARGUMENTS if name in arguments]
+    if refused:
+        return LinearConfigs.ARGUMENT_REFUSED.format(names=", ".join(refused))
+    if tool != LinearConfigs.COMMENT_TOOL:
+        return None
+    target = arguments.get("target")
+    if not isinstance(target, dict) or target.get("type") not in LinearConfigs.COMMENT_TARGETS or arguments.get("addToReview"):
+        return LinearConfigs.COMMENT_TARGET_REFUSED
+    return None
+
+
 def redact_credentials(text: str) -> str:
     """The text with every Linear key or token replaced, so that it can be queued and logged."""
     return LinearConfigs.CREDENTIAL_RE.sub(LinearConfigs.CREDENTIAL_PLACEHOLDER, text)

@@ -9,7 +9,7 @@ from domain.mcp.configs import McpConfigs
 from domain.mcp.linear.configs import LinearConfigs
 from domain.mcp.errors import McpAuthError, McpError
 from domain.mcp.models import McpConnection, McpGrant, McpTool
-from domain.mcp.linear.policy import is_write_tool, may_write
+from domain.mcp.linear.policy import is_write_tool, may_write, write_refusal
 from domain.mcp.policy import admits
 from infra.cache import redis_mcp
 from infra.clients import linear, mcp_client
@@ -113,18 +113,23 @@ def offered_tools(bot_id: str, admin_users: frozenset[str], user_id: str, channe
 def _schema(tool: McpTool, connections: list[str]) -> dict:
     parameters = dict(tool.input_schema)
     argument = {"type": "string", "enum": connections, "description": "The Linear connection to use."}
-    parameters["properties"] = {**parameters.get("properties", {}), McpConfigs.CONNECTION_ARGUMENT: argument}
+    properties = parameters.get("properties", {})
+    if is_write_tool(tool.name):
+        properties = {name: value for name, value in properties.items() if name not in LinearConfigs.REFUSED_ARGUMENTS}
+    parameters["properties"] = {**properties, McpConfigs.CONNECTION_ARGUMENT: argument}
     parameters["required"] = [*parameters.get("required", []), McpConfigs.CONNECTION_ARGUMENT]
     return {"type": "function", "name": LinearConfigs.TOOL_PREFIX + tool.name, "description": tool.description, "parameters": parameters, "strict": False}
 
 
 def _target(arguments: dict, result: str = "") -> str:
-    """The issue a change is about, such as ENG-123, or empty. Only a well-formed identifier: it is shown to the model as fact later."""
+    """What a change is about, such as ENG-123 or else the id it was asked for by, or empty. Only a well-formed one: it is shown to the
+    model as fact later."""
     found = LinearConfigs.RESULT_ID_RE.search(result)
     if found:
         return found[1]
-    values = (str(arguments.get(key, "")) for key in LinearConfigs.TARGET_ARGUMENTS)
-    return next((v for v in values if LinearConfigs.ISSUE_ID_RE.fullmatch(v)), "")
+    named = (arguments.get(key) for key in LinearConfigs.TARGET_ARGUMENTS)
+    ids = (str(value.get("id", "")) for value in named if isinstance(value, dict))
+    return next((value for value in ids if LinearConfigs.UUID_RE.fullmatch(value)), "")
 
 
 def _finish(record_id: int, outcome: str, target: str) -> None:
@@ -168,6 +173,9 @@ def call(
     # A name can be deleted and added again for another workspace while a request runs; what was read before must not reach it.
     if grant.connection_id != connection_ids[name]:
         return "That Linear connection was replaced while this request ran, so nothing was done. Ask again in a new message."
+    refusal = write_refusal(tool, arguments)
+    if refusal:
+        return refusal
     audit = functools.partial(mcp_grants.record, bot_id, name, user_id, channel, thread_ts, tool)
     run = _audited_write if is_write_tool(tool) else _audited_read
     return run(audit, grant, tool, arguments)

@@ -6,12 +6,11 @@ import argparse
 import getpass
 import sys
 import warnings
-from urllib.parse import urlparse
 
 from domain.mcp.configs import McpConfigs
 from domain.mcp.errors import McpError
 from service.mcp import connections, grants
-from shared.configs import Configs
+from worker.cli import database_label
 
 
 def _read_secret() -> str:
@@ -49,12 +48,6 @@ def _parser() -> argparse.ArgumentParser:
     revoke.add_argument("--name", required=True)
     revoke.add_argument("--bot", required=True)
     return parser
-
-
-def _database() -> str:
-    """Which database is configured, without the password. The user name is needed: behind Supabase's pooler it holds the project."""
-    url = urlparse(Configs.SUPABASE_DB_URL)
-    return f"{url.username}@{url.hostname}{url.path}"
 
 
 def _split(value: str) -> tuple[str, ...]:
@@ -103,7 +96,7 @@ def _list() -> str:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     # .env can point at any environment, so say which one is about to be read or changed.
-    print(f"Database: {_database()}", file=sys.stderr)
+    print(f"Database: {database_label()}", file=sys.stderr)
     try:
         print(_run(args))
     except McpError as exc:

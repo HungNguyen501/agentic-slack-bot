@@ -46,6 +46,18 @@ mcp-grant:
 mcp-revoke:
 	@$(MCP_SECRET) revoke --name="$$MCP_NAME" --bot="$$MCP_BOT"
 
+# Bots and the skills they may use. BOT_ID and BOT_SKILLS reach the recipe through the environment, as the MCP_* variables do.
+BOT_ADMIN = if [ -z "$$SUPABASE_DB_URL" ] && [ -f ./.env ]; then set -a; . ./.env; set +a; fi; PYTHONPATH=src uv run python -m worker.bot_admin
+
+bot-list:
+	@$(BOT_ADMIN) bots
+
+skill-list:
+	@$(BOT_ADMIN) skills
+
+bot-skill-add:
+	@$(BOT_ADMIN) add-skills --bot="$$BOT_ID" --skills="$$BOT_SKILLS"
+
 lint-sql:
 	@sqlfluff lint src/infra/db/migrations/
 
@@ -106,6 +118,11 @@ help:
 	@echo "Agent skills:"
 	@echo "  make skills-sync             Replace the Supabase agent_skills table with src/resources/skills/"
 	@echo "                                 (SUPABASE_DB_URL from the env or .env; CI runs it on merge)"
+	@echo ""
+	@echo "Bots and skills (SUPABASE_DB_URL from the env or .env):"
+	@echo "  make bot-list                              List bots with their admins and skills"
+	@echo "  make skill-list                            List the skills in the agent_skills table"
+	@echo "  make bot-skill-add BOT_ID=<bot id> BOT_SKILLS=a,b  Let a bot use more skills"
 	@echo ""
 	@echo "MCP credentials (stored in Supabase Vault; SUPABASE_DB_URL from the env or .env):"
 	@echo "  make mcp-secret-push   MCP_NAME=<name> [MCP_TYPE=client_credentials MCP_CLIENT_ID=<id> MCP_SCOPES=read,write]"

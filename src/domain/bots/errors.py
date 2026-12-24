@@ -6,6 +6,10 @@ class ThinkingAnimationError(ValueError):
     """A change to the thinking animation that can't be made; the message says why and is safe to show the admin."""
 
 
+class BotSkillsError(ValueError):
+    """Skills that can't be listed or added; the message says why and is safe to show the operator."""
+
+
 class MessageRateLimitedError(Exception):
     """Slack refused a message update because the token is rate-limited.
 

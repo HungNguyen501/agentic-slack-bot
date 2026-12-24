@@ -2,7 +2,7 @@ import pytest
 
 from domain.agent.tools import is_read_only, is_untrusted_content
 from domain.mcp.linear.configs import LinearConfigs
-from domain.mcp.linear.policy import holds_credential, redact_credentials
+from domain.mcp.linear.policy import holds_credential, is_write_tool, redact_credentials, write_refusal
 from domain.mcp.models import McpGrant
 from domain.mcp.policy import admits
 
@@ -28,7 +28,7 @@ def test_linear_tools_are_read_only_and_their_text_is_untrusted():
     assert not is_read_only("grant_mcp_access")
 
 
-@pytest.mark.parametrize("name", ["linear__create_issue", "linear__save_comment", "linear__update_project"])
+@pytest.mark.parametrize("name", ["linear__CreateIssue", "linear__EditComment", "linear__UpdateIssue", "linear__PostComment"])
 def test_linear_create_and_edit_tools_are_not_read_only(name):
     assert not is_read_only(name) and is_untrusted_content(name)
 
@@ -49,3 +49,25 @@ def test_a_linear_credential_is_found_and_replaced(text, held):
     assert holds_credential(redacted) is held
     assert not LinearConfigs.CREDENTIAL_RE.search(redacted)
     assert (redacted != text) is held
+
+
+@pytest.mark.parametrize("name", ["DeleteIssue", "MergePullRequest", "UpdateTeamMemberRole", "CreateAutomation", "UpdatePullRequest", "BulkUpdateIssue", "ListIssues"])
+def test_only_the_named_tools_write(name):
+    assert not is_write_tool(name)
+    assert all(is_write_tool(allowed) for allowed in ("CreateIssue", "UpdateIssue", "PostComment", "EditComment"))
+
+
+@pytest.mark.parametrize(
+    "arguments, allowed",
+    [
+        ({"target": {"type": "Issue", "id": "x"}}, True),
+        ({"target": {"type": "Comment", "id": "x"}}, True),
+        ({"target": {"type": "PullRequest", "id": "x"}}, False),
+        ({"target": {"type": "PullRequestComment", "id": "x"}}, False),
+        ({"target": {"type": "Issue", "id": "x"}, "addToReview": True}, False),
+        ({"target": "DAP-838"}, False),
+        ({}, False),
+    ],
+)
+def test_a_comment_goes_only_to_an_issue_or_a_comment(arguments, allowed):
+    assert (write_refusal("PostComment", arguments) is None) is allowed

@@ -126,6 +126,8 @@ make compose-down-clean  # + remove volumes
 make db-migrate       # apply pending Flyway migrations in src/infra/db/migrations/ (reads SUPABASE_DB_URL)
 make db-migrate-info  # show applied/pending migration status
 make skills-sync      # replace the Supabase agent_skills table with src/resources/skills/ (reads SUPABASE_DB_URL)
+make bot-list / skill-list   # bots with their skills / the skills in agent_skills
+make bot-skill-add BOT_ID=<bot id> BOT_SKILLS=a,b   # let a bot use more skills
 make mcp-secret-push MCP_NAME=<name>   # add a Linear credential (hidden prompt); also mcp-secret-update / -delete / -list (RFC-012)
 make mcp-grant MCP_NAME=<name> MCP_BOT=<bot id>   # let a bot read with it (MCP_WRITE=1 also create/edit; MCP_CHANNELS=C1,C2 for anyone there, else its admins); also mcp-revoke
 
@@ -165,7 +167,7 @@ Optional: `WORKER_COUNT` (default 2), `ROUTER_MODEL` (default gpt-6.1-sol), `EXT
 
 **Supabase `bots` table** — bot registry (no per-bot env vars):
 - `id`, `bot_token_secret_id uuid`, `signing_secret_secret_id uuid`, `active`
-- The skills, admins and Slack app of a bot are keys of `settings` (V21, [RFC-009](docs/rfc/RFC-009-bot-settings-consolidation.md)): `skills` (a list of skill names: the routed skills the router may pick for this bot; the always-loaded skills load for every bot, so listing them changes nothing; a missing or empty list means no routed skill, and V21 gave every bot every skill that existed, so a skill synced later reaches a bot only when an operator adds its name), `admin_users` (a list of Slack user IDs; missing means no admin) and `app_id` (the Slack app that reaches the bot, unique among active bots; missing means no Slack event reaches it). They have check constraints for their shapes, and an unreadable stored value is read as empty / absent and logged. Nothing the agent does can change them: change them in the database, merging into the document (`settings || '{...}'` or `jsonb_set`), because replacing it whole erases them
+- The skills, admins and Slack app of a bot are keys of `settings` (V21, [RFC-009](docs/rfc/RFC-009-bot-settings-consolidation.md)): `skills` (a list of skill names: the routed skills the router may pick for this bot; the always-loaded skills load for every bot, so listing them changes nothing; a missing or empty list means no routed skill, and V21 gave every bot every skill that existed, so a skill synced later reaches a bot only when an operator adds its name), `admin_users` (a list of Slack user IDs; missing means no admin) and `app_id` (the Slack app that reaches the bot, unique among active bots; missing means no Slack event reaches it). They have check constraints for their shapes, and an unreadable stored value is read as empty / absent and logged. Nothing the agent does can change them: change them in the database (for skills, `make bot-skill-add`), merging into the document (`settings || '{...}'` or `jsonb_set`), because replacing it whole erases them
 - The old columns `enabled_skills`, `admin_users` and `app_id` no longer exist: V21 copied them into `settings` and left them as generated columns for the previous image, and V22 dropped them
 - `settings jsonb` (V19, [RFC-008](docs/rfc/RFC-008-bot-settings-json-column.md)): the per-feature settings of the bot, one object per feature (`thinking`); the single values above sit beside them; a key that is absent means the default (`'{}'` is a bot nobody configured; defaults live in `BotsConfigs`). Today only `thinking`: `{"thinking": {"emoji": ":eyes:", "enabled": false}}` — `emoji` is the Slack emoji of the placeholder the bot posts while it works (default `:pepe-pray:`), `enabled: false` leaves it a single static emoji instead of the growing animation. An admin changes it by asking the agent (`update_thinking_animation`), which merges only the given keys in one `UPDATE`. Check constraints keep `settings` an object and `thinking.emoji` a shortcode of at most 40 characters; a value the code can't use is read as its default and logged. A new setting is a new key (and, if wanted, a constraint), not a new column
 - The V18 columns `thinking_emoji` and `thinking_enabled` no longer exist: V19 copied them into `settings` and V20 dropped them, with the trigger `bots_sync_thinking_columns` that had kept them in step
@@ -234,6 +236,8 @@ src/
     tasks.py                 # RQ task definitions (mentions, schedules, access request submission) — thin shell over service/
     wiring.py                # Composition root: builds the adapters + use cases, the `ToolServices` and the `ToolDispatcher` the agent loop runs its tools through
     seed_characters.py       # `python -m worker.seed_characters`, run at worker start (entrypoint.sh)
+    bot_admin.py             # `python -m worker.bot_admin`, run by `make bot-list` / `skill-list` / `bot-skill-add`
+    cli.py                   # What the operator commands share (naming the database)
     mcp_secrets.py           # `python -m worker.mcp_secrets`, run by `make mcp-secret-*` / `mcp-grant` / `mcp-revoke`: add / re-key / delete / list MCP credentials, grant / revoke them
   scheduler/
     app.py                   # Cron polling loop
@@ -260,7 +264,7 @@ src/
     dataset_sync.py          # DatasetSyncService: sync with empty/shrink guards, scheduled run, scheduling, listing
     characters.py            # CharacterService: pick for a feature or skills, list, add, update, remove, seed
     channel_analysis/        # service.py (ChannelAnalysisService: check_access, read with window / filter / paging, read_file, analyze), extraction_run.py (runs the extraction model over the chunks in parallel and counts the outcomes; knows nothing of Slack)
-    bots/                    # settings.py (BotSettingsService: get / update the thinking animation), thinking.py (ThinkingService: posts the placeholder and animates it behind the `ThinkingMessages` port, with the per-process update throttle)
+    bots/                    # skills.py (the operator's bot / skill lists and adding skills), settings.py (BotSettingsService: get / update the thinking animation), thinking.py (ThinkingService: posts the placeholder and animates it behind the `ThinkingMessages` port, with the per-process update throttle)
     mcp/                     # connections.py: check a Linear credential, then store, replace or delete it; grants.py: which bots may use it (operator commands); tools.py: offer and run the granted Linear tools
 
   domain/                    # Pure: models, errors, ports (Protocols), rules, each feature's configs class. No I/O, no SDK

@@ -502,10 +502,10 @@ def test_another_tools_result_does_not_end_the_run(llm, characters, saved_histor
     "read, then, ran",
     [
         # An edit needs a read of Linear first, so Linear's own text doesn't stop it; it stops everything else that changes something.
-        ("linear__get_issue", "linear__save_issue", True),
+        ("linear__get_issue", "linear__UpdateIssue", True),
         ("linear__get_issue", "remove_schedule", False),
         # Channel and file content stops Linear's writes too.
-        ("read_channel_messages", "linear__save_issue", False),
+        ("read_channel_messages", "linear__UpdateIssue", False),
     ],
 )
 def test_which_writes_may_follow_a_read(llm, characters, read, then, ran):
@@ -525,7 +525,7 @@ def test_which_writes_may_follow_a_read(llm, characters, read, then, ran):
 def test_a_write_through_another_connection_than_the_one_read_is_refused(llm, characters, target, ran):
     llm.create_response.side_effect = [
         MagicMock(output=[tool_call("linear__get_issue", "c1", '{"mcp_connection": "eng"}')], output_text=""),
-        MagicMock(output=[tool_call("linear__save_issue", "c2", f'{{"mcp_connection": "{target}"}}')], output_text=""),
+        MagicMock(output=[tool_call("linear__UpdateIssue", "c2", f'{{"mcp_connection": "{target}"}}')], output_text=""),
         MagicMock(output=[], output_text="the answer"),
     ]
 
