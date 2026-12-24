@@ -1,5 +1,9 @@
-"""Which of Linear's tools change something, which connections may use them, and keeping pasted Linear credentials out of messages."""
+"""Which of Linear's tools change something, which connections may use them, keeping pasted Linear credentials out of messages, and reading
+the answer about one issue."""
+import json
+
 from domain.mcp.configs import McpConfigs
+from domain.mcp.errors import McpError
 from domain.mcp.linear.configs import LinearConfigs
 from domain.mcp.models import McpConnection
 
@@ -35,3 +39,18 @@ def redact_credentials(text: str) -> str:
 def holds_credential(text: str) -> bool:
     """Whether a message holds a Linear key or token, or had one replaced by `redact_credentials`."""
     return bool(LinearConfigs.CREDENTIAL_RE.search(text)) or LinearConfigs.CREDENTIAL_PLACEHOLDER in text
+
+
+def issue_of(answer: str) -> dict | None:
+    """The issue in the answer about one issue, `{"entities": [...]}`, or None when there is none: the list is empty, or the issue was deleted
+    (Linear still returns it, marked `trashed`).
+
+    Raises:
+        McpError: The answer has another shape.
+    """
+    try:
+        entities = json.loads(answer)["entities"]
+        issue = dict(entities[0]) if entities else None
+    except (ValueError, KeyError, TypeError, IndexError):
+        raise McpError("Linear sent an unexpected answer.") from None
+    return None if issue and issue.get("trashed") else issue

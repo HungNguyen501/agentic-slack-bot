@@ -12,6 +12,7 @@ from domain.access_control.errors import CheckUnavailableError, RepoSettingsErro
 from domain.access_control.repo_settings import parse_repo_settings
 from domain.access_control.request_review import remaining_budget
 from domain.access_control.ticket_ids import normalise_ticket_id
+from domain.access_control.ticket_review import TicketReview
 from domain.bots.models import BotConfig
 from infra.cache.chat_history import record_thread_messages
 from infra.clients import access_control_lookups, slack
@@ -19,6 +20,7 @@ from infra.db.access_request_categories import channel_authorized, get_access_re
 from infra.db.access_requests import AccessRequest, add_access_request
 from service.access_control import principals
 from service.access_control.request_review import review_requests
+from service.access_control.ticket_review import review_ticket
 
 log = logging.getLogger("service.access_control.submission")
 
@@ -47,6 +49,7 @@ class _Batch:
     found: dict[str, dict]
     lookups: _Lookups
     total: int
+    ticket: TicketReview
 
 
 def _record_request(batch: _Batch, index: int, user_email: str) -> str:
@@ -63,7 +66,7 @@ def _record_request(batch: _Batch, index: int, user_email: str) -> str:
         reviewers=batch.reviewers,
         **asdict(verified),
     )
-    notes = _request_notes(verified, found, batch.lookups)
+    notes = [*_request_notes(verified, found, batch.lookups), *batch.ticket.notes.get(user_email, [])]
     return _review_section(batch.bot.bot_id, index, batch.total, row, verified, principal_missing, notes)
 
 
@@ -113,7 +116,10 @@ def submit_data_access_request(
             token=bot.bot_token,
         )
 
-    ticket_id, found, lookups = _shared_lookups(fields, emails)
+    started = time.monotonic()
+    ticket_id, found, lookups = _shared_lookups(fields, emails, started)
+    deadline = started + AccessControlConfigs.NOTE_LOOKUPS_DEADLINE_SECONDS
+    ticket = review_ticket(bot, channel, thread_ts, requester_id, ticket_id, fields, emails, deadline)
     batch = _Batch(
         bot=bot,
         request_type=request_type,
@@ -127,15 +133,15 @@ def submit_data_access_request(
         found=found,
         lookups=lookups,
         total=len(emails),
+        ticket=ticket,
     )
     sections = [_record_request(batch, index, user_email) for index, user_email in enumerate(emails, start=1)]
-    return _deliver_review_message(batch, _review_message(ticket_id, requester_id, reviewers, sections))
+    return _deliver_review_message(batch, _review_message(ticket_id, requester_id, reviewers, sections, ticket.lines))
 
 
-def _shared_lookups(fields: dict, emails: list[str]) -> tuple[str, dict[str, dict], _Lookups]:
+def _shared_lookups(fields: dict, emails: list[str], started: float) -> tuple[str, dict[str, dict], _Lookups]:
     """The ticket id as stored, the principals found for the emails and what the advisory notes read: everything the submission looks up, once."""
     # The form already refused a ticket id that isn't a Linear id; an old receiver (mid-rollout) may still send it as typed.
-    started = time.monotonic()
     raw_ticket_id = (fields.get("ticket_id") or "").strip()
 
     # One batch lookup for the whole submission rather than one full SCIM listing per email —
@@ -290,13 +296,15 @@ def _review_section(
     )
 
 
-def _review_message(ticket_id: str, requester_id: str | None, reviewers: list[str], sections: list[str]) -> str:
+def _review_message(ticket_id: str, requester_id: str | None, reviewers: list[str], sections: list[str], ticket_lines: list[str] | None = None) -> str:
     """Join the per-email sections into the single review-request message posted to the thread."""
     reviewer_mentions = ", ".join(f"<@{r}>" for r in reviewers) or "the data team"
     header = (
         f"*Data Access Request* — {len(sections)} sub-request(s) for ticket `{ticket_id}`\n"
         f"User <@{requester_id}> requests adding data access for the following:\n\n"
     )
+    if ticket_lines:
+        header += "".join(f"{line}\n" for line in ticket_lines) + "\n"
     footer = f"\nPlease help review: {reviewer_mentions}"
     divider = "\n" + "─" * 24 + "\n\n"
     return header + divider.join(sections) + footer

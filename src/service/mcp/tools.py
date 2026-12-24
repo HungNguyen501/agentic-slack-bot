@@ -9,7 +9,7 @@ from domain.mcp.configs import McpConfigs
 from domain.mcp.linear.configs import LinearConfigs
 from domain.mcp.errors import McpAuthError, McpError
 from domain.mcp.models import McpConnection, McpGrant, McpTool
-from domain.mcp.linear.policy import is_write_tool, may_write, write_refusal
+from domain.mcp.linear.policy import is_write_tool, issue_of, may_write, redact_credentials, write_refusal
 from domain.mcp.policy import admits
 from infra.cache import redis_mcp
 from infra.clients import linear, mcp_client
@@ -215,6 +215,56 @@ def _audited_write(audit: Callable[..., int], grant: McpGrant, tool: str, argume
         return str(exc)
     _finish(record_id, "error" if is_error else McpConfigs.DONE, _target(arguments, text))
     return _cut(text)
+
+
+class IssueRead(NamedTuple):
+    """One issue read by code for a requester. `granted` is False when the bot has no Linear grant at all, `admitted` when none of its grants
+    admits this requester here; `issue` is None in both cases and when no admitted connection finds the issue."""
+
+    granted: bool
+    admitted: bool
+    issue: dict | None
+
+
+def read_issue(bot_id: str, admin_users: frozenset[str], user_id: str, channel: str, thread_ts: str, identifier: str) -> IssueRead:
+    """Read one issue under the same grants as the `linear__*` tools, and record the read. Keys and tokens written in it are replaced.
+
+    Raises:
+        McpError: The grants could not be read, or an admitted connection failed and none of them returned the issue.
+    """
+    grants = mcp_grants.for_bot(bot_id)
+    admitted = [grant for grant in grants if admits(grant, user_id, channel, admin_users)]
+    arguments = {
+        "entities": [{"type": "Issue", "id": identifier}],
+        "selectByType": {"Issue": {name: True for name in LinearConfigs.ISSUE_FIELDS}},
+    }
+    failure: McpError | None = None
+    for grant in admitted:
+        audit = functools.partial(mcp_grants.record, bot_id, grant.connection_name, user_id, channel, thread_ts, LinearConfigs.ISSUE_TOOL, target=identifier)
+        try:
+            issue = _issue_through(grant, arguments, audit)
+        except McpError as exc:
+            failure = exc
+            continue
+        if issue:
+            return IssueRead(True, True, issue)
+    if failure:
+        raise failure
+    return IssueRead(bool(grants), bool(admitted), None)
+
+
+def _issue_through(grant: McpGrant, arguments: dict, audit: Callable[..., int]) -> dict | None:
+    """Ask one connection for the issue and record how it went."""
+    try:
+        text, is_error = _call_linear(grant, LinearConfigs.ISSUE_TOOL, arguments, writes=False)
+        if is_error:
+            raise McpError("Linear did not return the issue.")
+        issue = issue_of(redact_credentials(text))
+    except McpError:
+        _record_read(audit, "failed")
+        raise
+    _record_read(audit, McpConfigs.DONE if issue else "error")
+    return issue
 
 
 def changes_note(bot_id: str, admin_users: frozenset[str], user_id: str, channel: str, thread_ts: str) -> str:

@@ -1,9 +1,11 @@
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
 
+from domain.mcp.configs import McpConfigs
 from domain.mcp.linear.configs import LinearConfigs
 from domain.mcp.errors import McpAuthError, McpError
 from domain.mcp.models import McpChange, McpConnection, McpCredential, McpGrant, McpTool
@@ -284,3 +286,54 @@ def test_sharing_an_issue_or_handing_it_to_an_agent_is_neither_offered_nor_sent(
     assert argument in reply and "Refused" in reply
     world["mcp_client"].call_tool.assert_not_called()
     world["mcp_grants"].record.assert_not_called()
+
+
+ISSUE_ANSWER = json.dumps(
+    {"entities": [{"url": "u", "title": "Title", "description": "key lin_api_abcdefgh12345678", "status": "Todo"}]}
+)
+
+
+@pytest.fixture
+def linear_answers(world):
+    world["mcp_client"].list_tools.return_value = [McpTool(LinearConfigs.ISSUE_TOOL, "Retrieve", {"type": "object"})]
+    world["mcp_client"].call_tool.return_value = (ISSUE_ANSWER, False)
+    return world
+
+
+def read_issue(user="UADMIN"):
+    return tools.read_issue("bot-a", ADMINS, user, "C1", "1.0", "ENG-1")
+
+
+def test_an_issue_is_read_through_the_read_only_endpoint_redacted_and_recorded(linear_answers):
+    result = read_issue()
+
+    assert result.issue["description"] == f"key {LinearConfigs.CREDENTIAL_PLACEHOLDER}"
+    url, token, tool, arguments = linear_answers["mcp_client"].call_tool.call_args.args
+    assert (url, token, tool, arguments["entities"]) == (LinearConfigs.MCP_URL, "cached", "RetrieveEntities", [{"type": "Issue", "id": "ENG-1"}])
+    record = linear_answers["mcp_grants"].record.call_args
+    assert record.args == ("bot-a", "eng", "UADMIN", "C1", "1.0", LinearConfigs.ISSUE_TOOL, McpConfigs.DONE)
+    assert record.kwargs == {"target": "ENG-1"}
+
+
+def test_a_requester_outside_the_grant_reads_nothing(linear_answers):
+    assert read_issue(user="UOTHER") == tools.IssueRead(True, False, None)
+    linear_answers["mcp_client"].call_tool.assert_not_called()
+
+
+@pytest.mark.parametrize("answer", [("boom", True), ("not json", False)])
+def test_a_failed_issue_read_is_recorded_and_raised(linear_answers, answer):
+    linear_answers["mcp_client"].call_tool.return_value = answer
+
+    with pytest.raises(McpError):
+        read_issue()
+
+    assert linear_answers["mcp_grants"].record.call_args.args[-1] == "failed"
+
+
+@pytest.mark.parametrize("first", [McpError("down"), ('{"entities": []}', False)])
+def test_the_next_connection_is_tried_when_the_first_fails_or_finds_nothing(linear_answers, first):
+    linear_answers["mcp_grants"].for_bot.return_value = [McpGrant(name, "bot-a", "admins", connection_id="c-1") for name in ("eng", "ops")]
+    linear_answers["mcp_client"].call_tool.side_effect = [first, (ISSUE_ANSWER, False)]
+
+    assert read_issue().issue["title"] == "Title"
+    assert [call.args[1] for call in linear_answers["mcp_grants"].record.call_args_list] == ["eng", "ops"]

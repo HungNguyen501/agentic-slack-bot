@@ -18,6 +18,9 @@ class LinearConfigs:
     GRAPHQL_URL = "https://api.linear.app/graphql"
     TOKEN_URL = "https://api.linear.app/oauth/token"
     HTTP_TIMEOUT_SECONDS = 30
+    # The MCP tool and fields code reads one issue with.
+    ISSUE_TOOL = "RetrieveEntities"
+    ISSUE_FIELDS = ("title", "description", "status", "url")
 
     # What the agent may do with a granted connection. The read-only endpoint exposes read tools only, whatever the token's scopes. An app
     # whose stored scopes allow writing also gets the create and edit tools of the full endpoint; nothing that deletes, archives or merges.
