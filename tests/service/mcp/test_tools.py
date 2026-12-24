@@ -34,12 +34,13 @@ def world():
     patch.stopall()
 
 
-def call(user="UADMIN", tool="linear__get_issue", connection="eng"):
-    return tools.call("bot-a", ADMINS, user, "C1", "1.0", tool, {"id": "ENG-1", "mcp_connection": connection})
+def call(user="UADMIN", tool="linear__get_issue", connection="eng", offered=None):
+    offered = {"eng": "c-1"} if offered is None else offered
+    return tools.call("bot-a", ADMINS, user, "C1", "1.0", tool, {"id": "ENG-1", "mcp_connection": connection}, offered)
 
 
 def test_an_admitted_user_is_offered_the_tools_with_the_connection_argument(world):
-    (schema,) = tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1")
+    (schema,) = tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1").schemas
 
     assert schema["name"] == "linear__get_issue"
     assert schema["parameters"]["properties"]["mcp_connection"]["enum"] == ["eng"]
@@ -47,7 +48,7 @@ def test_an_admitted_user_is_offered_the_tools_with_the_connection_argument(worl
 
 
 def test_a_user_outside_the_grant_gets_no_tool_and_no_call(world):
-    assert tools.offered_tools("bot-a", ADMINS, "UOTHER", "C1") == []
+    assert tools.offered_tools("bot-a", ADMINS, "UOTHER", "C1") == ([], {})
     assert "no access" in call(user="UOTHER")
     world["mcp_client"].call_tool.assert_not_called()
 
@@ -77,7 +78,7 @@ def test_an_unknown_tool_is_not_run(world):
 def test_an_unreachable_server_offers_nothing_and_is_a_reply_on_a_call(world):
     world["mcp_client"].list_tools.side_effect = McpError("Could not reach Linear (TimeoutError).")
 
-    assert tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1") == []
+    assert tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1") == ([], {})
     assert "Could not reach Linear" in call()
 
 
@@ -117,7 +118,7 @@ def _two_endpoints(url, token):
 def test_an_app_that_may_write_is_offered_create_and_edit_but_never_delete(world):
     world["mcp_client"].list_tools.side_effect = _two_endpoints
 
-    names = [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1")]
+    names = [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1").schemas]
 
     assert names == ["linear__get_issue", "linear__save_issue"]
 
@@ -127,7 +128,7 @@ def test_a_read_scope_or_an_api_key_gets_no_write_tool(world):
     for connection in (replace(APP, scopes=("read",)), replace(APP, auth_type="api_key", client_id=None)):
         world["mcp_connections"].get_by_id.return_value = connection
 
-        assert [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1")] == ["linear__get_issue"]
+        assert [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1").schemas] == ["linear__get_issue"]
         assert "may only read" in call(tool="linear__save_issue")
 
     world["mcp_client"].call_tool.assert_not_called()
@@ -152,7 +153,7 @@ def test_a_grant_without_write_is_neither_offered_nor_allowed_to_write(world):
     world["mcp_grants"].for_bot.return_value = [McpGrant("eng", "bot-a", "admins", connection_id="c-1")]
     world["mcp_client"].list_tools.side_effect = _two_endpoints
 
-    assert [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1")] == ["linear__get_issue"]
+    assert [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1").schemas] == ["linear__get_issue"]
     assert "may only read" in call(tool="linear__save_issue")
     world["mcp_client"].call_tool.assert_not_called()
 
@@ -190,7 +191,7 @@ def test_a_write_that_cannot_be_recorded_is_not_sent(world):
 def test_the_read_tools_stay_when_the_write_tools_cannot_be_listed(world):
     world["mcp_client"].list_tools.side_effect = [[ISSUE], McpError("Could not reach Linear (TimeoutError).")]
 
-    assert [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1")] == ["linear__get_issue"]
+    assert [t["name"] for t in tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1").schemas] == ["linear__get_issue"]
     world["redis_mcp"].set_tools.assert_not_called()
 
 
@@ -227,3 +228,20 @@ def test_a_write_whose_outcome_cannot_be_recorded_still_answers(world):
 
     assert "ENG-7" in call(tool="linear__save_issue")
     assert world["mcp_grants"].record.call_count == 1
+
+
+@pytest.mark.parametrize("tool", ["linear__get_issue", "linear__save_issue"])
+def test_a_name_now_standing_for_another_connection_is_not_followed(world, tool):
+    offered = tools.offered_tools("bot-a", ADMINS, "UADMIN", "C1").connection_ids
+    assert offered == {"eng": "c-1"}
+    world["mcp_grants"].for_bot.return_value = [McpGrant("eng", "bot-a", "admins", connection_id="c-2", can_write=True)]
+
+    assert "was replaced" in call(tool=tool, offered=offered)
+
+    world["mcp_client"].call_tool.assert_not_called()
+    world["mcp_grants"].record.assert_not_called()
+
+
+def test_a_connection_the_request_was_not_offered_is_not_called(world):
+    assert "no access" in call(offered={})
+    world["mcp_client"].call_tool.assert_not_called()

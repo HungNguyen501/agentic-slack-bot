@@ -98,7 +98,7 @@ make mcp-revoke        MCP_NAME=linear-app MCP_BOT=<bot id>
 
 ### 4.5 Offering and calling tools
 
-When the `linear` skill is in the prompt and a person asked, the worker finds the bot's grants that admit them in this channel, lists each connection's tools (cached 1 h per connection) and offers them as `linear__<tool>` with a `mcp_connection` argument limited to the admitted connections; write tools list only connections where 4.2 layer 5 holds. Every call checks the grant, and for a write layer 5, again. Results are cut at 20,000 characters.
+When the `linear` skill is in the prompt and a person asked, the worker finds the bot's grants that admit them in this channel, lists each connection's tools (cached 1 h per connection) and offers them as `linear__<tool>` with a `mcp_connection` argument limited to the admitted connections; write tools list only connections where 4.2 layer 5 holds. Every call checks the grant, and for a write layer 5, again. A request is also held to the connections it was offered, by id: if a name is deleted, added again (perhaps for another workspace) and granted while the request runs, its calls are refused, so nothing read from the old connection reaches the new one. Results are cut at 20,000 characters.
 
 ### 4.6 Writes and untrusted text
 

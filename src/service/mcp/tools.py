@@ -1,8 +1,9 @@
 """The Linear tools a request may use, and running one. The grant is checked when the tools are offered and again on every call."""
 import functools
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
 
 from domain.mcp.configs import McpConfigs
 from domain.mcp.linear.configs import LinearConfigs
@@ -79,24 +80,34 @@ def _tools_of(connection_id: str) -> list[McpTool]:
     return tools
 
 
-def offered_tools(bot_id: str, admin_users: frozenset[str], user_id: str, channel: str) -> list[dict]:
-    """The tool schemas for this requester here. A connection that can't be listed is left out: the rest of the request still runs."""
+class OfferedTools(NamedTuple):
+    """What one request was offered: the tool schemas, and the id each connection name in them stood for, which `call` holds the request to."""
+
+    schemas: list[dict]
+    connection_ids: dict[str, str]
+
+
+def offered_tools(bot_id: str, admin_users: frozenset[str], user_id: str, channel: str) -> OfferedTools:
+    """The tools for this requester here. A connection that can't be listed is left out: the rest of the request still runs."""
     try:
         admitted = _admitted(bot_id, admin_users, user_id, channel)
     except McpError:
         log.warning("Could not read the MCP grants of bot %s", bot_id, exc_info=True)
-        return []
+        return OfferedTools([], {})
     found: dict[str, tuple[McpTool, list[str]]] = {}
+    connection_ids: dict[str, str] = {}
     for name, grant in admitted.items():
         try:
             tools = _tools_of(grant.connection_id)
         except McpError:
             log.warning("Could not list the tools of MCP connection %s", name, exc_info=True)
             continue
+        connection_ids[name] = grant.connection_id
         for tool in tools:
             if grant.can_write or not is_write_tool(tool.name):
                 found.setdefault(tool.name, (tool, []))[1].append(name)
-    return [_schema(tool, connections) for tool, connections in found.values() if McpConfigs.TOOL_NAME_RE.fullmatch(LinearConfigs.TOOL_PREFIX + tool.name)]
+    schemas = [_schema(tool, names) for tool, names in found.values() if McpConfigs.TOOL_NAME_RE.fullmatch(LinearConfigs.TOOL_PREFIX + tool.name)]
+    return OfferedTools(schemas, connection_ids)
 
 
 def _schema(tool: McpTool, connections: list[str]) -> dict:
@@ -141,8 +152,10 @@ def _cut(text: str) -> str:
     return f"{text[: McpConfigs.RESULT_CHAR_LIMIT]}\n[Cut at {McpConfigs.RESULT_CHAR_LIMIT} characters.]"
 
 
-def call(bot_id: str, admin_users: frozenset[str], user_id: str, channel: str, thread_ts: str, tool_name: str, args: dict) -> str:
-    """Run one `linear__*` tool call and return the text for the model."""
+def call(
+    bot_id: str, admin_users: frozenset[str], user_id: str, channel: str, thread_ts: str, tool_name: str, args: dict, connection_ids: Mapping[str, str]
+) -> str:
+    """Run one `linear__*` tool call and return the text for the model. `connection_ids` is what the request was offered."""
     tool = tool_name.removeprefix(LinearConfigs.TOOL_PREFIX)
     name = str(args.get(McpConfigs.CONNECTION_ARGUMENT))
     arguments = {k: v for k, v in args.items() if k != McpConfigs.CONNECTION_ARGUMENT}
@@ -150,8 +163,11 @@ def call(bot_id: str, admin_users: frozenset[str], user_id: str, channel: str, t
         grant = _admitted(bot_id, admin_users, user_id, channel).get(name)
     except McpError as exc:
         return str(exc)
-    if not grant:
+    if not grant or name not in connection_ids:
         return "This bot has no access to that Linear connection for this person in this channel."
+    # A name can be deleted and added again for another workspace while a request runs; what was read before must not reach it.
+    if grant.connection_id != connection_ids[name]:
+        return "That Linear connection was replaced while this request ran, so nothing was done. Ask again in a new message."
     audit = functools.partial(mcp_grants.record, bot_id, name, user_id, channel, thread_ts, tool)
     run = _audited_write if is_write_tool(tool) else _audited_read
     return run(audit, grant, tool, arguments)

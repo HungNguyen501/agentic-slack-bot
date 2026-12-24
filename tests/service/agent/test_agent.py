@@ -5,9 +5,11 @@ import pytest
 from domain.agent.tools import UnattendedRun
 from domain.bots.models import BotConfig, BotSettings
 from domain.characters.models import Character
+from domain.mcp.linear.configs import LinearConfigs
 from service.agent import agent
 from service.agent.agent import AgentLoopConfigs
 from service.characters import CharacterService
+from service.mcp.tools import OfferedTools
 from service.skills.loader import SystemPrompt
 
 SETTINGS = BotSettings(skills=frozenset({"metadata", "jobs"}), admin_users=frozenset({"UADMIN"}))
@@ -40,7 +42,7 @@ def llm(saved_history):
         yield openai
 
 
-def _tool_runner(name, args, user_id, admin_users, bot, channel, thread_ts, unattended):
+def _tool_runner(name, args, user_id, admin_users, bot, channel, thread_ts, unattended, linear_connection_ids):
     """The signature of a `ToolRunner`; `make_tool_runner` fakes it."""
 
 
@@ -336,7 +338,7 @@ def test_the_unattended_run_reaches_the_tool_dispatch_and_the_auth_note(llm, cha
     agent.run_agent("analyze", "1.0", "C1", bot=BOT, characters=characters, tool_runner=dispatch_tool, unattended=SCHEDULED)
 
     assert dispatch_tool.call_args.args[2] is None
-    assert dispatch_tool.call_args.args[-1] == SCHEDULED
+    assert dispatch_tool.call_args.args[-2] == SCHEDULED
     note = next(m["content"] for m in llm.create_response.call_args_list[0].kwargs["input"] if m.get("role") == "user")
     assert note.startswith("[Scheduled run for UADMIN — authorized only for: channel_analysis]")
 
@@ -531,3 +533,17 @@ def test_a_write_through_another_connection_than_the_one_read_is_refused(llm, ch
     run(characters, tool_runner=dispatch_tool)
 
     assert dispatch_tool.call_count == (2 if ran else 1)
+
+
+def test_every_tool_call_is_held_to_the_linear_connections_the_request_was_offered(llm, characters):
+    llm.create_response.side_effect = [
+        MagicMock(output=[tool_call("execute_query", "c1", "{}")], output_text=""),
+        MagicMock(output=[], output_text="the answer"),
+    ]
+    runner = make_tool_runner(return_value="rows")
+    agent.load_system_prompt.return_value = SystemPrompt("prompt", (), (), (LinearConfigs.SKILL_NAME,))
+    with patch("service.agent.agent.mcp_tools", autospec=True) as linear:
+        linear.offered_tools.return_value = OfferedTools([], {"eng": "c-1"})
+        run(characters, tool_runner=runner)
+
+    assert runner.call_args.args[-1] == {"eng": "c-1"}

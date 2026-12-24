@@ -234,9 +234,9 @@ def test_mcp_tools_are_admin_only_and_scoped_to_the_bot():
 def test_linear_tools_go_to_the_service_which_checks_the_grant_and_never_for_a_scheduled_run():
     with patch("api.dispatch.mcp_tools", autospec=True) as tools:
         tools.call.return_value = "ENG-1"
-        asked = dispatch.dispatch_tool("linear__get_issue", {"id": "ENG-1"}, "U1", frozenset(), BOT, "C1", "1.0", SERVICES)
+        asked = dispatch.dispatch_tool("linear__get_issue", {"id": "ENG-1"}, "U1", frozenset(), BOT, "C1", "1.0", SERVICES, linear_connection_ids={"eng": "c-1"})
         scheduled = dispatch.dispatch_tool("linear__get_issue", {}, None, frozenset(), BOT, "C1", "1.0", SERVICES)
 
     assert asked == "ENG-1"
     assert "can't use Linear" in scheduled
-    tools.call.assert_called_once_with(BOT.bot_id, frozenset(), "U1", "C1", "1.0", "linear__get_issue", {"id": "ENG-1"})
+    tools.call.assert_called_once_with(BOT.bot_id, frozenset(), "U1", "C1", "1.0", "linear__get_issue", {"id": "ENG-1"}, {"eng": "c-1"})

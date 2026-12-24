@@ -1,4 +1,5 @@
 """What the agent loop needs from whoever runs its tool calls."""
+from collections.abc import Mapping
 from typing import Protocol
 
 from domain.agent.tools import UnattendedRun
@@ -18,4 +19,5 @@ class ToolRunner(Protocol):
         channel: str,
         thread_ts: str,
         unattended: UnattendedRun | None,
+        linear_connection_ids: Mapping[str, str],
     ) -> str: ...

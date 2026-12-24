@@ -1,5 +1,7 @@
 """Per-call routing of the agent's tool calls to the feature handlers, behind the admin / channel category gates."""
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from api.access_control import dispatch_data_access_tool
 from api.bots import dispatch_bot_settings_tool
@@ -44,6 +46,7 @@ def dispatch_tool(
     thread_ts: str,
     services: ToolServices,
     unattended: UnattendedRun | None = None,
+    linear_connection_ids: Mapping[str, str] = MappingProxyType({}),
 ) -> str:
     """Route a single tool call to the correct handler, enforcing the per-bot admin whitelist.
 
@@ -58,6 +61,7 @@ def dispatch_tool(
         services: Use cases and stores for the tools that run on them.
         unattended: Set for a run with no requester (`user_id` None, a scheduled question): the only admin-only categories it may
             use, and the admin (`run_as`) whose access they run with. Every other admin-only category stays refused for it.
+        linear_connection_ids: The connection name -> id the request was offered Linear tools for; a Linear call is held to it.
 
     Returns:
         String result to pass back to the LLM as the tool response.
@@ -98,7 +102,7 @@ def dispatch_tool(
     if name.startswith(LinearConfigs.TOOL_PREFIX):
         if user_id is None:
             return "Scheduled runs can't use Linear."
-        return mcp_tools.call(bot.bot_id, admin_users, user_id, channel, thread_ts, name, args)
+        return mcp_tools.call(bot.bot_id, admin_users, user_id, channel, thread_ts, name, args, linear_connection_ids)
 
     if tool_category(name) == "channel_analysis":
         requester = user_id
@@ -135,5 +139,6 @@ class ToolDispatcher:
         channel: str,
         thread_ts: str,
         unattended: UnattendedRun | None,
+        linear_connection_ids: Mapping[str, str],
     ) -> str:
-        return dispatch_tool(name, args, user_id, admin_users, bot, channel, thread_ts, self.services, unattended)
+        return dispatch_tool(name, args, user_id, admin_users, bot, channel, thread_ts, self.services, unattended, linear_connection_ids)

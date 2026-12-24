@@ -296,10 +296,10 @@ def run_agent(
     # Prepend the current user's authorization status so the LLM re-evaluates
     # permissions for this request rather than echoing a prior refusal from history.
     # Linear tools are offered only to a person, when the bot's Linear skill is loaded and a grant admits them here.
-    linear_tools = []
+    linear = mcp_tools.OfferedTools([], {})
     if LinearConfigs.SKILL_NAME in prompt.loaded and user_id is not None and unattended is None:
-        linear_tools = mcp_tools.offered_tools(bot.bot_id, admin_users, user_id, channel)
-    changes = mcp_tools.changes_note(bot.bot_id, admin_users, user_id, channel, thread_ts) if linear_tools else ""
+        linear = mcp_tools.offered_tools(bot.bot_id, admin_users, user_id, channel)
+    changes = mcp_tools.changes_note(bot.bot_id, admin_users, user_id, channel, thread_ts) if linear.schemas else ""
     note = f"{changes}\n" if changes else ""
     messages.append({"role": "user", "content": f"{_authorization_note(user_id, admin_users, unattended)}\n{note}{_request_context(channel, thread_ts)}{question}"})
 
@@ -309,7 +309,7 @@ def run_agent(
             model=AgentConfigs.GPT_MODEL,
             instructions=instructions,
             input=messages,
-            tools=[*get_agent_tools(read_only=guard.read_content), *(t for t in linear_tools if not (guard.read_channel and is_linear_write(t["name"])))],
+            tools=[*get_agent_tools(read_only=guard.read_content), *(t for t in linear.schemas if not (guard.read_channel and is_linear_write(t["name"])))],
             reasoning_effort=AgentConfigs.REASONING_EFFORT,
         )
         tool_calls = [item for item in response.output if item.type == "function_call"]
@@ -323,7 +323,10 @@ def run_agent(
         messages.extend(item.model_dump(exclude_none=True) for item in response.output)
 
         posted = _run_tool_calls(
-            tool_calls, messages, guard, lambda name, args: partial(tool_runner, name, args, user_id, admin_users, bot, channel, thread_ts, unattended)
+            tool_calls,
+            messages,
+            guard,
+            lambda name, args: partial(tool_runner, name, args, user_id, admin_users, bot, channel, thread_ts, unattended, linear.connection_ids),
         )
         if posted is not None:
             _save_turn(thread_ts, history, question, user_id, posted)
