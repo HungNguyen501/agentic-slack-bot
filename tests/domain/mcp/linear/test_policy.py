@@ -24,6 +24,7 @@ def test_an_empty_list_means_no_such_issue():
         '{"entities": ""}',
         '{"entities": 1}',
         '{"entities": [null]}',
+        '{"entities": [{}]}',
         '{"entities": ["x"]}',
         '{"entities": [[["title", "t"]]]}',
     ],
