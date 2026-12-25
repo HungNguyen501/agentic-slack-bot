@@ -50,7 +50,9 @@ def issue_of(answer: str) -> dict | None:
     """
     try:
         entities = json.loads(answer)["entities"]
-        issue = dict(entities[0]) if entities else None
-    except (ValueError, KeyError, TypeError, IndexError):
-        raise McpError("Linear sent an unexpected answer.") from None
-    return None if issue and issue.get("trashed") else issue
+    except (ValueError, KeyError, TypeError):
+        entities = None
+    # Only an empty list means "no such issue": `null` or `{}` is a failed read, not a missing ticket.
+    if not isinstance(entities, list) or (entities and not isinstance(entities[0], dict)):
+        raise McpError("Linear sent an unexpected answer.")
+    return entities[0] if entities and not entities[0].get("trashed") else None

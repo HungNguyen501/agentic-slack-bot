@@ -12,7 +12,22 @@ def test_an_empty_list_means_no_such_issue():
     assert issue_of('{"entities": []}') is None
 
 
-@pytest.mark.parametrize("answer", ["", "[]", "{}", '{"entities": ["x"]}', '{"entities": 1}'])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "",
+        "[]",
+        "{}",
+        '{"entities": null}',
+        '{"entities": false}',
+        '{"entities": {}}',
+        '{"entities": ""}',
+        '{"entities": 1}',
+        '{"entities": [null]}',
+        '{"entities": ["x"]}',
+        '{"entities": [[["title", "t"]]]}',
+    ],
+)
 def test_any_other_answer_is_refused(answer):
     with pytest.raises(McpError):
         issue_of(answer)
