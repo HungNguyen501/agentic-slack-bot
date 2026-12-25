@@ -8,6 +8,7 @@ from tests.support.access_requests import REPO
 
 from domain.access_control.configs import AccessControlConfigs
 from domain.access_control.errors import CheckUnavailableError, RepoSettingsError
+from domain.access_control.ticket_review import TicketReview
 from domain.bots.models import BotConfig
 from infra.db.access_requests import add_access_request
 from service.access_control import submission
@@ -326,3 +327,32 @@ def test_a_submission_posts_the_review_findings_under_the_request(posted, review
     submission.submit_data_access_request(bot, "C1", "1.0", "U1", "table_row_filter_access", ["U2"], fields)
 
     assert ":mag: `Clinton` is not a location of `acme_com`" in "\n".join(posts)
+
+
+def test_ticket_lines_go_above_the_requests():
+    message = _review_message("T-1", "U1", [], ["one"], ["Ticket: link"])
+
+    assert message.index("Ticket: link") < message.index("one")
+
+
+def test_each_request_is_posted_with_its_own_ticket_lines():
+    ticket = TicketReview(["Ticket: link"], {"jane@example.com": ["jane-note"], "bob@example.com": ["bob-note"]})
+    module = "service.access_control.submission"
+    with (
+        patch(f"{module}.get_access_request_category", autospec=True),
+        patch(f"{module}.channel_authorized", autospec=True, return_value=True),
+        patch(f"{module}._shared_lookups", autospec=True, return_value=("T-1", {}, _Lookups(None, None, None))),
+        patch(f"{module}.review_ticket", autospec=True, return_value=ticket) as review,
+        patch(f"{module}.add_access_request", autospec=True),
+        patch(f"{module}.slack.post_message", autospec=True) as post,
+        patch(f"{module}.record_thread_messages", autospec=True),
+    ):
+        bot = BotConfig(bot_id="bot-a", bot_token="t", signing_secret="s")
+        fields = {"user_emails": "jane@example.com\nbob@example.com"}
+        submission.submit_data_access_request(bot, "C1", "1.0", "U1", "row_filter", ["U2"], fields)
+
+    message = "".join(call.args[1] for call in post.call_args_list)
+    jane, bob = message.split("*Request 2 of 2*")
+    assert review.call_args.args[:5] == (bot, "C1", "1.0", "U1", "T-1")
+    assert "Ticket: link" in jane and "jane-note" in jane and "bob-note" not in jane
+    assert "bob-note" in bob and "jane-note" not in bob

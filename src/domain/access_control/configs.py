@@ -68,6 +68,29 @@ class AccessControlConfigs:
     NOTE_REVIEW = ":mag: {note}"
     NOTE_REVIEW_NONE = ":mag: the automated review found nothing unusual"
 
+    # The Linear ticket of a request. Its text is compared by its own model call, which can only answer with the codes below; the sentences
+    # are written here, so nothing written in the ticket can reach the thread.
+    TICKET_INSTRUCTIONS_FENCE = re.compile(r"^```ticket-instructions[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL | re.MULTILINE)
+    TICKET_URL_PATTERN = re.compile(r"https://linear\.app/[A-Za-z0-9_-]+/issue/[A-Z][A-Z0-9]{1,9}-[0-9]{1,9}")
+    TICKET_TEXT_MAX = 6000
+    TICKET_TEXT_CUT = " [cut]"
+    TICKET_MISMATCHES = {
+        "not_access": "the ticket does not look like a request for data access",
+        "no_detail": "the ticket does not say which access is needed",
+        "person": "the ticket does not name this person",
+        "company": "the ticket names a different company",
+        "value": "the ticket names different locations or markets",
+        "groups_tags": "the groups or tags differ from what the ticket asks for",
+        "principal_type": "the ticket asks for a different principal type (user or service principal)",
+        "closed": "the ticket is already closed",
+    }
+    TICKET_LINK = "Ticket: {link}"
+    TICKET_NOT_FOUND = ":warning: ticket `{ticket}` was not found in Linear"
+    TICKET_NOT_ADMITTED = "ticket `{ticket}` was not read: you have no Linear access through this bot in this channel"
+    TICKET_UNCHECKED = "could not check the Linear ticket"
+    NOTE_TICKET_MISMATCH = ":ticket: {mismatch}"
+    NOTE_TICKET_MATCH = ":ticket: no mismatch with the ticket found"
+
     # Cancelling an approved request (RFC-010): the two keywords, and what the preview and the replies say.
     CANCEL_WORD = "cancel"
     CONFIRM_WORD = "confirm"
