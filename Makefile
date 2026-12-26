@@ -18,6 +18,30 @@ lint-imports:
 test:
 	@pytest --disable-warnings -vv --cov src --cov-report term-missing --cov-fail-under=0
 
+# Runs, with coverage, the test files affected by what differs from CHANGED_SINCE (RFC-014). Change detection does not tie a
+# settings file, the lockfile or a deleted file to particular tests, so those run everything, as does CHANGED_SINCE= (empty).
+# Coverage of a partial run counts only what the selected tests reach.
+CHANGED_SINCE ?= origin/master
+test-incremental: pants-lock-check
+	@base="$(CHANGED_SINCE)"; [ -z "$$base" ] || base=$$(git merge-base "$$base" HEAD); \
+	if [ -n "$$base" ] && git diff --quiet "$$base" -- pyproject.toml pants.toml 3rdparty \
+		&& [ -z "$$(git diff --no-renames --name-only --diff-filter=D "$$base")" ]; then \
+		pants --changed-since="$$base" --changed-dependents=transitive test --use-coverage --no-coverage-py-global-report; \
+	else \
+		pants test --use-coverage ::; \
+	fi
+
+# Pants takes third-party versions from uv.lock: run this after changing a dependency.
+UV_EXPORT = uv export --all-groups --no-hashes --no-annotate --no-header --no-emit-project
+
+pants-lock:
+	@$(UV_EXPORT) --frozen -o 3rdparty/python/requirements.txt >/dev/null
+	@pants generate-lockfiles
+
+pants-lock-check:
+	@$(UV_EXPORT) --locked | diff -u 3rdparty/python/requirements.txt - \
+		|| { echo "3rdparty/python/requirements.txt is out of step with uv.lock: run make pants-lock" >&2; exit 1; }
+
 # SUPABASE_DB_URL comes from the environment (CI) or, when unset, from ./.env, so SUPABASE_DB_URL=... make skills-sync targets another database.
 skills-sync:
 	@if [ -z "$$SUPABASE_DB_URL" ] && [ -f ./.env ]; then set -a; . ./.env; set +a; fi; \
@@ -101,6 +125,8 @@ help:
 	@echo "  make lint-imports         Check only the layer contracts (import-linter)"
 	@echo "  make lint-sql             Run sqlfluff against the migrations"
 	@echo "  make test                 Run the pytest suite with coverage (threshold 0%)"
+	@echo "  make test-incremental     Tests affected since origin/master, with coverage (CHANGED_SINCE=<ref>, empty = all)"
+	@echo "  make pants-lock           Re-export uv.lock and regenerate the Pants lockfile"
 	@echo "  make build-image          Build local image, tagged latest"
 	@echo "  make compose-up           docker compose up -d --build"
 	@echo "  make compose-down         docker compose down --remove-orphans"

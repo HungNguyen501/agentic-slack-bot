@@ -1,0 +1,28 @@
+[GLOBAL]
+pants_version = "2.34.0"
+backend_packages = ["pants.backend.python"]
+pants_ignore.add = [".venv/", ".claude/"]
+
+[anonymous-telemetry]
+enabled = false
+
+# "src" for the application packages (`import service...`), the repo root for `import tests.support...`.
+[source]
+root_patterns = ["/", "/src"]
+
+[python]
+interpreter_constraints = ["==3.12.*"]
+enable_resolves = true
+resolves = { python-default = "3rdparty/python/default.lock" }
+
+[pytest]
+install_from_resolve = "python-default"
+requirements = ["//3rdparty/python:reqs#pytest", "//3rdparty/python:reqs#pytest-cov"]
+
+[coverage-py]
+install_from_resolve = "python-default"
+requirements = ["//3rdparty/python:reqs#coverage"]
+report = ["console"]
+global_report = true
+# Application code only, as `make test` (`--cov src`) reports it.
+filter = ["src"]
