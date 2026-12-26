@@ -120,6 +120,8 @@ make install          # uv sync --all-groups + pre-commit install
 make lint             # ruff + flake8
 make lint-sql         # sqlfluff against the migrations
 make test             # pytest (tests/ mirrors src/)
+make test-incremental # Pants: tests affected since origin/master, with coverage (CHANGED_SINCE=<ref>; CHANGED_SINCE= runs all) (RFC-014)
+make pants-lock       # after a dependency change: re-export uv.lock, regenerate 3rdparty/python/default.lock (CI checks it)
 make build-image      # docker buildx build
 make compose-up       # docker compose up -d --build
 make compose-down     # docker compose down --remove-orphans
@@ -295,6 +297,8 @@ src/
   resources/                 # Data shipped in the image, not code
     skills/                  # The agent (runtime) skill files (01–17) — NOT Claude Code skills; `make skills-sync` copies them to Supabase
     characters/              # Character seed files, inserted into the table by worker.seed_characters when a worker starts
+pants.toml, */BUILD          # Pants (tests only): imports are inferred; declare a data file or `-m` module in the BUILD file
+3rdparty/python/             # Versions exported from uv.lock, and the Pants lockfile
 tests/                       # Mirrors src/: tests/{api,service,domain,infra,shared}/…; fakes shared across layers in tests/support/
 docs/                        # prd/ and rfc/ design documents, indexed in docs/README.md (rules: .claude/rules/planning-docs.md)
 .claude/
