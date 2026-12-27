@@ -27,7 +27,7 @@ Every change runs the whole test suite, one test after another, and the CI step 
 ### Goals
 
 - A one-file edit reruns only the test files that depend on it.
-- CI runs only the test files affected by a pull request's diff, or, on `master`, by what changed since its last successful run.
+- CI runs only the test files affected by a pull request's diff, or by what a push to `master` changed.
 
 ### Non-goals
 
@@ -146,7 +146,7 @@ Pants replaces only the running of tests. `uv`, the Docker image, `make test`, r
 - `src/BUILD`, `tests/BUILD`: one recursive target per kind. Imports are inferred. Declared by hand: the data files (`skills`, `characters`, `migrations` as separate targets), `file_text.py` (run with `-m`) and `tzdata` (used without an import).
 - `3rdparty/python/`: `requirements.txt` exported from `uv.lock` and the Pants lockfile generated from it. `uv.lock` stays the only place a version is chosen. `psycopg-binary` is attached to `psycopg` there (used without an import).
 - `Makefile`: `test-incremental`, `pants-lock`, `pants-lock-check`. `make test` is unchanged.
-- `.github/workflows/ci.yaml`: `pantsbuild/actions/init-pants`, pinned to a commit, restores Pants, the dependency caches and the result cache; then one step, `make test-incremental`, which also checks the lockfile export. A pull request compares with its base branch, a push to `master` with the latest of its last 20 successful runs whose commit is an earlier one in its history, so what failed is selected again, also when an old run is run again; with no such run, everything runs. The checkout fetches the history for this. A newer run on the same branch cancels the one in progress (a rerun waits instead), and the job stops after 20 minutes. CI has no full run.
+- `.github/workflows/ci.yaml`: `pantsbuild/actions/init-pants`, pinned to a commit, restores Pants, the dependency caches and the result cache; then one step, `make test-incremental`, which also checks the lockfile export. A pull request compares with its base branch, so every change in it is selected; a push to `master` compares with the commit before the push (if that cannot be read, everything runs). The checkout fetches the history for this. A newer push to a pull request cancels its run in progress (a rerun waits instead); runs on `master` are never cancelled. The job stops after 20 minutes. A test that fails on `master` is not selected again by a later push that does not affect it. CI has no full run.
 - Receiver, worker, scheduler, layers, tables, Redis keys, RQ job paths and the agent's tools: not affected, no application code changes.
 
 The result cache is saved under the commit, and a run restores its own commit's, else that of the latest `master` commit, else the most recent one it may read (the behaviour of `init-pants`). A pull request run saves too, for itself. A job that fails saves no cache. `make pants-lock-check` exports `uv.lock` again with the flags of `make pants-lock` (all groups, no hashes) and compares it with `requirements.txt`.
@@ -265,7 +265,7 @@ Python 3.12 must be on the `PATH`.
 | AC-7 | `make test` runs the suite without Pants installed | PRD-010 FR-6 |
 | AC-8 | With `uv.lock` ahead of the export, the CI check fails | PRD-010 FR-7 |
 | AC-9 | A test reading a credential variable set in the shell or `.env` does not see it | PRD-010 NFR-4 |
-| AC-10 | A run on `master` runs only the test files affected by what changed since the last successful run of an earlier commit | PRD-010 FR-4 |
+| AC-10 | A push to `master` runs only the test files affected by what it changed | PRD-010 FR-4 |
 
 Release checklist (needs a person or another machine):
 
@@ -314,3 +314,4 @@ Found on 2026-12-27 with a partial selection and fixed: `--changed-dependents=tr
 | 2026-12-27 | CI runs only affected tests, on `master` too; the full run is removed; AC-6 and AC-10 changed | Requested by hungnguyen |
 | 2026-12-27 | `master` compares with its last successful run; the coverage flag that narrowed nothing is removed | Code review |
 | 2026-12-27 | `master` takes its base from an earlier commit only (a rerun of an old failed run passed without testing); concurrency and a job timeout added; 4.5 and AC-10 wording corrected | PR review |
+| 2026-12-27 | `master` compares with the commit before the push, not with its last successful run; runs on `master` are no longer cancelled | Requested by hungnguyen |

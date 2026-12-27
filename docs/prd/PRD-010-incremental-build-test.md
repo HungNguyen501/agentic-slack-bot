@@ -57,7 +57,7 @@ The unit tests are now slow enough to hold up work: the "Unit tests" step of CI 
 | FR-1 | One command shall run the tests, executing only those whose code, data files, dependencies or settings changed since their last successful run | Must | G1 | Given a passing full run, when one test file is edited and the command is run again, then only that file is executed |
 | FR-2 | A change to a file that a test reads or imports, including a data file, shall make that test run again | Must | G3 | Given a passing full run, when a skill file read by a test is edited, then that test is executed |
 | FR-3 | A change to a third-party dependency version or to the test settings shall not reuse results obtained with the old one | Must | G3 | Given a passing run, when a dependency version changes, then the tests that use it are executed |
-| FR-4 | CI shall run, for every pull request, the tests affected by its diff: the changed files and everything that depends on them. A push to `master` shall select them the same way, from what changed since the last successful run of an earlier commit on `master` | Must | G2 | Given a pull request that changes one test file, then only that file is run |
+| FR-4 | CI shall run, for every pull request, the tests affected by its diff: the changed files and everything that depends on them. A push to `master` shall select them the same way, from what the push changed | Must | G2 | Given a pull request that changes one test file, then only that file is run |
 | FR-5 | CI shall report the coverage of the tests it ran; coverage of all of `src/` comes from a full local run | Should | G3 | Given a CI run, then its log holds a coverage report |
 | FR-6 | `make test` shall keep running the whole suite with plain pytest | Must | G3 | Given no new tool installed, when `make test` runs, then the suite runs as before |
 | FR-7 | The versions tests run against shall be the versions the image ships | Must | G3 | Given a version in `uv.lock` that differs from the one the tests use, then CI fails |
@@ -110,3 +110,4 @@ Depends on the chosen build tool being installable on macOS arm64 and on GitHub'
 | 2026-12-27 | FR-4 wording: `master` selects from what changed since its last successful run, not from the push alone | PR review |
 | 2026-12-27 | No full run in CI: FR-4 and FR-5 changed, D2 withdrawn, D3 added | hungnguyen |
 | 2026-12-27 | G3 and the second success metric reworded to agree with D3 | Code review |
+| 2026-12-27 | FR-4: `master` selects from what the push changed again, not since its last successful run | hungnguyen |
