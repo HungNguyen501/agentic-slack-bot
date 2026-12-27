@@ -5,7 +5,7 @@
 | Status | Approved |
 | Owner | hungnguyen |
 | Reviewers | Engineers of this repo, the owner of the CI workflows (not recorded) |
-| Last updated | 2026-12-26 |
+| Last updated | 2026-12-27 |
 | Related | [RFC-014](../rfc/RFC-014-incremental-build-test.md) |
 
 ## 1. Overview
@@ -24,7 +24,7 @@ The unit tests are now slow enough to hold up work: the "Unit tests" step of CI 
 
 - G1: An engineer waits only for the tests that their change can affect.
 - G2: CI reports the test result of a pull request sooner.
-- G3: A faster run is as trustworthy as a full run.
+- G3: A faster run executes every test that the dependency graph links to a change.
 
 ### Non-goals
 
@@ -48,7 +48,7 @@ The unit tests are now slow enough to hold up work: the "Unit tests" step of CI 
 ## 6. User journeys
 
 1. Local change: edit files, run one command, only affected tests run and the rest are reported from earlier results. Failure: a failing test is named with its output, and the command exits non-zero.
-2. Pull request: push, CI runs the tests reusing earlier results, the check turns green or red. Failure: with no earlier results (first run, expired cache) CI runs everything and takes longer, but still gives a correct result.
+2. Pull request: push, CI runs the tests affected by the diff, the check turns green or red. Failure: when the affected tests cannot be told from the diff (settings or lockfile changed, a file deleted) CI runs everything and takes longer.
 
 ## 7. Functional requirements
 
@@ -57,8 +57,8 @@ The unit tests are now slow enough to hold up work: the "Unit tests" step of CI 
 | FR-1 | One command shall run the tests, executing only those whose code, data files, dependencies or settings changed since their last successful run | Must | G1 | Given a passing full run, when one test file is edited and the command is run again, then only that file is executed |
 | FR-2 | A change to a file that a test reads or imports, including a data file, shall make that test run again | Must | G3 | Given a passing full run, when a skill file read by a test is edited, then that test is executed |
 | FR-3 | A change to a third-party dependency version or to the test settings shall not reuse results obtained with the old one | Must | G3 | Given a passing run, when a dependency version changes, then the tests that use it are executed |
-| FR-4 | CI shall run the tests of every pull request with the same selection rule, reusing results from earlier CI runs | Must | G2 | Given an earlier CI run, when a pull request changes one test file, then the CI log shows the other files as reused |
-| FR-5 | Coverage shall still be reported in CI for all of `src/`, including reused results | Should | G3 | Given a run with reused results, then the report lists the same files as a full run |
+| FR-4 | CI shall run, for every pull request, the tests affected by its diff: the changed files and everything that depends on them. A push to `master` shall select them the same way, from what the push changed | Must | G2 | Given a pull request that changes one test file, then only that file is run |
+| FR-5 | CI shall report the coverage of the tests it ran; coverage of all of `src/` comes from a full local run | Should | G3 | Given a CI run, then its log holds a coverage report |
 | FR-6 | `make test` shall keep running the whole suite with plain pytest | Must | G3 | Given no new tool installed, when `make test` runs, then the suite runs as before |
 | FR-7 | The versions tests run against shall be the versions the image ships | Must | G3 | Given a version in `uv.lock` that differs from the one the tests use, then CI fails |
 
@@ -76,7 +76,7 @@ The unit tests are now slow enough to hold up work: the "Unit tests" step of CI 
 | Metric | Baseline | Target | By when | Source |
 |---|---|---|---|---|
 | Median CI test step on pull requests | 149 s (one run, 2026-12-25) | under 75 s | 4 weeks after merge | GitHub Actions step durations |
-| Tests that pass in the incremental run and fail in a full run | unknown | 0 | ongoing | Reports from engineers |
+| Failures found by a full local run that CI had passed | unknown | 0 | ongoing | Reports from engineers |
 
 ## 10. Dependencies, rollout and timeline
 
@@ -93,7 +93,8 @@ Depends on the chosen build tool being installable on macOS arm64 and on GitHub'
 ## 12. Decisions
 
 - D1: Start with Pants. Reason: the owner asked for it. Alternatives are compared in the RFC.
-- D2: A run on `master` executes every test without reuse. Reason: it catches a stale pass from an untracked dependency. Alternatives: rely on the sandbox alone, which a test that lists a directory can get past.
+- D2: (withdrawn 2026-12-27) A run on `master` executes every test without reuse.
+- D3: CI runs only the affected tests, on `master` too. Reason: the owner wants no full runs. Accepted cost: a stale pass or a missed test from an untracked dependency is not caught by CI.
 
 ## 13. Open questions and assumptions
 
@@ -105,3 +106,8 @@ Depends on the chosen build tool being installable on macOS arm64 and on GitHub'
 | 2026-12-25 | First draft | Requested by hungnguyen |
 | 2026-12-26 | Approved, with the NFR-1, NFR-2 and success metric targets as proposed | hungnguyen; no other reviewer is recorded |
 | 2026-12-26 | Open question on a full run on `master` closed as D2 | hungnguyen, accepting RFC-014 |
+| 2026-12-27 | FR-4 and FR-5 changed: pull requests select tests from the diff instead of reusing results over the whole suite | hungnguyen |
+| 2026-12-27 | FR-4 wording: `master` selects from what changed since its last successful run, not from the push alone | PR review |
+| 2026-12-27 | No full run in CI: FR-4 and FR-5 changed, D2 withdrawn, D3 added | hungnguyen |
+| 2026-12-27 | G3 and the second success metric reworded to agree with D3 | Code review |
+| 2026-12-27 | FR-4: `master` selects from what the push changed again, not since its last successful run | hungnguyen |

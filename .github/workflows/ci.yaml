@@ -1,6 +1,14 @@
 name: CI
 
 on:
+  # A pull request can restore caches saved on master, not those of another pull request (RFC-014).
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '*.md'
+      - '.gitignore'
+      - '.dockerignore'
   pull_request:
     types:
       - opened
@@ -12,6 +20,12 @@ on:
       - '.gitignore'
       - '.dockerignore'
 
+# A newer push to a pull request cancels the older run, but a rerun waits. Each run on master has its own group: it tests only
+# its own push, so none may be cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
+
 permissions:
   contents: read
   pull-requests: read
@@ -20,10 +34,14 @@ jobs:
   ci:
     name: "CI"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Tests are chosen from the diff against the base branch, or the commit before a push, which needs the history.
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
@@ -48,5 +66,17 @@ jobs:
       - name: Lint SQL
         run: make lint-sql
 
+      # Restores Pants and the results of earlier runs, so only tests a change can affect run again (RFC-014).
+      - name: Set up Pants
+        uses: pantsbuild/actions/init-pants@8c037ac70a2cf031e8278af07d1d04732177684d
+        with:
+          base-branch: master
+          named-caches-hash: ${{ hashFiles('3rdparty/python/default.lock') }}
+          cache-lmdb-store: 'true'
+
+      # Only the test files affected by every change in the pull request, or, on master, by the push; see the Makefile for when
+      # that cannot be told from the diff and they all run. It also checks that the Pants versions match uv.lock.
       - name: Unit tests
-        run: make test
+        env:
+          CHANGED_SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: make test-incremental

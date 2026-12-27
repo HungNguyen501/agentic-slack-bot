@@ -18,17 +18,18 @@ lint-imports:
 test:
 	@pytest --disable-warnings -vv --cov src --cov-report term-missing --cov-fail-under=0
 
-# Runs, with coverage, the test files affected by what differs from CHANGED_SINCE (RFC-014). Change detection does not tie a
-# settings file, the lockfile or a deleted file to particular tests, so those run everything, as does CHANGED_SINCE= (empty).
-# Coverage of a partial run counts only what the selected tests reach.
+# Runs, with coverage, the test files that depend on what differs from CHANGED_SINCE (RFC-014). Coverage of a partial run counts
+# only what those tests reach. Everything runs when CHANGED_SINCE is empty, or when the diff holds a deleted or renamed file, a
+# test setting, the lockfile or a BUILD file, which change detection does not tie to particular tests.
+# The python_test filter is needed: the group `tests:tests` is a dependent too, and testing it would run every test.
 CHANGED_SINCE ?= origin/master
 test-incremental: pants-lock-check
 	@base="$(CHANGED_SINCE)"; [ -z "$$base" ] || base=$$(git merge-base "$$base" HEAD); \
-	if [ -n "$$base" ] && git diff --quiet "$$base" -- pyproject.toml pants.toml 3rdparty \
-		&& [ -z "$$(git diff --no-renames --name-only --diff-filter=D "$$base")" ]; then \
-		pants --changed-since="$$base" --changed-dependents=transitive test --use-coverage --no-coverage-py-global-report; \
-	else \
+	changed=$$([ -z "$$base" ] || { git diff --no-renames --name-status "$$base"; git ls-files --others --exclude-standard | sed 's/^/A /'; }); \
+	if [ -z "$$base" ] || echo "$$changed" | grep -qE '^D|[[:space:]/](pyproject\.toml|pants\.toml|BUILD)$$|[[:space:]]3rdparty/'; then \
 		pants test --use-coverage ::; \
+	else \
+		pants --changed-since="$$base" --changed-dependents=transitive --filter-target-type=python_test test --use-coverage; \
 	fi
 
 # Pants takes third-party versions from uv.lock: run this after changing a dependency.
