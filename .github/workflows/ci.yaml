@@ -20,6 +20,12 @@ on:
       - '.gitignore'
       - '.dockerignore'
 
+# The base of a master run is its last successful one, so a cancelled run's changes are still tested by the next.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A rerun of an old run waits instead, so it does not cancel a newer one.
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
+
 permissions:
   # To find the last successful run on master.
   actions: read
@@ -30,6 +36,7 @@ jobs:
   ci:
     name: "CI"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -69,17 +76,25 @@ jobs:
           named-caches-hash: ${{ hashFiles('3rdparty/python/default.lock') }}
           cache-lmdb-store: 'true'
 
-      # Only the test files affected by what the pull request, or the push to master, changes; see the Makefile for when
-      # that cannot be told from the diff and they all run. It also checks that the Pants versions match uv.lock.
+      # Only the test files affected by the pull request changes, or, on master, what changed since the last
+      # successful run; see the Makefile for when that cannot be told from the diff and they all run. It also checks that the Pants versions match uv.lock.
       - name: Unit tests
         env:
           GH_TOKEN: ${{ github.token }}
-        # master compares with its last successful run, not the previous commit, so what failed is selected again.
-        # No such run leaves the base empty, which runs every test.
+        # master compares with the latest successful run of an earlier commit, not the previous commit, so what failed is selected
+        # again. A rerun of an old commit must not take a newer one, whose diff would be empty. No such run runs every test.
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             base="origin/$GITHUB_BASE_REF"
           else
-            base=$(gh run list --workflow=ci.yaml --branch=master --event=push --status=success --limit=1 --json headSha -q '.[0].headSha')
+            # Assigned first: a failing gh inside the for list would not fail the step.
+            shas=$(gh run list --workflow=ci.yaml --branch=master --event=push --status=success --limit=20 --json headSha -q '.[].headSha')
+            base=
+            for sha in $shas; do
+              if git merge-base --is-ancestor "$sha" HEAD^; then
+                base=$sha
+                break
+              fi
+            done
           fi
           make test-incremental CHANGED_SINCE="$base"
