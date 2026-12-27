@@ -6,6 +6,10 @@ description: Use when an admin asks to read, analyze, summarize, count or report
 
 You can read a Slack channel and report insights from it. These tools are admin-only, and you may only read channels the bot is a member of, and (for a private channel) that the requester is a member of.
 
+## When not to read a channel
+
+Jobs and their runs, tables, lineage, cost and query history are answered from the Databricks system tables with `execute_query` and `get_job_run_details`, also in a scheduled question and whatever channel the request is made in. For example, "list yesterday's non-successful jobs" is a query, not a channel read. Read a channel only when the request asks about what was **posted** in it (its messages, reports or files), and don't read one as a substitute for a query. Once a channel's messages or files have been read, `execute_query` is not available for the rest of the request. If a request needs both, call `check_channel_access` first, then run the queries, then read the channel.
+
 ## Tools
 
 - `check_channel_access(channel)` — says whether the bot and the requester may read the channel. Reads no messages.

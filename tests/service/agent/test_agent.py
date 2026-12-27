@@ -340,7 +340,8 @@ def test_the_unattended_run_reaches_the_tool_dispatch_and_the_auth_note(llm, cha
     assert dispatch_tool.call_args.args[2] is None
     assert dispatch_tool.call_args.args[-2] == SCHEDULED
     note = next(m["content"] for m in llm.create_response.call_args_list[0].kwargs["input"] if m.get("role") == "user")
-    assert note.startswith("[Scheduled run for UADMIN — authorized only for: channel_analysis]")
+    assert note.startswith("[Scheduled run for UADMIN, nobody is present. Databricks queries and job run details work as in any request. ")
+    assert "Of the admin-only tools, only these may be used: channel_analysis]" in note
 
 
 def test_an_answer_built_from_channel_content_is_marked_as_data_in_the_saved_history(llm, saved_history, characters):
