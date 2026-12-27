@@ -27,7 +27,7 @@ Every change runs the whole test suite, one test after another, and the CI step 
 ### Goals
 
 - A one-file edit reruns only the test files that depend on it.
-- CI uses the same rule with results restored from the GitHub Actions cache, seeded by runs on `master`.
+- CI runs only the test files affected by a pull request's diff, or by what a push to `master` changed.
 
 ### Non-goals
 
@@ -146,12 +146,12 @@ Pants replaces only the running of tests. `uv`, the Docker image, `make test`, r
 - `src/BUILD`, `tests/BUILD`: one recursive target per kind. Imports are inferred. Declared by hand: the data files (`skills`, `characters`, `migrations` as separate targets), `file_text.py` (run with `-m`) and `tzdata` (used without an import).
 - `3rdparty/python/`: `requirements.txt` exported from `uv.lock` and the Pants lockfile generated from it. `uv.lock` stays the only place a version is chosen. `psycopg-binary` is attached to `psycopg` there (used without an import).
 - `Makefile`: `test-incremental`, `pants-lock`, `pants-lock-check`. `make test` is unchanged.
-- `.github/workflows/ci.yaml`: `pantsbuild/actions/init-pants`, pinned to a commit, restores Pants, the dependency caches and the result cache; then `make pants-lock-check` and `pants test --use-coverage ::`. CI also runs on every push to `master`: that saves the results new pull requests start from (a pull request cannot restore another pull request's cache), then runs `pants test --force ::` so everything is executed once without reuse.
+- `.github/workflows/ci.yaml`: `pantsbuild/actions/init-pants`, pinned to a commit, restores Pants, the dependency caches and the result cache; then one step, `make test-incremental`, which also checks the lockfile export. A pull request compares with its base branch, a push to `master` with the commit of its last successful run, so what failed is selected again (with no such run, everything runs) (the checkout fetches the history for it). CI has no full run.
 - Receiver, worker, scheduler, layers, tables, Redis keys, RQ job paths and the agent's tools: not affected, no application code changes.
 
-The result cache is saved under the commit, and a run restores its own commit's, else that of the latest `master` commit, else the most recent one it may read (the behaviour of `init-pants`). A pull request run saves too, for itself. The `--force` run uses no coverage and saves no results; the run before it does. A job that fails saves no cache. `make pants-lock-check` exports `uv.lock` again with the flags of `make pants-lock` (all groups, no hashes) and compares it with `requirements.txt`.
+The result cache is saved under the commit, and a run restores its own commit's, else that of the latest `master` commit, else the most recent one it may read (the behaviour of `init-pants`). A pull request run saves too, for itself. A job that fails saves no cache. `make pants-lock-check` exports `uv.lock` again with the flags of `make pants-lock` (all groups, no hashes) and compares it with `requirements.txt`.
 
-CI runs `::` (every test file) and lets the cache decide what to execute, not `--changed-since`: a mistake in choosing changed files cannot then skip a test.
+A pull request selects its tests from the diff (changed files and their transitive dependents), because that is what the owner expects of CI. The trade-off: a dependency Pants was not told about means the pull request does not run that test, and neither does the run on `master`. CI has no full run to catch it; `make test` locally does.
 
 ### 4.5 Interfaces and data model
 
@@ -219,14 +219,14 @@ In this order, all in one pull request. Each step is checked before the next.
 | 3 | `src/BUILD` and `tests/BUILD`, with the hidden dependencies of 4.3 | `pants test ::` passes all 119 files |
 | 4 | Compare with plain pytest | `pants test --use-coverage ::` and `make test` report the same totals |
 | 5 | `Makefile` targets, `.gitignore`, `.dockerignore`, `CLAUDE.md` | `make lint` and `make test` pass |
-| 6 | CI: replace the test step with `init-pants`, `make pants-lock-check` and `pants test --use-coverage ::`; run CI on `master` too, with a `--force` run there | the pull request's run is green |
+| 6 | CI: `init-pants` and `make test-incremental` | the pull request's run is green |
 
 Steps 1 to 5 have been done in the prototype. Step 6 is written and has not run.
 
 ### 7.2 Rollout
 
 1. Open the pull request. Its first CI run has nothing to reuse (nothing has run on `master` yet), so it gives the time for AC-5.
-2. Push a change to one test file. That run gives the time for AC-4 and shows whether results are reused on GitHub.
+2. The first pull request adds the settings, so it runs everything. A later pull request that changes one test file gives the time for AC-4.
 3. Record both times in this document. If AC-4 or AC-5 fails, decide before merging whether to keep Pants in CI or only locally.
 4. Merge. Tell the engineers about 7.3.
 
@@ -259,13 +259,13 @@ Python 3.12 must be on the `PATH`.
 | AC-1 | After a passing run, editing one test file executes only that file | PRD-010 FR-1, NFR-1 |
 | AC-2 | Editing a skill, character or migration file executes exactly the test files `pants dependents --transitive` lists for it | PRD-010 FR-2 |
 | AC-3 | Changing the pytest settings executes every test file; a `requirements.txt` that does not match the lockfile stops the run | PRD-010 FR-3 |
-| AC-4 | A second CI run that changes one test file shows the others as reused and finishes the test step in 60 s or less | PRD-010 FR-4, NFR-2 |
+| AC-4 | A pull request run that changes one test file runs only that file and finishes the test step in 60 s or less | PRD-010 FR-4, NFR-2 |
 | AC-5 | A CI run with nothing to reuse finishes the test step in under 298 s | PRD-010 NFR-3 |
-| AC-6 | The CI coverage report covers `src/` only, with the same totals as `make test` | PRD-010 FR-5 |
+| AC-6 | A CI run that executes tests reports their coverage, for files under `src/` only | PRD-010 FR-5 |
 | AC-7 | `make test` runs the suite without Pants installed | PRD-010 FR-6 |
 | AC-8 | With `uv.lock` ahead of the export, the CI check fails | PRD-010 FR-7 |
 | AC-9 | A test reading a credential variable set in the shell or `.env` does not see it | PRD-010 NFR-4 |
-| AC-10 | A push to `master` executes every test file without reuse, and the first run of a later pull request shows unaffected files as reused | PRD-010 FR-4, G3 |
+| AC-10 | A push to `master` runs only the test files affected by what it changed | PRD-010 FR-4 |
 
 Release checklist (needs a person or another machine):
 
@@ -278,7 +278,7 @@ Release checklist (needs a person or another machine):
 |---|---|---|---|
 | A change to a widely imported module still reruns most files (82 of 119 for `shared/configs.py`, which also holds the tool schemas) | risk | hungnguyen | later: splitting it would help |
 | NFR-3 assumes a small CI runner does not make per-file processes much slower than one process | risk | hungnguyen | first CI run |
-| The `master` run executes the suite twice when nothing can be reused | risk | hungnguyen | first runs on `master` |
+| No CI run executes everything, so a test missed through an untracked dependency stays unnoticed | risk | hungnguyen | first runs on `master` |
 
 ## 10. Decision
 
@@ -288,7 +288,8 @@ Release checklist (needs a person or another machine):
 - Deciders: hungnguyen
 - Rationale: reusing results is what keeps the wait from growing with the suite; Pants was the requested starting point
 - Dissent: none
-- Decisions on the open questions: CI runs on `master` and executes everything there without reuse; `pytest-xdist` for `make test` is a separate change
+- Changed on 2026-12-27, before merge: pull requests select tests from the diff instead of running `::` with reuse
+- Decisions on the open questions: CI runs on `master` but has no full run there (changed 2026-12-27); `pytest-xdist` for `make test` is a separate change
 - PRD requirements updated: none; PRD-010's open question is closed as decision D2
 
 ## 11. Implementation notes
@@ -296,6 +297,8 @@ Release checklist (needs a person or another machine):
 A prototype of section 4 was built with this draft, to measure it. It is not merged. PRD-010 was `Approved` and this RFC `Accepted` on 2026-12-26.
 
 Found by a review of the prototype on 2026-12-26 and fixed: CI ran only on pull requests, so a new one had no results to reuse; `make test-incremental` compared with the tip of `origin/master`, so a branch behind it ran everything, and a renamed file did not count as deleted; `psycopg-binary` was declared for one module only, so some tests passed on the machine's own `libpq`.
+
+Found on 2026-12-27 with a partial selection and fixed: `--changed-dependents=transitive` also returns the group target `tests:tests`, so `pants test` ran every test file (the cache hid it, as unaffected files were reported without executing). The selection is now limited to `python_test` targets, and a changed `BUILD` file runs everything. On GitHub's runner the test step took 230 s on the first run of pull request 50 and 2 s on a run of pull request 51.
 
 ## 12. Revision log
 
@@ -305,3 +308,8 @@ Found by a review of the prototype on 2026-12-26 and fixed: CI ran only on pull 
 | 2026-12-26 | Added 4.2 "How Pants works" and 4.3 "How it fits this repo"; later subsections renumbered; section 7 expanded into the steps for applying it; two diagrams added to 4.2 and 4.3; `make test-incremental` now selects by git difference and collects coverage, CI unchanged; the hidden-dependency row in 4.6 now says when a test could still pass | Requested by hungnguyen |
 | 2026-12-26 | Accepted. CI also runs on `master`; AC-10 added; review findings fixed | hungnguyen |
 | 2026-12-26 | Cold read by an agent given only PRD-010 and this document, after acceptance. Fixed: the migration variable contradicted NFR-4 and is no longer passed through; cache save and restore, the `--force` run, the lock check, and what `test-incremental` reports are now stated. Not changed: the `pants.toml` settings are in the file itself; the CI time targets agree with each other | Planning rules, "Review" |
+| 2026-12-27 | Pull requests run the tests affected by the diff (`make test-incremental`); `master` keeps the full runs; PRD-010 FR-4 and FR-5 and AC-4, AC-6, AC-10 changed with it | hungnguyen |
+| 2026-12-27 | The selection is in the `Makefile` (a separate script was tried and removed); it selects `python_test` targets only, and a changed `BUILD` file runs everything | Requested by hungnguyen |
+| 2026-12-27 | The two `master` test steps merged into one `--force --use-coverage` run; AC-10 changed | Requested by hungnguyen |
+| 2026-12-27 | CI runs only affected tests, on `master` too; the full run is removed; AC-6 and AC-10 changed | Requested by hungnguyen |
+| 2026-12-27 | `master` compares with its last successful run; the coverage flag that narrowed nothing is removed | Code review |

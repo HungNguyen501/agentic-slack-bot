@@ -21,6 +21,8 @@ on:
       - '.dockerignore'
 
 permissions:
+  # To find the last successful run on master.
+  actions: read
   contents: read
   pull-requests: read
 
@@ -32,6 +34,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # The pull request's tests are chosen from its diff, which needs the history.
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
@@ -64,13 +69,17 @@ jobs:
           named-caches-hash: ${{ hashFiles('3rdparty/python/default.lock') }}
           cache-lmdb-store: 'true'
 
-      - name: Check Pants versions match uv.lock
-        run: make pants-lock-check
-
+      # Only the test files affected by what the pull request, or the push to master, changes; see the Makefile for when
+      # that cannot be told from the diff and they all run. It also checks that the Pants versions match uv.lock.
       - name: Unit tests
-        run: 'pants --no-dynamic-ui test --use-coverage ::'
-
-      # Catches a stale pass from a dependency Pants was not told about. The step above is what saves the results.
-      - name: Unit tests without reused results
-        if: github.event_name == 'push'
-        run: 'pants --no-dynamic-ui test --force ::'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # master compares with its last successful run, not the previous commit, so what failed is selected again.
+        # No such run leaves the base empty, which runs every test.
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base="origin/$GITHUB_BASE_REF"
+          else
+            base=$(gh run list --workflow=ci.yaml --branch=master --event=push --status=success --limit=1 --json headSha -q '.[0].headSha')
+          fi
+          make test-incremental CHANGED_SINCE="$base"
