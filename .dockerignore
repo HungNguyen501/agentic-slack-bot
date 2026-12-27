@@ -5,3 +5,7 @@ CLAUDE.md
 README.md
 .env.staging
 .env.example
+
+.pants.d
+3rdparty
+**/BUILD

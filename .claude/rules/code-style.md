@@ -67,6 +67,7 @@ Tests live in `tests/`, mirroring `src/` (e.g. `src/infra/clients/slack.py` → 
 - Prefer the pure modules (`src/domain/`, `infra/clients/slack.split_message`); mock Slack/Databricks/GitHub/Supabase/Redis/OpenAI at the boundary (patch where the name is looked up, with `autospec=True`), never hit real services.
 - Tests are per layer ([layered-architecture.md](layered-architecture.md) "Testing per layer"): `domain/` plain, `service/` with in-memory fakes of its ports (a service that calls an `infra` module directly patches it where it looks it up); the patch-at-the-boundary rule above applies to `infra/` adapters; `api/` stubs the service.
 - Cover a bug fix with a test that fails on the old code.
+- CI runs tests with Pants (RFC-014), which gives each test file only the files it can see it depends on. Imports are inferred. When code or a test reads a file by path, starts a module with `python -m`, or uses a package without importing it, declare that in `src/BUILD` or `tests/BUILD` in the same change. After a dependency change, run `make pants-lock`.
 - A data migration that rewrites existing rows gets a test that runs the real SQL. `tests/migrations/` is the one place that does, and it is skipped unless `MIGRATION_TEST_DB_URL` points at a throwaway Postgres (see the docstring in `test_v12_schedules_timezone.py`); it never runs in `make test` against a shared database.
 
 ## Dependencies

@@ -1,6 +1,14 @@
 name: CI
 
 on:
+  # A pull request can restore caches saved on master, not those of another pull request (RFC-014).
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '*.md'
+      - '.gitignore'
+      - '.dockerignore'
   pull_request:
     types:
       - opened
@@ -48,5 +56,21 @@ jobs:
       - name: Lint SQL
         run: make lint-sql
 
+      # Restores Pants and the results of earlier runs, so only tests a change can affect run again (RFC-014).
+      - name: Set up Pants
+        uses: pantsbuild/actions/init-pants@8c037ac70a2cf031e8278af07d1d04732177684d
+        with:
+          base-branch: master
+          named-caches-hash: ${{ hashFiles('3rdparty/python/default.lock') }}
+          cache-lmdb-store: 'true'
+
+      - name: Check Pants versions match uv.lock
+        run: make pants-lock-check
+
       - name: Unit tests
-        run: make test
+        run: 'pants --no-dynamic-ui test --use-coverage ::'
+
+      # Catches a stale pass from a dependency Pants was not told about. The step above is what saves the results.
+      - name: Unit tests without reused results
+        if: github.event_name == 'push'
+        run: 'pants --no-dynamic-ui test --force ::'
