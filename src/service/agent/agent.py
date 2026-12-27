@@ -228,7 +228,11 @@ def _run_tool_calls(tool_calls: list, messages: list[dict], guard: _ReadGuard, r
 
 def _authorization_note(user_id: str | None, admin_users: frozenset[str], unattended: UnattendedRun | None) -> str:
     if user_id is None and unattended:
-        return f"[Scheduled run for {unattended.run_as or 'an unknown owner'} — authorized only for: {', '.join(sorted(unattended.categories))}]"
+        # Say what still works: "authorized only for: channel_analysis" alone made the model skip Databricks queries and read a channel instead.
+        return (
+            f"[Scheduled run for {unattended.run_as or 'an unknown owner'}, nobody is present. Databricks queries and job run details work as in "
+            f"any request. Of the admin-only tools, only these may be used: {', '.join(sorted(unattended.categories))}]"
+        )
     status = "authorized for schedule management]" if user_id in admin_users else "NOT authorized for schedule management]"
     return f"[Current requester: {user_id or 'unknown'} — {status}"
 
