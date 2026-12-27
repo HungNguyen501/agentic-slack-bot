@@ -20,15 +20,13 @@ on:
       - '.gitignore'
       - '.dockerignore'
 
-# The base of a master run is its last successful one, so a cancelled run's changes are still tested by the next.
+# A newer push to a pull request cancels the older run, but a rerun waits. Each run on master has its own group: it tests only
+# its own push, so none may be cancelled.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # A rerun of an old run waits instead, so it does not cancel a newer one.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.run_attempt == 1 }}
 
 permissions:
-  # To find the last successful run on master.
-  actions: read
   contents: read
   pull-requests: read
 
@@ -42,7 +40,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          # The pull request's tests are chosen from its diff, which needs the history.
+          # Tests are chosen from the diff against the base branch, or the commit before a push, which needs the history.
           fetch-depth: 0
 
       - name: Set up Python 3.12
@@ -76,25 +74,9 @@ jobs:
           named-caches-hash: ${{ hashFiles('3rdparty/python/default.lock') }}
           cache-lmdb-store: 'true'
 
-      # Only the test files affected by the pull request changes, or, on master, what changed since the last
-      # successful run; see the Makefile for when that cannot be told from the diff and they all run. It also checks that the Pants versions match uv.lock.
+      # Only the test files affected by every change in the pull request, or, on master, by the push; see the Makefile for when
+      # that cannot be told from the diff and they all run. It also checks that the Pants versions match uv.lock.
       - name: Unit tests
         env:
-          GH_TOKEN: ${{ github.token }}
-        # master compares with the latest successful run of an earlier commit, not the previous commit, so what failed is selected
-        # again. A rerun of an old commit must not take a newer one, whose diff would be empty. No such run runs every test.
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            base="origin/$GITHUB_BASE_REF"
-          else
-            # Assigned first: a failing gh inside the for list would not fail the step.
-            shas=$(gh run list --workflow=ci.yaml --branch=master --event=push --status=success --limit=20 --json headSha -q '.[].headSha')
-            base=
-            for sha in $shas; do
-              if git merge-base --is-ancestor "$sha" HEAD^; then
-                base=$sha
-                break
-              fi
-            done
-          fi
-          make test-incremental CHANGED_SINCE="$base"
+          CHANGED_SINCE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: make test-incremental
